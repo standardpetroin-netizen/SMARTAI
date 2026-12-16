@@ -1,6 +1,8 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../services/api_service.dart';
 import '../services/session.dart';
@@ -199,6 +201,20 @@ class _DevicesScreenState extends State<DevicesScreen> {
     if (connected == true) _refresh();
   }
 
+  /// The printed guide the committee keeps at the gate cabin: every field the
+  /// admin fills, and where each value comes from.
+  Future<void> _openGuide() async {
+    final uri = ApiConfig.uri('/SMARTAI-Device-Onboarding-Guide.pdf');
+    try {
+      final opened = await launchUrl(uri, mode: LaunchMode.externalApplication);
+      if (!opened && mounted) {
+        toastWarn(context, 'Guide link could not open. PDF: ${uri.toString()}');
+      }
+    } catch (err) {
+      if (mounted) toastErr(context, 'Could not open the guide: $err');
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return TerminalScaffold(
@@ -207,6 +223,11 @@ class _DevicesScreenState extends State<DevicesScreen> {
       subtitle: 'Every physical unit in the colony on one connection layer, over the protocol it actually speaks.',
       onBack: () => Navigator.pushReplacementNamed(context, '/home'),
       actions: [
+        GhostButton(
+          label: 'Guide',
+          icon: Icons.menu_book_rounded,
+          onPressed: _openGuide,
+        ),
         GhostButton(label: 'Refresh', icon: Icons.refresh_rounded, onPressed: _refresh),
         if (ColonySession.isAdmin)
           AppButton(label: 'Connect device', icon: Icons.add_link_rounded, onPressed: _openCatalog),
@@ -465,6 +486,47 @@ class _DeviceCard extends StatelessWidget {
   final VoidCallback onTamper;
   final VoidCallback onDisconnect;
 
+  /// Push terminals (eSSL ADMS, ZKTeco) post to this URL. The admin needs it
+  /// again later, not only when the unit was first added.
+  void _showPushUrl(BuildContext context) {
+    final url = '${ApiConfig.base}${device['ingest_url']}';
+    showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: AppColors.surface,
+        title: Text('Push URL', style: AppText.h3.copyWith(fontSize: 15)),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Paste this in the terminal: ADMS / server URL field.',
+              style: AppText.bodyStyle.copyWith(fontSize: 11.5, color: AppColors.muted),
+            ),
+            const SizedBox(height: 10),
+            SelectableText(
+              url,
+              style: AppText.monoStyle.copyWith(fontSize: 11, color: AppColors.text, height: 1.5),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () {
+              Clipboard.setData(ClipboardData(text: url));
+              Navigator.pop(dialogContext);
+            },
+            child: Text('Copy', style: AppText.bodyStyle.copyWith(fontSize: 12, color: AppColors.cyan)),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext),
+            child: Text('Close', style: AppText.bodyStyle.copyWith(fontSize: 12, color: AppColors.muted)),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final category = '${device['category']}';
@@ -554,6 +616,14 @@ class _DeviceCard extends StatelessWidget {
                       color: color,
                       onPressed: busy ? null : () => onCommand('${command['key']}', '${command['label']}'),
                     )),
+                if ('${device['transport']}' == 'inbound' && device['ingest_url'] != null)
+                  GhostButton(
+                    label: 'Push URL',
+                    icon: Icons.link_rounded,
+                    dense: true,
+                    color: AppColors.amber,
+                    onPressed: busy ? null : () => _showPushUrl(context),
+                  ),
                 if (category == 'cctv')
                   GhostButton(
                     label: 'Tamper',
@@ -634,6 +704,11 @@ class _ConnectSheetState extends State<_ConnectSheet> {
   String? _loadError;
   List<Map<String, dynamic>> _catalog = const [];
   bool _saving = false;
+  bool _testing = false;
+  String? _testResult;
+  Map<String, dynamic>? _created;
+
+  static const _zones = ['Towers', 'Utilities', 'Gate', 'Clubhouse', 'Perimeter', 'Basement'];
 
   final _name = TextEditingController();
   final _model = TextEditingController();
@@ -642,6 +717,13 @@ class _ConnectSheetState extends State<_ConnectSheet> {
   final _port = TextEditingController();
   final _location = TextEditingController();
   final _brandText = TextEditingController();
+  final _zone = TextEditingController();
+  final _linked = TextEditingController();
+  final _authUser = TextEditingController();
+  final _authSecret = TextEditingController();
+  final _endpoint = TextEditingController();
+  final _firmware = TextEditingController();
+  final _extra = <String, TextEditingController>{};
   String _protocol = 'Modbus TCP';
 
   @override
@@ -653,7 +735,22 @@ class _ConnectSheetState extends State<_ConnectSheet> {
 
   @override
   void dispose() {
-    for (final c in [_name, _model, _serial, _host, _port, _location, _brandText]) {
+    for (final c in [
+      _name,
+      _model,
+      _serial,
+      _host,
+      _port,
+      _location,
+      _brandText,
+      _zone,
+      _linked,
+      _authUser,
+      _authSecret,
+      _endpoint,
+      _firmware,
+      ..._extra.values,
+    ]) {
       c.dispose();
     }
     super.dispose();
@@ -745,11 +842,20 @@ class _ConnectSheetState extends State<_ConnectSheet> {
   Future<void> _connect() async {
     final brand = _custom ? _brandText.text.trim() : '${_entry!['brand']}';
     final model = _model.text.trim();
+    final inbound = !_custom && '${_entry!['transport']}' == 'inbound';
     if (brand.isEmpty || model.isEmpty) {
       _toast('Brand aur model number zaroori hai.');
       return;
     }
+    if (!inbound && _host.text.trim().isEmpty && _endpoint.text.trim().isEmpty) {
+      _toast('IP address ya endpoint daalein, warna device se baat kaise hogi?');
+      return;
+    }
     setState(() => _saving = true);
+    final extras = <String, String>{
+      for (final item in _extra.entries)
+        if (item.value.text.trim().isNotEmpty) item.key: item.value.text.trim(),
+    };
     final body = <String, dynamic>{
       'category': _category,
       'brand': brand,
@@ -759,13 +865,24 @@ class _ConnectSheetState extends State<_ConnectSheet> {
       'host': _host.text.trim().isEmpty ? null : _host.text.trim(),
       'port': _port.text.trim().isEmpty ? null : int.tryParse(_port.text.trim()),
       'location': _location.text.trim().isEmpty ? null : _location.text.trim(),
+      'zone': _zone.text.trim().isEmpty ? null : _zone.text.trim(),
+      'linked_entity': _linked.text.trim().isEmpty ? null : _linked.text.trim(),
+      'auth_user': _authUser.text.trim().isEmpty ? null : _authUser.text.trim(),
+      'auth_secret': _authSecret.text.trim().isEmpty ? null : _authSecret.text.trim(),
+      'endpoint_url': _endpoint.text.trim().isEmpty ? null : _endpoint.text.trim(),
+      'firmware': _firmware.text.trim().isEmpty ? null : _firmware.text.trim(),
+      'config': extras,
       if (_custom) 'protocol': _protocol,
     };
     if (!_custom) body['catalog_id'] = _entry!['catalogId'];
     try {
-      await Api.connectDevice(body);
+      final created = await Api.connectDevice(body);
       if (!mounted) return;
-      Navigator.pop(context, true);
+      setState(() {
+        _saving = false;
+        _created = created;
+        _testResult = null;
+      });
     } catch (err) {
       if (!mounted) return;
       setState(() => _saving = false);
@@ -831,7 +948,9 @@ class _ConnectSheetState extends State<_ConnectSheet> {
                   ],
                 ),
               ),
-              if (_loading)
+              if (_created != null)
+                Expanded(child: _connectedView(color))
+              else if (_loading)
                 const Expanded(child: LoadingBlock())
               else if (_loadError != null)
                 Expanded(child: ErrorBlock(message: _loadError!))
@@ -1040,7 +1159,13 @@ class _ConnectSheetState extends State<_ConnectSheet> {
   /// Step 4: only the unique details for this one unit.
   Widget _details(Color color) {
     final entry = _entry;
-    final requiredHost = !_custom && entry != null && '${entry['transport']}' != 'inbound';
+    final inbound = !_custom && entry != null && '${entry['transport']}' == 'inbound';
+    final catalogFields = _custom
+        ? const <Map<String, dynamic>>[]
+        : ((entry?['fields'] as List?) ?? const [])
+            .map((field) => field as Map<String, dynamic>)
+            .toList();
+
     return ListView(
       padding: const EdgeInsets.fromLTRB(18, 4, 18, 24),
       children: [
@@ -1075,8 +1200,10 @@ class _ConnectSheetState extends State<_ConnectSheet> {
                 Text('${entry!['integration']}', style: AppText.bodyStyle.copyWith(fontSize: 11.5)),
                 const SizedBox(height: 6),
                 Text(
-                  'Available: ${entry['availability']}',
-                  style: AppText.bodyStyle.copyWith(fontSize: 10.5, color: AppColors.faint),
+                  inbound
+                      ? 'This terminal pushes data to us. After adding, its own push URL is generated — paste that into the device admin page.'
+                      : 'We poll this unit on the colony LAN, so it needs the IP it answers on.',
+                  style: AppText.bodyStyle.copyWith(fontSize: 10.5, color: AppColors.faint, height: 1.5),
                 ),
               ],
             ),
@@ -1092,6 +1219,57 @@ class _ConnectSheetState extends State<_ConnectSheet> {
         const SizedBox(height: 12),
         AppField(label: 'Serial number', controller: _serial, mono: true, hint: 'As printed on the unit'),
         const SizedBox(height: 12),
+        if (inbound)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 12),
+            child: Text(
+              'Push terminal: no IP needed. After connecting you get the push URL and token to paste into eSSL ADMS / ZKTeco push settings.',
+              style: AppText.bodySmall.copyWith(fontSize: 10.5, color: AppColors.faint, height: 1.5),
+            ),
+          )
+        else ...[
+          AppField(label: 'IP address / host *', controller: _host, mono: true, hint: '192.168.1.50'),
+          const SizedBox(height: 12),
+          AppField(label: 'Port', controller: _port, mono: true, hint: '502 / 554 / 80'),
+          const SizedBox(height: 12),
+        ],
+        ...catalogFields.where((field) {
+          const handled = ['host', 'port', 'serial_number'];
+          return !handled.contains('${field['key']}');
+        }).expand((field) {
+          final key = '${field['key']}';
+          final label = '${field['label']}${field['required'] == true ? ' *' : ''}';
+          final hint = field['placeholder'] == null ? null : '${field['placeholder']}';
+          if (key == 'auth_user') {
+            return <Widget>[
+              AppField(label: label, controller: _authUser, hint: hint ?? 'admin'),
+              const SizedBox(height: 12),
+            ];
+          }
+          if (key == 'auth_secret') {
+            return <Widget>[
+              AppField(label: label, controller: _authSecret, hint: hint ?? 'Device password', obscure: true),
+              const SizedBox(height: 12),
+            ];
+          }
+          if (key == 'endpoint_url') {
+            return <Widget>[
+              AppField(label: label, controller: _endpoint, mono: true, hint: hint ?? 'https://'),
+              const SizedBox(height: 12),
+            ];
+          }
+          final controller = _extra.putIfAbsent(key, () => TextEditingController());
+          return <Widget>[
+            AppField(label: label, controller: controller, mono: true, hint: hint),
+            const SizedBox(height: 12),
+          ];
+        }),
+        if (_custom && !inbound) ...[
+          AppField(label: 'Username (if the device asks)', controller: _authUser),
+          const SizedBox(height: 12),
+          AppField(label: 'Password (if the device asks)', controller: _authSecret, obscure: true),
+          const SizedBox(height: 12),
+        ],
         if (_custom) ...[
           Text('PROTOCOL', style: AppText.kicker.copyWith(fontSize: 9, color: AppColors.faint)),
           const SizedBox(height: 8),
@@ -1111,16 +1289,30 @@ class _ConnectSheetState extends State<_ConnectSheet> {
           ),
           const SizedBox(height: 12),
         ],
-        AppField(
-          label: requiredHost ? 'IP address / host *' : 'IP address / host',
-          controller: _host,
-          mono: true,
-          hint: '192.168.1.50',
+        Text('WHERE IS IT?', style: AppText.kicker.copyWith(fontSize: 9, color: AppColors.faint)),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: _zones
+              .map((zone) => GestureDetector(
+                    onTap: () => setState(() => _zone.text = zone),
+                    child: Pill(zone, color: _zone.text == zone ? color : AppColors.muted, dense: true),
+                  ))
+              .toList(),
         ),
-        const SizedBox(height: 12),
-        AppField(label: 'Port', controller: _port, mono: true, hint: '502 / 554 / 80'),
+        const SizedBox(height: 10),
+        AppField(label: 'Zone', controller: _zone, hint: 'Towers / Utilities / Gate'),
         const SizedBox(height: 12),
         AppField(label: 'Location in colony', controller: _location, hint: 'Pump room A, Gate 01 cabin'),
+        const SizedBox(height: 12),
+        AppField(
+          label: 'Linked flat / pump / gate',
+          controller: _linked,
+          hint: 'B-402 / Pump house A / Gate 01',
+        ),
+        const SizedBox(height: 12),
+        AppField(label: 'Firmware version', controller: _firmware, mono: true, hint: 'Optional, e.g. V5.7.3'),
         const SizedBox(height: 18),
         AppButton(
           label: _saving ? 'Connecting…' : 'Connect this device',
@@ -1131,10 +1323,161 @@ class _ConnectSheetState extends State<_ConnectSheet> {
         ),
         const SizedBox(height: 10),
         Text(
-          'The protocol adapter and ingest token are generated from the category, so this colony can run any brand alongside another colony running a different one.',
+          'Protocol, transport and the ingest token come from the category, so this colony can run any brand while another colony runs a different one.',
           style: AppText.bodySmall.copyWith(fontSize: 10.5, color: AppColors.faint, height: 1.5),
         ),
       ],
     );
+  }
+
+  /// What the admin sees the moment a unit is registered: its live status, a
+  /// link test, and — for push terminals — the URL to paste into the device.
+  Widget _connectedView(Color color) {
+    final created = _created!;
+    final id = '${created['id']}';
+    final inbound = '${created['transport']}' == 'inbound';
+    final ingest = '${created['ingest_url'] ?? ''}';
+    final pushUrl = ingest.isEmpty ? '' : '${ApiConfig.base}$ingest';
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(18, 6, 18, 24),
+      children: [
+        Row(
+          children: [
+            Container(
+              width: 34,
+              height: 34,
+              decoration: BoxDecoration(
+                color: AppColors.emerald.withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(11),
+              ),
+              child: const Icon(Icons.check_rounded, size: 18, color: AppColors.emerald),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Device added', style: AppText.h3.copyWith(fontSize: 16)),
+                  const SizedBox(height: 3),
+                  Text(
+                    '${created['name']}',
+                    style: AppText.bodyStyle.copyWith(fontSize: 11.5, color: AppColors.muted),
+                  ),
+                ],
+              ),
+            ),
+            Pill('${created['status']}', color: AppColors.emerald, dense: true),
+          ],
+        ),
+        const SizedBox(height: 14),
+        Glass(
+          accent: color,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _row('Model', '${created['brand']} ${created['model']}'),
+              _row('Protocol', '${created['protocol']}'),
+              if (created['host'] != null) _row('Address', '${created['host']}:${created['port'] ?? ''}'),
+              if (created['zone'] != null) _row('Zone', '${created['zone']}'),
+              if (created['location'] != null) _row('Location', '${created['location']}'),
+              if (created['linked_entity'] != null) _row('Linked to', '${created['linked_entity']}'),
+            ],
+          ),
+        ),
+        if (inbound && pushUrl.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          Glass(
+            accent: AppColors.amber,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('PASTE THIS INTO THE DEVICE', style: AppText.kicker.copyWith(fontSize: 9, color: AppColors.faint)),
+                const SizedBox(height: 8),
+                SelectableText(
+                  pushUrl,
+                  style: AppText.monoStyle.copyWith(fontSize: 11, color: AppColors.text, height: 1.5),
+                ),
+                const SizedBox(height: 10),
+                GhostButton(
+                  label: 'Copy push URL',
+                  icon: Icons.copy_rounded,
+                  dense: true,
+                  color: AppColors.amber,
+                  onPressed: () {
+                    Clipboard.setData(ClipboardData(text: pushUrl));
+                    _toast('Push URL copied. Paste it in the device ADMS / server URL field.');
+                  },
+                ),
+              ],
+            ),
+          ),
+        ],
+        const SizedBox(height: 16),
+        Row(
+          children: [
+            Expanded(
+              child: GhostButton(
+                label: _testing ? 'Testing…' : 'Test connection',
+                icon: Icons.network_ping_rounded,
+                dense: true,
+                color: AppColors.cyan,
+                onPressed: _testing ? null : () => _testCreated(id),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: AppButton(
+                label: 'Done',
+                icon: Icons.check_rounded,
+                dense: true,
+                onPressed: () => Navigator.pop(context, true),
+              ),
+            ),
+          ],
+        ),
+        if (_testResult != null) ...[
+          const SizedBox(height: 12),
+          Text(
+            _testResult!,
+            style: AppText.bodyStyle.copyWith(fontSize: 11.5, color: AppColors.muted, height: 1.5),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _row(String label, String value) => Padding(
+        padding: const EdgeInsets.only(bottom: 6),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SizedBox(
+              width: 82,
+              child: Text(
+                label.toUpperCase(),
+                style: AppText.monoStyle.copyWith(fontSize: 9, color: AppColors.faint),
+              ),
+            ),
+            Expanded(child: Text(value, style: AppText.bodyStyle.copyWith(fontSize: 11.5))),
+          ],
+        ),
+      );
+
+  Future<void> _testCreated(String id) async {
+    setState(() => _testing = true);
+    try {
+      final result = await Api.testDevice(id);
+      if (!mounted) return;
+      setState(() {
+        _testing = false;
+        _testResult = '${result['status']} · ${result['latency_ms'] ?? '—'} ms · ${result['detail'] ?? ''}';
+      });
+    } catch (err) {
+      if (!mounted) return;
+      setState(() {
+        _testing = false;
+        _testResult = 'Test failed: $err';
+      });
+    }
   }
 }

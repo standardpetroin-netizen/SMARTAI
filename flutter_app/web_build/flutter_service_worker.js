@@ -1,8 +1,9 @@
-self.addEventListener('install', function () { self.skipWaiting(); });
-self.addEventListener('activate', function (event) {
-  event.waitUntil((async function () {
-    try { const keys = await caches.keys(); await Promise.all(keys.map((k) => caches.delete(k))); } catch (e) {}
-    try { await self.registration.unregister(); } catch (e) {}
+// Self-destructing worker: a stale bundle once showed another colony's data.
+self.addEventListener('install', () => self.skipWaiting());
+self.addEventListener('activate', (event) => {
+  event.waitUntil((async () => {
+    const keys = await caches.keys();
+    await Promise.all(keys.map((key) => caches.delete(key)));
+    await self.registration.unregister();
   })());
 });
-self.addEventListener('fetch', function () {});
