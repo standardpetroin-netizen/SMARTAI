@@ -71,18 +71,29 @@ class Api {
     }
     late http.Response res;
     try {
-      switch (method) {
-        case 'GET':
-          res = await http.get(uri, headers: headers).timeout(_timeout);
-          break;
-        case 'POST':
-          res = await http.post(uri, headers: headers, body: jsonEncode(payload ?? {})).timeout(_timeout);
-          break;
-        case 'PUT':
-          res = await http.put(uri, headers: headers, body: jsonEncode(payload ?? {})).timeout(_timeout);
-          break;
-        default:
-          res = await http.delete(uri, headers: headers).timeout(_timeout);
+      // Reads are safe to repeat: a busy colony (many phones behind one office
+      // IP) can meet the CDN's burst limit, so a 429 is retried with backoff
+      // instead of showing a broken screen. Writes are never repeated.
+      final attempts = method == 'GET' ? 3 : 1;
+      var attempt = 1;
+      while (true) {
+        switch (method) {
+          case 'GET':
+            res = await http.get(uri, headers: headers).timeout(_timeout);
+            break;
+          case 'POST':
+            res = await http.post(uri, headers: headers, body: jsonEncode(payload ?? {})).timeout(_timeout);
+            break;
+          case 'PUT':
+            res = await http.put(uri, headers: headers, body: jsonEncode(payload ?? {})).timeout(_timeout);
+            break;
+          default:
+            res = await http.delete(uri, headers: headers).timeout(_timeout);
+        }
+        final throttled = res.statusCode == 429 || res.statusCode == 502 || res.statusCode == 503;
+        if (!throttled || attempt >= attempts) break;
+        await Future<void>.delayed(Duration(milliseconds: 600 * attempt + (attempt * 137)));
+        attempt++;
       }
     } on TimeoutException {
       throw ApiException('The society ledger took too long to answer. Check the connection and retry.');
@@ -96,6 +107,9 @@ class Api {
         final decoded = jsonDecode(res.body);
         if (decoded is Map && decoded['error'] != null) detail = '${decoded['error']}';
       } catch (_) {}
+      if (res.statusCode == 429) {
+        throw ApiException('The colony server is busy right now. Retry in a moment.', status: 429);
+      }
       throw ApiException(detail.isEmpty ? 'Request failed (${res.statusCode})' : detail, status: res.statusCode);
     }
     if (res.body.isEmpty) return null;
