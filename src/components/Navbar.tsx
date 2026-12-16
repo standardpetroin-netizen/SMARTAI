@@ -40,7 +40,8 @@ export const Navbar: React.FC<NavbarProps> = ({
           </a>
           <a href="#whitelabel" className="hover:text-blue-600 transition-colors">White-Label</a>
           <a href="#portfolio" className="hover:text-blue-600 transition-colors">Case Studies</a>
-          <a href="#pricing" className="hover:text-blue-600 transition-colors">Subscription</a>
+          <a href="#services" className="hover:text-blue-600 transition-colors">Services</a>
+          <a href="#pricing" className="hover:text-blue-600 transition-colors">Pricing</a>
         </nav>
 
         {/* Right Action: Clean CTA and Direct ERP Access */}
@@ -53,13 +54,13 @@ export const Navbar: React.FC<NavbarProps> = ({
             <span>Society ERP</span>
           </button>
 
-          <button
-            onClick={onOpenLeadModal}
+          <a
+            href="#pricing"
             className="bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-bold px-4 py-2 rounded-xl transition-all shadow-sm shadow-blue-600/30 whitespace-nowrap cursor-pointer flex items-center gap-1.5 active:scale-95"
           >
-            <span>Get Started</span>
+            <span>Get pricing</span>
             <ArrowRight className="w-3.5 h-3.5" />
-          </button>
+          </a>
         </div>
       </div>
     </header>

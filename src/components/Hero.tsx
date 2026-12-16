@@ -151,19 +151,13 @@ export const Hero: React.FC<HeroProps> = ({ onOpenProvisioning, onOpenLeadModal 
 
             {/* Primary Action Buttons */}
             <div className="pt-2 flex flex-wrap items-center gap-3">
-              <button
-                onClick={() => {
-                  if (!isSubscribed) {
-                    openSubscriptionModal('Society Admin Panel & ERP Hub', 'society_panel');
-                  } else {
-                    setActiveView('society_panel');
-                  }
-                }}
+              <a
+                href="#services"
                 className="px-6 py-3.5 bg-slate-900 hover:bg-slate-800 font-extrabold text-sm rounded-2xl text-white shadow-xl shadow-slate-900/25 transition-all flex items-center justify-center gap-2 cursor-pointer active:scale-95"
               >
                 <Building2 className="w-4 h-4 text-cyan-400" />
-                <span>Launch Society ERP</span>
-              </button>
+                <span>What your society gets</span>
+              </a>
 
               <button
                 onClick={handleResidentAppClick}
@@ -172,8 +166,8 @@ export const Hero: React.FC<HeroProps> = ({ onOpenProvisioning, onOpenLeadModal 
                 {!isSubscribed ? <Lock className="w-4 h-4 text-amber-300" /> : <Smartphone className="w-4 h-4 text-white" />}
                 <span>Resident App</span>
                 {!isSubscribed && (
-                  <span className="text-[10px] bg-amber-400/90 text-slate-950 px-1.5 py-0.5 rounded-md font-mono font-black uppercase">
-                    Priority
+                  <span className="text-[10px] bg-white/20 text-white px-1.5 py-0.5 rounded-md font-mono font-black uppercase">
+                    Demo
                   </span>
                 )}
               </button>
@@ -190,7 +184,7 @@ export const Hero: React.FC<HeroProps> = ({ onOpenProvisioning, onOpenLeadModal 
                 onClick={onOpenLeadModal}
                 className="px-4 py-3.5 text-blue-600 hover:text-blue-700 hover:bg-blue-50/60 font-bold text-sm rounded-2xl transition-all flex items-center justify-center gap-1.5 cursor-pointer"
               >
-                <span>Free Trial</span>
+                <span>Book a site survey</span>
                 <ArrowRight className="w-3.5 h-3.5" />
               </button>
             </div>

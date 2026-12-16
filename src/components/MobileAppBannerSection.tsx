@@ -28,8 +28,8 @@ export const MobileAppBannerSection: React.FC<MobileAppBannerSectionProps> = ({
     setIsRedirecting(true);
 
     showToast(
-      'Priority Subscription Required',
-      'For using any feature or installing the app on phone, activate a priority subscription.',
+      'Colony plan required',
+      'One-time installation ₹1,00,000, then ₹200 per resident user per month. Hardware is quoted separately.',
       'info'
     );
 
@@ -110,7 +110,7 @@ export const MobileAppBannerSection: React.FC<MobileAppBannerSectionProps> = ({
               <span>Launch Live Resident App View</span>
               {!isSubscribed ? (
                 <span className="text-[10px] bg-amber-100 text-amber-900 px-2 py-0.5 rounded-full font-mono uppercase font-bold">
-                  Priority
+                  Plan
                 </span>
               ) : (
                 <ArrowRight className="w-4 h-4" />
@@ -159,12 +159,12 @@ export const MobileAppBannerSection: React.FC<MobileAppBannerSectionProps> = ({
             <div 
               onClick={handleInstallAppClick}
               className="p-4 bg-white rounded-2xl shadow-inner inline-block cursor-pointer hover:ring-4 hover:ring-amber-400/50 transition-all group"
-              title="Click to Subscribe on Priority & Install App"
+              title="Confirm your colony plan to install the app"
             >
               <QrCodeSvg value="https://demo.smartaisociety.io/app" size={160} fgColor="#0f172a" centerBadgeText="APP" />
               <p className="text-[10px] font-bold text-slate-700 mt-2 flex items-center justify-center gap-1">
                 <Lock className="w-3 h-3 text-amber-600" />
-                <span>Subscribe on Priority to Deploy</span>
+                <span>See plan and install</span>
               </p>
             </div>
 

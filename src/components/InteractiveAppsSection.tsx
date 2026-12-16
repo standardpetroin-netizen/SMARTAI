@@ -130,14 +130,14 @@ export const InteractiveAppsSection: React.FC = () => {
         {/* Section Heading */}
         <div className="text-center max-w-3xl mx-auto space-y-3">
           {!isSubscribed ? (
-            <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-amber-100 border border-amber-300 text-amber-950 text-xs font-black uppercase tracking-wider mb-1">
-              <Lock className="w-3.5 h-3.5 text-amber-700" />
-              <span>Priority Subscription Required For Full Feature Access</span>
+            <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-blue-50 border border-blue-200 text-blue-900 text-xs font-black uppercase tracking-wider mb-1">
+              <Lock className="w-3.5 h-3.5 text-blue-600" />
+              <span>Live preview · full access on the colony plan</span>
             </div>
           ) : (
             <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-emerald-100 border border-emerald-300 text-emerald-950 text-xs font-black uppercase tracking-wider mb-1">
               <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-              <span>Society Priority Subscription Active</span>
+              <span>Colony plan active</span>
             </div>
           )}
           <h2 className="text-3xl sm:text-5xl font-black text-slate-900 tracking-tight">

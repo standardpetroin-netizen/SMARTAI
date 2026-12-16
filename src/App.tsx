@@ -14,7 +14,7 @@ import { SocietyPhotoShowcase } from './components/SocietyPhotoShowcase';
 import { FeatureDemos } from './components/FeatureDemos';
 import { WhiteLabelShowcase } from './components/WhiteLabelShowcase';
 import { CaseStudies } from './components/CaseStudies';
-import { PricingCalculator } from './components/PricingCalculator';
+import { ServicesPricing } from './components/ServicesPricing';
 import { Footer } from './components/Footer';
 import { ResidentDashboard } from './components/ResidentDashboard';
 import { GuardGateTerminal } from './components/GuardGateTerminal';
@@ -94,10 +94,11 @@ function MainAppShell() {
             {/* 6. Case Studies & Proven Impact */}
             <CaseStudies />
 
-            {/* 7. Interactive Pricing & Priority Subscription Calculator */}
-            <PricingCalculator
+            {/* 7. Services explained, then pricing: installation, per-user monthly, hardware */}
+            <ServicesPricing
               onStartProvisioningWithConfig={handleStartProvisioningWithConfig}
               onOpenPriorityCheckout={() => setIsPrioritySubscriptionOpen(true)}
+              onOpenLeadModal={() => setIsLeadModalOpen(true)}
             />
           </main>
 
@@ -202,7 +203,7 @@ function MainAppShell() {
         onLaunchProvisioning={() => setIsProvisioningOpen(true)}
       />
 
-      {/* Priority Subscription & Payment Modal for Mobile App & Features */}
+      {/* Colony plan: installation + first month checkout */}
       <PrioritySubscriptionModal
         isOpen={isSubscriptionModalOpen || isPrioritySubscriptionOpen}
         onClose={() => {

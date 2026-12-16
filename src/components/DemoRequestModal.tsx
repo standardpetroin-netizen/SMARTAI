@@ -42,9 +42,12 @@ export const DemoRequestModal: React.FC<DemoRequestModalProps> = ({
             <div className="w-14 h-14 bg-emerald-100 border border-emerald-300 rounded-2xl flex items-center justify-center text-emerald-700 mx-auto">
               <CheckCircle2 className="w-8 h-8" />
             </div>
-            <h3 className="text-2xl font-bold text-slate-900">Trial Account Reservation Confirmed</h3>
+            <h3 className="text-2xl font-bold text-slate-900">Site survey request received</h3>
             <p className="text-xs text-slate-600 leading-relaxed max-w-sm mx-auto">
-              We&apos;ve reserved an isolated instance for <strong>{societyName || 'Your Society'}</strong>. Our township implementation engineer will reach out to {phone} within 2 business hours.
+              We&apos;ll call <strong>{phone || 'you'}</strong> within 2 business hours about{' '}
+              <strong>{societyName || 'your society'}</strong>, confirm the hardware your site already has,
+              and send a written quote: {'₹'}1,00,000 one-time installation, {'₹'}200 per resident user
+              per month, and hardware priced separately.
             </p>
 
             <div className="pt-4 flex flex-col gap-2">

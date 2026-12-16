@@ -13,6 +13,7 @@ import {
   Radio
 } from 'lucide-react';
 import { useSmartAISociety } from '../context/SmartAISocietyContext';
+import { INSTALLATION_FEE, PER_USER_MONTHLY, inr } from '../data/hardwarePricing';
 
 interface SubscriptionRequiredGateProps {
   featureName?: string;
@@ -23,7 +24,7 @@ export const SubscriptionRequiredGate: React.FC<SubscriptionRequiredGateProps> =
   featureName = 'Township Operations Module',
   onOpenSubscriptionModal,
 }) => {
-  const { setActiveView, openSubscriptionModal, activatePrioritySubscription } = useSmartAISociety();
+  const { setActiveView, openSubscriptionModal } = useSmartAISociety();
 
   const handleOpenSubscribe = () => {
     if (onOpenSubscriptionModal) {
@@ -47,17 +48,20 @@ export const SubscriptionRequiredGate: React.FC<SubscriptionRequiredGateProps> =
             <Lock className="w-8 h-8" />
           </div>
           
-          <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-50 border border-amber-200 text-amber-900 text-[11px] font-black uppercase tracking-wider mt-4">
-            <Zap className="w-3.5 h-3.5 text-amber-600 fill-amber-500" />
-            <span>Priority Subscription Required</span>
+          <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-blue-50 border border-blue-200 text-blue-900 text-[11px] font-black uppercase tracking-wider mt-4">
+            <Zap className="w-3.5 h-3.5 text-blue-600" />
+            <span>Part of the colony plan</span>
           </div>
 
           <h2 className="text-2xl sm:text-3xl font-black text-slate-900 tracking-tight mt-3">
-            {featureName} is Locked
+            {featureName}
           </h2>
           
           <p className="text-slate-600 text-sm max-w-md mx-auto mt-2 leading-relaxed">
-            For using any smartaisociety feature (Society Panel, Drone Command, Resident Mobile App, Gate Security Terminal, and IoT Water Ops), your society must activate an active plan paid on priority.
+            This terminal is part of the same colony plan as the rest of the platform: a one-time
+            installation fee of <strong>{inr(INSTALLATION_FEE)}</strong>, then{' '}
+            <strong>{inr(PER_USER_MONTHLY)} per resident user per month</strong>. Hardware is quoted
+            separately. See exactly what is included on the pricing page.
           </p>
         </div>
 
@@ -65,7 +69,7 @@ export const SubscriptionRequiredGate: React.FC<SubscriptionRequiredGateProps> =
         <div className="relative z-10 bg-slate-50 border border-slate-200 rounded-2xl p-4 text-left space-y-2.5 max-w-lg mx-auto">
           <p className="text-xs font-bold text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
             <Sparkles className="w-3.5 h-3.5 text-amber-600" />
-            <span>Included Upon Priority Subscription:</span>
+            <span>Included in the plan:</span>
           </p>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-slate-700">
             <div className="flex items-center gap-2">
@@ -91,9 +95,9 @@ export const SubscriptionRequiredGate: React.FC<SubscriptionRequiredGateProps> =
         <div className="relative z-10 flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
           <button
             onClick={handleOpenSubscribe}
-            className="w-full sm:w-auto px-8 py-4 bg-gradient-to-r from-amber-400 via-amber-500 to-yellow-500 hover:from-amber-300 hover:to-yellow-400 text-slate-950 font-black text-sm rounded-2xl shadow-xl shadow-amber-500/25 flex items-center justify-center gap-2 cursor-pointer transition-all active:scale-95"
+            className="w-full sm:w-auto px-8 py-4 bg-blue-600 hover:bg-blue-700 text-white font-black text-sm rounded-2xl shadow-xl shadow-blue-600/25 flex items-center justify-center gap-2 cursor-pointer transition-all active:scale-95"
           >
-            <span>Pay &amp; Subscribe on Priority</span>
+            <span>See the plan and pricing</span>
             <ArrowRight className="w-4 h-4 text-slate-950" />
           </button>
 
