@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../services/api_service.dart';
 import '../theme.dart';
 import '../widgets/kit.dart';
+import 'admin/drone_tab.dart';
 import 'admin/dues_tab.dart';
 import 'admin/flats_tab.dart';
 import 'admin/helpdesk_tab.dart';
@@ -11,6 +12,7 @@ import 'admin/overview_tab.dart';
 import 'admin/security_tab.dart';
 import 'admin/shifts_tab.dart';
 import 'admin/water_tab.dart';
+import 'cctv_screen.dart';
 
 class AdminData {
   AdminData({
@@ -88,6 +90,7 @@ class _SocietyAdminScreenState extends State<SocietyAdminScreen> {
     'Security',
     'Shifts',
     'Water',
+    'CCTV',
     'Drone',
   ];
 
@@ -180,7 +183,9 @@ class _SocietyAdminScreenState extends State<SocietyAdminScreen> {
                 case 7:
                   return WaterTab(data: data, onChanged: _refresh);
                 case 8:
-                  return _DroneTab(data: data, onChanged: _refresh);
+                  return const CctvScreen(embedded: true, canManage: true);
+                case 9:
+                  return DroneAdminTab(data: data, onChanged: _refresh);
                 default:
                   return OverviewTab(data: data, onChanged: _refresh, onOpenTab: (i) => setState(() => _tab = i));
               }
@@ -306,59 +311,3 @@ class _AdminTabs extends StatelessWidget {
   }
 }
 
-class _DroneTab extends StatelessWidget {
-  const _DroneTab({required this.data, required this.onChanged});
-  final AdminData data;
-  final VoidCallback onChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    final telemetry = data.drone;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        MetricGrid(
-          columns: 2,
-          children: [
-            Metric(label: 'Callsign', value: s(telemetry, 'callsign', '—'), sub: s(telemetry, 'model', 'AeroGuard'), accent: AppColors.violet, icon: Icons.flight_rounded),
-            Metric(label: 'Battery', value: '${numOf(telemetry, 'batteryPct').round()}%', sub: 'Sentinel endurance', accent: AppColors.emerald, icon: Icons.battery_5_bar_rounded),
-            Metric(label: 'Status', value: s(telemetry, 'status', 'DOCKED').replaceAll('_', ' '), sub: s(telemetry, 'currentZone', 'Dock'), accent: AppColors.cyan, icon: Icons.sensors_rounded),
-            Metric(label: 'Patrols', value: '${data.dronePatrols.where((p) => s(p, 'status') == 'Active').length} active', sub: '${data.droneLogs.length} flight logs', accent: AppColors.amber, icon: Icons.event_note_rounded),
-          ],
-        ),
-        const SizedBox(height: 16),
-        ActionCard(
-          icon: Icons.flight_takeoff_rounded,
-          title: 'Open drone command terminal',
-          subtitle: 'Rapid dispatch, deterrent payload, patrol planner and flight review',
-          accent: AppColors.violet,
-          onTap: () => Navigator.of(context).pushNamed('/drone'),
-        ),
-        const SizedBox(height: 16),
-        SectionTitle(title: 'Recent missions', kicker: 'Flight audit'),
-        ...data.droneLogs.take(4).map((log) => Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: Glass(
-                padding: const EdgeInsets.all(12),
-                radius: AppRadius.md,
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(s(log, 'perimeter_zone', 'Zone'), style: AppText.bodyStyle.copyWith(fontSize: 12, fontWeight: FontWeight.w700, color: AppColors.text)),
-                          Text('${s(log, 'mission_id', '—')} · ${prettyDateTime(s(log, 'start_time'))}',
-                              style: AppText.monoStyle.copyWith(fontSize: 9, color: AppColors.faint)),
-                        ],
-                      ),
-                    ),
-                    Pill(s(log, 'verification_status', 'REVIEW'), dense: true),
-                  ],
-                ),
-              ),
-            )),
-      ],
-    );
-  }
-}

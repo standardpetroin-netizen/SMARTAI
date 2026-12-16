@@ -4,6 +4,8 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:http/http.dart' as http;
 
+import 'session.dart';
+
 /// Where the API lives.
 ///
 /// * Web build: same origin as the page (`/app` is served by the Express app).
@@ -35,7 +37,13 @@ class Api {
 
   static Future<dynamic> _send(String method, String path, {Object? body}) async {
     final uri = ApiConfig.uri(path);
-    final headers = {'Content-Type': 'application/json', 'Accept': 'application/json'};
+    final colonyId = ColonySession.colony.value?.id;
+    final headers = {
+      'Content-Type': 'application/json',
+      'Accept': 'application/json',
+      if (colonyId != null && colonyId.isNotEmpty) 'x-colony-id': colonyId,
+      if (ColonySession.token.isNotEmpty) 'x-colony-token': ColonySession.token,
+    };
     late http.Response res;
     try {
       switch (method) {
@@ -269,6 +277,41 @@ class Api {
       asMap(await post('/api/sql/query', {'query': statement, 'sql_statement': statement}));
 
   static String get exportSqlUrl => ApiConfig.uri('/api/export-sql').toString();
+
+  /* ------------------------- colony onboarding ------------------------- */
+
+  static Future<List<dynamic>> colonies() async => asList(await get('/api/colonies'));
+
+  static Future<Map<String, dynamic>> lookupColony(String code) async =>
+      asMap(await get('/api/colonies/lookup?code=${Uri.encodeComponent(code)}'));
+
+  static Future<Map<String, dynamic>> unlockColony(String code, String accessCode) async =>
+      asMap(await post('/api/colonies/unlock', {'colony_code': code, 'access_code': accessCode}));
+
+  static Future<Map<String, dynamic>> colonyProfile() async => asMap(await get('/api/colony/profile'));
+
+  static Future<Map<String, dynamic>> colonyLive() async => asMap(await get('/api/colony/live'));
+
+  static Future<void> resetDemoColony() async => post('/api/colony/demo/reset', {});
+
+  /* ------------------------------ cctv ------------------------------ */
+
+  static Future<List<dynamic>> cameras() async => asList(await get('/api/cctv/cameras'));
+
+  static Future<Map<String, dynamic>> addCamera(Map<String, dynamic> camera) async =>
+      asMap(await post('/api/cctv/cameras', camera));
+
+  static Future<Map<String, dynamic>> updateCamera(String id, Map<String, dynamic> patch) async =>
+      asMap(await put('/api/cctv/cameras/$id', patch));
+
+  static Future<void> deleteCamera(String id) async => delete('/api/cctv/cameras/$id');
+
+  /* --------------------------- drone config --------------------------- */
+
+  static Future<Map<String, dynamic>> droneConfig() async => asMap(await get('/api/drone/config'));
+
+  static Future<Map<String, dynamic>> saveDroneConfig(Map<String, dynamic> config) async =>
+      asMap(await put('/api/drone/config', config));
 }
 
 Map<String, dynamic> asMap(dynamic value) {

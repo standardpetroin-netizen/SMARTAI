@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import '../services/api_service.dart';
 import '../theme.dart';
 import '../widgets/kit.dart';
+import 'cctv_screen.dart';
 
 class GateTerminalScreen extends StatefulWidget {
   const GateTerminalScreen({super.key});
@@ -119,6 +120,10 @@ class _GateTerminalScreenState extends State<GateTerminalScreen> {
                 ],
               ),
             ),
+            const SizedBox(height: 18),
+            SectionTitle(title: 'Gate & perimeter cameras', kicker: 'Live footage', subtitle: 'Feeds mapped by your colony admin'),
+            const SizedBox(height: 10),
+            const CctvStrip(limit: 3, title: 'Live gate cameras'),
             const SizedBox(height: 18),
             SectionTitle(title: 'Emergency dispatch', kicker: 'One-tap alert'),
             AlertStrip(

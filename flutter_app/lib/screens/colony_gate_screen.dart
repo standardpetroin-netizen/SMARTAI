@@ -1,0 +1,436 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import '../services/api_service.dart';
+import '../services/session.dart';
+import '../theme.dart';
+import '../widgets/kit.dart';
+
+/// Two-step onboarding: colony ID first, then the access code its admin issued.
+class ColonyGateScreen extends StatefulWidget {
+  const ColonyGateScreen({super.key, required this.onUnlocked});
+
+  final VoidCallback onUnlocked;
+
+  @override
+  State<ColonyGateScreen> createState() => _ColonyGateScreenState();
+}
+
+class _ColonyGateScreenState extends State<ColonyGateScreen> {
+  final _codeController = TextEditingController();
+  final _accessController = TextEditingController();
+  final _codeFocus = FocusNode();
+  final _accessFocus = FocusNode();
+
+  bool _stepTwo = false;
+  bool _busy = false;
+  String? _error;
+  Map<String, dynamic>? _colony;
+  List<dynamic> _known = const [];
+
+  @override
+  void initState() {
+    super.initState();
+    _loadKnownColonies();
+    _applyJoinLink();
+  }
+
+  /// Admin share links look like /app/?colony=NYC-INDORE&code=DEMO2026
+  Future<void> _applyJoinLink() async {
+    final params = Uri.base.queryParameters;
+    final colonyParam = (params['colony'] ?? '').trim();
+    if (colonyParam.isEmpty) return;
+    _codeController.text = colonyParam.toUpperCase();
+    final codeParam = (params['code'] ?? '').trim();
+    await _lookup();
+    if (codeParam.isNotEmpty && mounted) {
+      _accessController.text = codeParam;
+      await _unlock();
+    }
+  }
+
+  Future<void> _loadKnownColonies() async {
+    try {
+      final list = await Api.colonies();
+      if (mounted) setState(() => _known = list);
+    } catch (_) {}
+  }
+
+  @override
+  void dispose() {
+    _codeController.dispose();
+    _accessController.dispose();
+    _codeFocus.dispose();
+    _accessFocus.dispose();
+    super.dispose();
+  }
+
+  Future<void> _lookup() async {
+    final code = _codeController.text.trim();
+    if (code.isEmpty) {
+      setState(() => _error = 'Colony ID daalein, jaise NYC-INDORE');
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final colony = await Api.lookupColony(code);
+      setState(() {
+        _colony = colony;
+        _stepTwo = true;
+        _busy = false;
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) => _accessFocus.requestFocus());
+    } on ApiException catch (err) {
+      setState(() {
+        _busy = false;
+        _error = err.status == 404
+            ? 'Ye colony ID nahi mili. Admin se sahi colony ID lein.'
+            : err.message;
+      });
+    }
+  }
+
+  Future<void> _unlock() async {
+    final access = _accessController.text.trim();
+    if (access.isEmpty) {
+      setState(() => _error = 'Colony ka access code daalein jo admin ne diya hai');
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final result = await Api.unlockColony(_codeController.text.trim(), access);
+      final profile = asMap(result['profile']);
+      final society = asMap(profile['society']);
+      final info = ColonyInfo.fromSociety(society);
+      await ColonySession.save(info, '${result['token'] ?? ''}');
+      if (!mounted) return;
+      setState(() => _busy = false);
+      widget.onUnlocked();
+    } on ApiException catch (err) {
+      setState(() {
+        _busy = false;
+        _error = err.status == 401
+            ? 'Access code galat hai. Wahi code daalein jo colony admin ne issue kiya hai.'
+            : err.message;
+      });
+    }
+  }
+
+  void _useColony(String code) {
+    _codeController.text = code;
+    setState(() {
+      _stepTwo = false;
+      _error = null;
+    });
+    _lookup();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colony = _colony;
+    return Scaffold(
+      body: Container(
+        decoration: const BoxDecoration(gradient: AppGrad.page),
+        child: SafeArea(
+          child: Center(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(20, 26, 20, 26),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 470),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        if (_stepTwo)
+                          IconButton(
+                            onPressed: _busy
+                                ? null
+                                : () => setState(() {
+                                      _stepTwo = false;
+                                      _error = null;
+                                      _accessController.clear();
+                                    }),
+                            icon: const Icon(Icons.arrow_back_rounded, color: AppColors.muted, size: 20),
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+                          ),
+                        const SmartMark(size: 38, radius: 12),
+                        const SizedBox(width: 10),
+                        const Text(
+                          'smartaisociety',
+                          style: TextStyle(
+                            fontFamily: AppText.display,
+                            fontSize: 17,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: -0.4,
+                            color: AppColors.text,
+                          ),
+                        ),
+                        const Spacer(),
+                        Pill(_stepTwo ? 'STEP 2 / 2' : 'STEP 1 / 2', color: AppColors.cyan, dense: true),
+                      ],
+                    ),
+                    const SizedBox(height: 30),
+                    AnimatedSwitcher(
+                      duration: const Duration(milliseconds: 260),
+                      child: _stepTwo ? _accessStep(colony) : _colonyStep(),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _colonyStep() {
+    final demo = _known.where((c) => '${asMap(c)['is_demo'] ?? 0}' == '1').toList();
+    final others = _known.where((c) => '${asMap(c)['is_demo'] ?? 0}' != '1').toList();
+    return Column(
+      key: const ValueKey('colony'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text('Apni colony open karein', style: AppText.h1.copyWith(fontSize: 27)),
+        const SizedBox(height: 8),
+        Text(
+          'Colony ID daalein. Uske baad admin ka diya access code app ke saare terminals unlock karega.',
+          style: AppText.bodyStyle.copyWith(color: AppColors.muted),
+        ),
+        const SizedBox(height: 24),
+        Glass(
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 18),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('COLONY ID', style: AppText.kicker.copyWith(fontSize: 9.5)),
+              const SizedBox(height: 10),
+              TextField(
+                controller: _codeController,
+                focusNode: _codeFocus,
+                textCapitalization: TextCapitalization.characters,
+                textInputAction: TextInputAction.go,
+                onSubmitted: (_) => _lookup(),
+                style: AppText.monoStyle.copyWith(
+                  fontSize: 16,
+                  letterSpacing: 2,
+                  color: AppColors.text,
+                  fontWeight: FontWeight.w600,
+                ),
+                inputFormatters: [
+                  FilteringTextInputFormatter.allow(RegExp(r'[A-Za-z0-9\-_]')),
+                  LengthLimitingTextInputFormatter(24),
+                ],
+                decoration: InputDecoration(
+                  hintText: 'NYC-INDORE',
+                  hintStyle: AppText.monoStyle.copyWith(fontSize: 15, color: AppColors.muted.withValues(alpha: 0.6), letterSpacing: 2),
+                  prefixIcon: const Icon(Icons.apartment_rounded, size: 18, color: AppColors.cyan),
+                  filled: true,
+                  fillColor: const Color(0xFF0A1120),
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 16),
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(13), borderSide: const BorderSide(color: AppColors.line)),
+                  enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(13), borderSide: const BorderSide(color: AppColors.line)),
+                  focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(13), borderSide: const BorderSide(color: AppColors.cyan, width: 1.4)),
+                ),
+              ),
+              if (_error != null) ...[
+                const SizedBox(height: 12),
+                Text(_error!, style: AppText.bodySmall.copyWith(color: AppColors.red)),
+              ],
+              const SizedBox(height: 16),
+              AppButton(
+                label: 'Continue',
+                icon: Icons.arrow_forward_rounded,
+                busy: _busy,
+                onPressed: _busy ? null : _lookup,
+              ),
+            ],
+          ),
+        ),
+        if (demo.isNotEmpty) ...[
+          const SizedBox(height: 22),
+          SectionTitle(kicker: 'DEMO COLONY', title: 'Pehle demo try karein', subtitle: 'Demo colony me har terminal, feed aur alarm sample data par chalta hai.'),
+          const SizedBox(height: 12),
+          for (final item in demo) _DemoColonyCard(colony: asMap(item), onTap: () => _useColony('${asMap(item)['colony_code']}')),
+        ],
+        if (others.isNotEmpty) ...[
+          const SizedBox(height: 22),
+          Text('OTHER COLONIES', style: AppText.kicker.copyWith(fontSize: 9.5)),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final item in others)
+                GestureDetector(
+                  onTap: () => _useColony('${asMap(item)['colony_code']}'),
+                  child: Pill('${asMap(item)['colony_code']}', color: AppColors.muted, icon: Icons.domain_rounded),
+                ),
+            ],
+          ),
+        ],
+        const SizedBox(height: 24),
+        Text(
+          'Colony ID aur access code sirf us colony ke admin ke paas hote hain. Ek baar unlock hone ke baad app seedha usi colony me khulega.',
+          style: AppText.bodySmall.copyWith(fontSize: 11.5, height: 1.5),
+        ),
+      ],
+    );
+  }
+
+  Widget _accessStep(Map<String, dynamic>? colony) {
+    final name = '${colony?['name'] ?? ''}';
+    final city = '${colony?['city'] ?? ''}';
+    final emblem = '${colony?['logo_emblem'] ?? 'SC'}';
+    final isDemo = '${colony?['is_demo'] ?? 0}' == '1';
+    return Column(
+      key: const ValueKey('access'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Glass(
+          padding: const EdgeInsets.all(16),
+          accent: AppColors.cyan,
+          child: Row(
+            children: [
+              EmblemBadge(text: emblem, size: 46),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(name, style: AppText.h3.copyWith(fontSize: 16), maxLines: 2, overflow: TextOverflow.ellipsis),
+                    const SizedBox(height: 4),
+                    Text(
+                      '${colony?['colony_code'] ?? ''}${city.isEmpty ? '' : ' · $city'}',
+                      style: AppText.monoStyle.copyWith(fontSize: 10.5, color: AppColors.muted),
+                    ),
+                  ],
+                ),
+              ),
+              if (isDemo) Pill('DEMO', color: AppColors.amber, dense: true),
+            ],
+          ),
+        ),
+        const SizedBox(height: 24),
+        Text('Colony access code', style: AppText.h1.copyWith(fontSize: 25)),
+        const SizedBox(height: 8),
+        Text(
+          'Admin ne jo code issue kiya hai wo daalein. Isi code se app ke saare terminals, live feeds aur controls unlock honge.',
+          style: AppText.bodyStyle.copyWith(color: AppColors.muted),
+        ),
+        const SizedBox(height: 20),
+        Glass(
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 18),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('ACCESS CODE', style: AppText.kicker.copyWith(fontSize: 9.5)),
+              const SizedBox(height: 10),
+              TextField(
+                controller: _accessController,
+                focusNode: _accessFocus,
+                obscureText: true,
+                textInputAction: TextInputAction.go,
+                onSubmitted: (_) => _unlock(),
+                style: AppText.monoStyle.copyWith(fontSize: 16, letterSpacing: 3, color: AppColors.text, fontWeight: FontWeight.w600),
+                inputFormatters: [
+                  FilteringTextInputFormatter.allow(RegExp(r'[A-Za-z0-9\-_]')),
+                  LengthLimitingTextInputFormatter(32),
+                ],
+                decoration: InputDecoration(
+                  hintText: '••••••••',
+                  hintStyle: AppText.monoStyle.copyWith(fontSize: 16, color: AppColors.muted.withValues(alpha: 0.6)),
+                  prefixIcon: const Icon(Icons.key_rounded, size: 18, color: AppColors.cyan),
+                  filled: true,
+                  fillColor: const Color(0xFF0A1120),
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 16),
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(13), borderSide: const BorderSide(color: AppColors.line)),
+                  enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(13), borderSide: const BorderSide(color: AppColors.line)),
+                  focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(13), borderSide: const BorderSide(color: AppColors.cyan, width: 1.4)),
+                ),
+              ),
+              if (isDemo) ...[
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    const Icon(Icons.info_outline_rounded, size: 13, color: AppColors.amber),
+                    const SizedBox(width: 6),
+                    Text('Demo colony access code: DEMO2026', style: AppText.bodySmall.copyWith(fontSize: 11, color: AppColors.amber)),
+                  ],
+                ),
+              ],
+              if (_error != null) ...[
+                const SizedBox(height: 12),
+                Text(_error!, style: AppText.bodySmall.copyWith(color: AppColors.red)),
+              ],
+              const SizedBox(height: 16),
+              AppButton(
+                label: 'Unlock colony',
+                icon: Icons.lock_open_rounded,
+                busy: _busy,
+                onPressed: _busy ? null : _unlock,
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+        Center(
+          child: TextButton(
+            onPressed: _busy ? null : () => setState(() {
+              _stepTwo = false;
+              _error = null;
+              _accessController.clear();
+            }),
+            child: Text('Different colony', style: AppText.bodySmall.copyWith(color: AppColors.cyan, fontWeight: FontWeight.w600)),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _DemoColonyCard extends StatelessWidget {
+  const _DemoColonyCard({required this.colony, required this.onTap});
+
+  final Map<String, dynamic> colony;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Glass(
+        padding: const EdgeInsets.all(14),
+        accent: AppColors.amber,
+        child: Row(
+          children: [
+            EmblemBadge(text: '${colony['logo_emblem'] ?? 'NY'}', size: 42, accent: AppColors.amber),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('${colony['name'] ?? ''}', style: AppText.h3.copyWith(fontSize: 14.5)),
+                  const SizedBox(height: 3),
+                  Text(
+                    '${colony['colony_code'] ?? ''} · ${colony['city'] ?? ''}',
+                    style: AppText.monoStyle.copyWith(fontSize: 10, color: AppColors.muted),
+                  ),
+                ],
+              ),
+            ),
+            const Icon(Icons.arrow_forward_rounded, size: 16, color: AppColors.amber),
+          ],
+        ),
+      ),
+    );
+  }
+}

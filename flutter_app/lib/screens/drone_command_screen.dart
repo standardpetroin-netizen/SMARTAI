@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../services/api_service.dart';
 import '../theme.dart';
 import '../widgets/kit.dart';
+import '../widgets/live_feed.dart';
 
 class DroneCommandScreen extends StatefulWidget {
   const DroneCommandScreen({super.key});
@@ -32,12 +33,14 @@ class _DroneCommandScreenState extends State<DroneCommandScreen> {
       Api.dronePatrols(),
       Api.droneLogs(),
       Api.droneConnection(),
+      Api.droneConfig(),
     ]);
     return _DroneData(
       telemetry: asMap(results[0]),
       patrols: asList(results[1]),
       logs: asList(results[2]),
       connection: asMap(results[3]),
+      config: asMap(results[4]),
     );
   }
 
@@ -64,6 +67,25 @@ class _DroneCommandScreenState extends State<DroneCommandScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             _TelemetryHero(telemetry: data.telemetry),
+            const SizedBox(height: 14),
+            SectionTitle(
+              title: 'Aerial downlink',
+              kicker: 'Live flight camera',
+              subtitle: 'Configured by your colony admin',
+              trailing: Pill(
+                '${s(data.config, 'stream_url').isEmpty ? 'SIM FEED' : 'LIVE'}',
+                color: s(data.config, 'stream_url').isEmpty ? AppColors.amber : AppColors.emerald,
+                dense: true,
+              ),
+            ),
+            const SizedBox(height: 10),
+            LiveFeed(
+              label: '${s(data.telemetry, 'callsign', 'SENTINEL')} · aerial',
+              url: s(data.config, 'stream_url'),
+              zone: s(data.telemetry, 'currentZone'),
+              online: s(data.telemetry, 'status') != 'OFFLINE',
+              overlayNote: s(data.telemetry, 'thermalMode', 'FLIR'),
+            ),
             const SizedBox(height: 12),
             _FlightControls(
               busy: _busy,
@@ -244,11 +266,18 @@ class _DroneCommandScreenState extends State<DroneCommandScreen> {
 }
 
 class _DroneData {
-  _DroneData({required this.telemetry, required this.patrols, required this.logs, required this.connection});
+  _DroneData({
+    required this.telemetry,
+    required this.patrols,
+    required this.logs,
+    required this.connection,
+    required this.config,
+  });
   final Map<String, dynamic> telemetry;
   final List<dynamic> patrols;
   final List<dynamic> logs;
   final Map<String, dynamic> connection;
+  final Map<String, dynamic> config;
 }
 
 class _TelemetryHero extends StatelessWidget {

@@ -1493,3 +1493,107 @@ class _SparkPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _SparkPainter old) => old.values != values || old.color != color;
 }
+
+/// The smartaisociety app mark: a signal crown over a living city block.
+class SmartMark extends StatelessWidget {
+  const SmartMark({super.key, this.size = 56, this.radius = 16});
+
+  final double size;
+  final double radius;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(radius),
+        gradient: const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color(0xFF22D3EE), Color(0xFF2563EB)],
+        ),
+        boxShadow: AppShadow.glow(AppColors.cyan, blur: 26, opacity: 0.30),
+      ),
+      child: CustomPaint(painter: _SmartMarkPainter()),
+    );
+  }
+}
+
+class _SmartMarkPainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width;
+    final h = size.height;
+    final ink = Paint()..color = const Color(0xFF04121A);
+
+    // three towers
+    final towers = [
+      Rect.fromLTWH(w * 0.24, h * 0.52, w * 0.13, h * 0.26),
+      Rect.fromLTWH(w * 0.435, h * 0.40, w * 0.13, h * 0.38),
+      Rect.fromLTWH(w * 0.63, h * 0.58, w * 0.13, h * 0.20),
+    ];
+    for (final t in towers) {
+      canvas.drawRRect(RRect.fromRectAndRadius(t, Radius.circular(w * 0.028)), ink);
+    }
+
+    // signal arcs
+    final arcPaint = Paint()
+      ..color = const Color(0xFF04121A)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = w * 0.045
+      ..strokeCap = StrokeCap.round;
+    for (var i = 0; i < 2; i++) {
+      final inset = w * (0.30 - i * 0.115);
+      canvas.drawArc(
+        Rect.fromLTRB(inset, h * 0.10 + i * h * 0.07, w - inset, h * 0.52 + i * h * 0.07),
+        3.49,
+        2.44,
+        false,
+        arcPaint,
+      );
+    }
+    canvas.drawCircle(Offset(w * 0.5, h * 0.415), w * 0.052, ink);
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+}
+
+/// Square emblem used for a colony's initials.
+class EmblemBadge extends StatelessWidget {
+  const EmblemBadge({super.key, required this.text, this.size = 40, this.accent});
+
+  final String text;
+  final double size;
+  final Color? accent;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = accent ?? AppColors.cyan;
+    return Container(
+      width: size,
+      height: size,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(size * 0.3),
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [color.withValues(alpha: 0.24), color.withValues(alpha: 0.06)],
+        ),
+        border: Border.all(color: color.withValues(alpha: 0.34)),
+      ),
+      child: Text(
+        text.toUpperCase(),
+        style: TextStyle(
+          fontFamily: AppText.display,
+          fontSize: size * 0.38,
+          fontWeight: FontWeight.w700,
+          letterSpacing: -0.5,
+          color: color,
+        ),
+      ),
+    );
+  }
+}

@@ -8,6 +8,21 @@ import {
   executeSql, 
   exportHostingerSqlDump 
 } from './src/server/db.js';
+import {
+  ensureColonyLayer,
+  lookupColony,
+  unlockColony,
+  listColonies,
+  colonyProfile,
+  listCameras,
+  getDroneConfig,
+  ensureDroneConfig,
+  colonyToken,
+  resetDemoColony,
+  DEMO_SOCIETY_ID,
+  DEMO_COLONY_CODE,
+  DEMO_ACCESS_CODE,
+} from './src/server/colonies.js';
 
 // Works whether the entry is loaded as CommonJS (Hostinger/CloudLinux passes it
 // through require) or as ESM (tsx in development). import.meta is avoided so the
@@ -20,12 +35,26 @@ const PORT = process.env.PORT || 3000;
 
 app.use(express.json());
 
+/**
+ * Active colony for this request. The app sends x-colony-id after a colony is
+ * unlocked; explicit society_id (query or body) always wins.
+ */
+function societyOf(req: Request): string {
+  const query = (req.query || {}) as Record<string, unknown>;
+  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+  const header = req.headers['x-colony-id'];
+  const candidate =
+    query.society_id || query.societyId || body.society_id || body.societyId || header;
+  return String(candidate || 'soc_pg_982');
+}
+
 // Database starts warming up in the background. Requests await the same
 // promise through querySql/executeSql, so nothing is served before it is ready.
 async function initDatabase(): Promise<void> {
   try {
     await getDb();
-    console.log('[smartaisociety] Database ready');
+    await ensureColonyLayer();
+    console.log('[smartaisociety] Database ready (colony layer active)');
   } catch (err) {
     console.error('[smartaisociety] Database init failed, starting in degraded mode:', err);
   }
@@ -64,6 +93,274 @@ app.get('/api/ping', (_req: Request, res: Response) => {
 });
 
 /* =========================================================================
+   1.2 Colony onboarding, access codes, live snapshot, CCTV & drone config
+   ========================================================================= */
+function colonyTokenValid(req: Request, societyId: string, accessCode: string): boolean {
+  const header = req.headers['x-colony-token'];
+  if (!header) return true; // web console keeps working without the app token
+  return String(header) === colonyToken(societyId, accessCode);
+}
+
+app.get('/api/colonies', async (_req: Request, res: Response) => {
+  try {
+    res.json(await listColonies());
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.get('/api/colonies/lookup', async (req: Request, res: Response) => {
+  try {
+    const code = String(req.query.code || req.query.colony_code || '').trim();
+    if (!code) return res.status(400).json({ error: 'code is required' });
+    const colony = await lookupColony(code);
+    if (!colony) return res.status(404).json({ error: 'COLONY_NOT_FOUND' });
+    res.json({
+      id: colony.id,
+      name: colony.name,
+      colony_code: colony.colony_code,
+      city: colony.city,
+      logo_emblem: colony.logo_emblem,
+      tagline: colony.tagline,
+      is_demo: Number(colony.is_demo || 0) === 1,
+      requires_access_code: true,
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/colonies/unlock', async (req: Request, res: Response) => {
+  try {
+    const code = String(req.body.colony_code || req.body.code || '').trim();
+    const accessCode = String(req.body.access_code || req.body.code_admin || '').trim();
+    if (!code || !accessCode) {
+      return res.status(400).json({ error: 'colony_code and access_code are required' });
+    }
+    const result = await unlockColony(code, accessCode);
+    if (!result.ok) {
+      return res.status(401).json({ error: result.error });
+    }
+    const profile = await colonyProfile(String(result.society!.id));
+    res.json({
+      success: true,
+      token: result.token,
+      profile,
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.get('/api/colony/profile', async (req: Request, res: Response) => {
+  try {
+    const profile = await colonyProfile(societyOf(req));
+    if (!profile) return res.status(404).json({ error: 'Colony not found' });
+    res.json(profile);
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.get('/api/colony/live', async (req: Request, res: Response) => {
+  try {
+    const societyId = societyOf(req);
+    const [counts] = await querySql(
+      `SELECT
+         (SELECT COUNT(*) FROM residents WHERE society_id = ?) as residents,
+         (SELECT COUNT(*) FROM premises_visitors WHERE society_id = ? AND status = 'Inside') as visitors_inside,
+         (SELECT COUNT(*) FROM security_alerts WHERE society_id = ? AND status = 'ACTIVE') as active_alerts,
+         (SELECT COUNT(*) FROM complaints WHERE society_id = ? AND status <> 'Resolved') as open_complaints,
+         (SELECT COUNT(*) FROM deliveries WHERE society_id = ? AND status <> 'Admitted') as pending_couriers,
+         (SELECT COUNT(*) FROM cctv_cameras WHERE society_id = ? AND status = 'ONLINE') as cameras_online,
+         (SELECT COUNT(*) FROM cctv_cameras WHERE society_id = ?) as cameras_total,
+         (SELECT COALESCE(SUM(total_amount),0) FROM utility_invoices WHERE society_id = ? AND status = 'Pending') as dues_pending,
+         (SELECT COALESCE(SUM(total_amount),0) FROM utility_invoices WHERE society_id = ? AND status = 'Paid') as dues_collected,
+         (SELECT COALESCE(ROUND(AVG(level_percentage)),0) FROM water_tanks WHERE society_id = ?) as water_avg,
+         (SELECT COUNT(*) FROM water_pumps WHERE society_id = ? AND state = 'RUNNING') as pumps_running`,
+      Array(11).fill(societyId)
+    );
+    const alerts = await querySql(
+      `SELECT id, alert_type, severity, location, description, status, created_at FROM security_alerts WHERE society_id = ? AND status = 'ACTIVE' ORDER BY created_at DESC LIMIT 5`,
+      [societyId]
+    );
+    const cfg = await getDroneConfig(societyId);
+    res.json({
+      society_id: societyId,
+      counts: counts || {},
+      alerts,
+      drone_status: cfg ? cfg.status : 'UNCONFIGURED',
+      drone_callsign: cfg ? cfg.callsign : null,
+      server_time: new Date().toISOString(),
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/colony/demo/reset', async (req: Request, res: Response) => {
+  try {
+    const societyId = societyOf(req);
+    if (societyId !== DEMO_SOCIETY_ID) {
+      return res.status(403).json({ error: 'Only the demo colony can be reset' });
+    }
+    await resetDemoColony();
+    const profile = await colonyProfile(DEMO_SOCIETY_ID);
+    res.json({ success: true, profile });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.get('/api/cctv/cameras', async (req: Request, res: Response) => {
+  try {
+    res.json(await listCameras(societyOf(req)));
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/cctv/cameras', async (req: Request, res: Response) => {
+  try {
+    const societyId = societyOf(req);
+    const society = await querySql(`SELECT access_code FROM societies WHERE id = ?`, [societyId]);
+    if (society.length > 0 && !colonyTokenValid(req, societyId, String(society[0].access_code || ''))) {
+      return res.status(401).json({ error: 'INVALID_COLONY_TOKEN' });
+    }
+    const id = `cam_${Date.now()}`;
+    const name = String(req.body.name || 'New Camera');
+    const location = String(req.body.location || '');
+    const zone = String(req.body.zone || 'General');
+    const streamUrl = String(req.body.stream_url || req.body.streamUrl || '');
+    const streamType = String(req.body.stream_type || 'MP4');
+    const resolution = String(req.body.resolution || '1080p');
+    const ptz = req.body.ptz_enabled ? 1 : 0;
+    await executeSql(
+      `INSERT INTO cctv_cameras (id, society_id, name, location, zone, stream_url, stream_type, status, is_recording, resolution, ptz_enabled, sort_order, last_seen)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'ONLINE', 1, ?, ?, 99, ?)`,
+      [id, societyId, name, location, zone, streamUrl, streamType, resolution, ptz, new Date().toISOString()]
+    );
+    const rows = await querySql(`SELECT * FROM cctv_cameras WHERE id = ?`, [id]);
+    res.json({ success: true, camera: rows[0] });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.put('/api/cctv/cameras/:id', async (req: Request, res: Response) => {
+  try {
+    const { id } = req.params;
+    const fields: string[] = [];
+    const params: (string | number | null)[] = [];
+    const map: Record<string, string> = {
+      name: 'name',
+      location: 'location',
+      zone: 'zone',
+      stream_url: 'stream_url',
+      stream_type: 'stream_type',
+      status: 'status',
+      resolution: 'resolution',
+    };
+    for (const [key, column] of Object.entries(map)) {
+      if (req.body[key] !== undefined) {
+        fields.push(`${column} = ?`);
+        params.push(String(req.body[key]));
+      }
+    }
+    if (req.body.is_recording !== undefined) {
+      fields.push('is_recording = ?');
+      params.push(req.body.is_recording ? 1 : 0);
+    }
+    if (req.body.ptz_enabled !== undefined) {
+      fields.push('ptz_enabled = ?');
+      params.push(req.body.ptz_enabled ? 1 : 0);
+    }
+    if (fields.length === 0) return res.status(400).json({ error: 'Nothing to update' });
+    params.push(String(id));
+    await executeSql(`UPDATE cctv_cameras SET ${fields.join(', ')} WHERE id = ?`, params);
+    const rows = await querySql(`SELECT * FROM cctv_cameras WHERE id = ?`, [String(id)]);
+    res.json({ success: true, camera: rows[0] });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.delete('/api/cctv/cameras/:id', async (req: Request, res: Response) => {
+  try {
+    await executeSql(`DELETE FROM cctv_cameras WHERE id = ?`, [String(req.params.id)]);
+    res.json({ success: true });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.get('/api/drone/config', async (req: Request, res: Response) => {
+  try {
+    const societyId = societyOf(req);
+    const cfg = await getDroneConfig(societyId);
+    res.json(cfg || {});
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.put('/api/drone/config', async (req: Request, res: Response) => {
+  try {
+    const societyId = societyOf(req);
+    const society = await querySql(`SELECT access_code FROM societies WHERE id = ?`, [societyId]);
+    if (society.length > 0 && !colonyTokenValid(req, societyId, String(society[0].access_code || ''))) {
+      return res.status(401).json({ error: 'INVALID_COLONY_TOKEN' });
+    }
+    await ensureDroneConfig(societyId);
+
+    const fields: string[] = [];
+    const params: (string | number | null)[] = [];
+    const textFields = [
+      'callsign', 'model', 'manufacturer', 'serial_number', 'protocol', 'stream_url',
+      'stream_type', 'home_label', 'status',
+    ];
+    for (const key of textFields) {
+      if (req.body[key] !== undefined) {
+        fields.push(`${key} = ?`);
+        params.push(String(req.body[key]));
+      }
+    }
+    const numberFields = [
+      'home_lat', 'home_lng', 'geofence_radius_meters', 'max_altitude_meters',
+      'rth_altitude_meters', 'low_battery_pct',
+    ];
+    for (const key of numberFields) {
+      if (req.body[key] !== undefined && req.body[key] !== null && req.body[key] !== '') {
+        fields.push(`${key} = ?`);
+        params.push(Number(req.body[key]));
+      }
+    }
+    for (const key of ['thermal_enabled', 'obstacle_avoidance', 'auto_dispatch']) {
+      if (req.body[key] !== undefined) {
+        fields.push(`${key} = ?`);
+        params.push(req.body[key] ? 1 : 0);
+      }
+    }
+    for (const key of ['patrol_zones', 'patrol_routes']) {
+      if (req.body[key] !== undefined) {
+        fields.push(`${key} = ?`);
+        params.push(typeof req.body[key] === 'string' ? req.body[key] : JSON.stringify(req.body[key]));
+      }
+    }
+    if (fields.length === 0) return res.status(400).json({ error: 'Nothing to update' });
+    fields.push('updated_at = ?');
+    params.push(new Date().toISOString());
+    params.push(societyId);
+    await executeSql(`UPDATE drone_configs SET ${fields.join(', ')} WHERE society_id = ?`, params);
+    const cfg = await getDroneConfig(societyId);
+    res.json({ success: true, config: cfg });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+
+/* =========================================================================
    1.5 Role-Based Authentication & Session APIs
    ========================================================================= */
 app.post('/api/auth/login', async (req: Request, res: Response) => {
@@ -73,7 +370,7 @@ app.post('/api/auth/login', async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'Role and identifier are required' });
     }
 
-    const societyId = req.body.societyId || req.body.society_id || 'soc_pg_982';
+    const societyId = societyOf(req);
     
     // Query portal_users by email, phone, unit, or badge_number
     const users = await querySql(
@@ -217,7 +514,7 @@ app.post('/api/auth/register', async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'Role, name, and email are required' });
     }
 
-    const societyId = req.body.societyId || req.body.society_id || 'soc_pg_982';
+    const societyId = societyOf(req);
     const userId = `usr_${role}_${Date.now()}`;
     const roleTitle = role === 'resident'
       ? `Resident (${unit || 'Unit A-101'})`
@@ -318,7 +615,7 @@ app.post('/api/auth/register', async (req: Request, res: Response) => {
 
 app.get('/api/auth/demo-accounts', async (req: Request, res: Response) => {
   try {
-    const societyId = (req.query.society_id as string) || 'soc_pg_982';
+    const societyId = societyOf(req);
     const users = await querySql(`SELECT id, society_id, role, role_title, name, email, phone, unit, block, badge_number, gate_id, department, avatar_url FROM portal_users WHERE society_id = ?`, [societyId]);
     res.json(users);
   } catch (err: unknown) {
@@ -441,14 +738,10 @@ app.put('/api/societies/:id', async (req: Request, res: Response) => {
    ========================================================================= */
 app.get('/api/residents', async (req: Request, res: Response) => {
   try {
-    const { society_id, unit } = req.query;
-    let sql = `SELECT * FROM residents WHERE 1=1`;
-    const params: (string | number | null)[] = [];
-
-    if (society_id) {
-      sql += ` AND society_id = ?`;
-      params.push(String(society_id));
-    }
+    const { unit } = req.query;
+    const society_id = societyOf(req);
+    let sql = `SELECT * FROM residents WHERE society_id = ?`;
+    const params: (string | number | null)[] = [society_id];
     if (unit) {
       sql += ` AND unit = ?`;
       params.push(String(unit));
@@ -542,7 +835,7 @@ app.get('/api/deliveries', async (req: Request, res: Response) => {
 app.post('/api/deliveries', async (req: Request, res: Response) => {
   try {
     const {
-      society_id = 'soc_pg_982',
+      society_id = societyOf(req),
       unit = 'B-402',
       carrier = 'Zomato',
       passcode = '5821',
@@ -589,7 +882,7 @@ app.get('/api/visitors', async (_req: Request, res: Response) => {
 
 app.post('/api/visitors/admit', async (req: Request, res: Response) => {
   try {
-    const society_id = req.body.society_id || req.body.societyId || 'soc_pg_982';
+    const society_id = societyOf(req);
     const unit = req.body.unit || 'A-101';
     const visitor_name = req.body.visitor_name || req.body.name || req.body.visitorName || 'Visitor';
     const visitor_phone = req.body.visitor_phone || req.body.phone || req.body.visitorPhone || '';
@@ -649,18 +942,18 @@ app.post('/api/guard/scan', async (req: Request, res: Response) => {
 /* =========================================================================
    7. Water & IoT Pump Relay APIs
    ========================================================================= */
-app.get('/api/water/tanks', async (_req: Request, res: Response) => {
+app.get('/api/water/tanks', async (req: Request, res: Response) => {
   try {
-    const tanks = await querySql(`SELECT * FROM water_tanks ORDER BY id ASC`);
+    const tanks = await querySql(`SELECT * FROM water_tanks WHERE society_id = ? ORDER BY id ASC`, [societyOf(req)]);
     res.json(tanks);
   } catch (err: unknown) {
     res.status(500).json({ error: String(err) });
   }
 });
 
-app.get('/api/water/pumps', async (_req: Request, res: Response) => {
+app.get('/api/water/pumps', async (req: Request, res: Response) => {
   try {
-    const pumps = await querySql(`SELECT * FROM water_pumps ORDER BY id ASC`);
+    const pumps = await querySql(`SELECT * FROM water_pumps WHERE society_id = ? ORDER BY id ASC`, [societyOf(req)]);
     res.json(pumps);
   } catch (err: unknown) {
     res.status(500).json({ error: String(err) });
@@ -681,18 +974,38 @@ app.post('/api/water/pumps/toggle', async (req: Request, res: Response) => {
     }
 
     const pump = current[0];
-    const newState = pump.state === 'RUNNING' ? 'IDLE' : 'RUNNING';
+    const requested = String(req.body.state || req.body.desired_state || '').toUpperCase();
+    const newState = requested === 'RUNNING' || requested === 'ON'
+      ? 'RUNNING'
+      : requested === 'IDLE' || requested === 'OFF' || requested === 'AUTO_TRIPPED'
+        ? (requested === 'AUTO_TRIPPED' ? 'AUTO_TRIPPED' : 'IDLE')
+        : (pump.state === 'RUNNING' ? 'IDLE' : 'RUNNING');
     const timeNow = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
     await executeSql(`
       UPDATE water_pumps SET state = ?, last_state_changed = ? WHERE id = ?
     `, [newState, timeNow, pump_id]);
 
+    const tankRows = await querySql(`SELECT name, level_percentage FROM water_tanks WHERE id = ?`, [pump.target_tank_id as string]);
+    const tankName = String(tankRows[0]?.name || 'Overhead Tank');
+    const tankLevel = Number(tankRows[0]?.level_percentage || 0);
+    const operatorLabel = String(operator || req.body.operator || 'Colony Admin Console');
+
     // Record in audit log table
     await executeSql(`
-      INSERT INTO water_audit_logs (id, society_id, action, pump_name, tank_name, level_percentage, operator, trigger_type)
-      VALUES (?, 'soc_pg_982', ?, ?, 'Overhead Tank', 88, ?, 'Manual Staff Switch')
-    `, [`log_${Date.now()}`, newState === 'RUNNING' ? 'PUMP_ON' : 'PUMP_OFF', pump.name as string, operator]);
+      INSERT INTO water_audit_logs (id, society_id, action, pump_name, tank_name, level_percentage, operator, trigger_type, timestamp)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `, [
+      `log_${Date.now()}`,
+      String(pump.society_id),
+      newState === 'RUNNING' ? 'PUMP_ON' : (requested === 'AUTO_TRIPPED' ? 'AUTO_TRIP_SHUTOFF' : 'PUMP_OFF'),
+      pump.name as string,
+      tankName,
+      tankLevel,
+      operatorLabel,
+      'Manual Staff Switch',
+      new Date().toISOString(),
+    ]);
 
     const updated = await querySql(`SELECT * FROM water_pumps WHERE id = ?`, [pump_id]);
     res.json({
@@ -737,7 +1050,7 @@ app.get('/api/complaints', async (req: Request, res: Response) => {
 
 app.post('/api/complaints', async (req: Request, res: Response) => {
   try {
-    const society_id = req.body.society_id || req.body.societyId || 'soc_pg_982';
+    const society_id = societyOf(req);
     const unit = req.body.unit || 'A-101';
     const resident_name = req.body.resident_name || req.body.residentName || 'Resident';
     const category = req.body.category || 'General';
@@ -804,7 +1117,7 @@ app.get('/api/notices', async (req: Request, res: Response) => {
 app.post('/api/notices', async (req: Request, res: Response) => {
   try {
     const {
-      society_id = 'soc_pg_982',
+      society_id = societyOf(req),
       title,
       category = 'General',
       content,
@@ -867,7 +1180,7 @@ app.get('/api/facility-bookings', async (req: Request, res: Response) => {
 
 app.post('/api/facility-bookings', async (req: Request, res: Response) => {
   try {
-    const society_id = req.body.society_id || req.body.societyId || 'soc_pg_982';
+    const society_id = societyOf(req);
     const unit = req.body.unit || 'A-101';
     const resident_name = req.body.resident_name || req.body.residentName || 'Resident';
     const facility_name = req.body.facility_name || req.body.facilityName || 'Clubhouse Banquet Hall';
@@ -893,7 +1206,7 @@ app.post('/api/facility-bookings', async (req: Request, res: Response) => {
    ========================================================================= */
 app.get('/api/society-panel/stats', async (req: Request, res: Response) => {
   try {
-    const societyId = (req.query.society_id as string) || 'soc_pg_982';
+    const societyId = societyOf(req);
 
     const [residentsCount] = await querySql(`SELECT COUNT(*) as count FROM residents WHERE society_id = ?`, [societyId]);
     const [invoicesSummary] = await querySql(`
@@ -935,7 +1248,7 @@ app.get('/api/society-panel/stats', async (req: Request, res: Response) => {
 
 app.get('/api/society-panel/staff', async (req: Request, res: Response) => {
   try {
-    const societyId = (req.query.society_id as string) || 'soc_pg_982';
+    const societyId = societyOf(req);
     const staff = await querySql(`SELECT * FROM society_staff WHERE society_id = ? ORDER BY name ASC`, [societyId]);
     res.json(staff);
   } catch (err: unknown) {
@@ -945,7 +1258,7 @@ app.get('/api/society-panel/staff', async (req: Request, res: Response) => {
 
 app.post('/api/society-panel/residents', async (req: Request, res: Response) => {
   try {
-    const society_id = req.body.society_id || req.body.societyId || 'soc_pg_982';
+    const society_id = societyOf(req);
     const unit = req.body.unit;
     const block = req.body.block || 'Tower A';
     const owner_name = req.body.owner_name || req.body.ownerName || req.body.name;
@@ -983,7 +1296,7 @@ app.delete('/api/society-panel/residents/:id', async (req: Request, res: Respons
 
 app.post('/api/society-panel/invoices/bulk-generate', async (req: Request, res: Response) => {
   try {
-    const society_id = req.body.society_id || req.body.societyId || 'soc_pg_982';
+    const society_id = societyOf(req);
     const billing_period = req.body.billing_period || req.body.billingPeriod || 'Current Month';
     const due_date = req.body.due_date || req.body.dueDate || '2026-04-30';
     const maintenance_amount = Number(req.body.maintenance_amount ?? req.body.maintenanceAmount ?? 2400);
@@ -1114,7 +1427,7 @@ app.get('/api/sql/tables', async (_req: Request, res: Response) => {
    ========================================================================= */
 app.get('/api/visitor-invites', async (req: Request, res: Response) => {
   try {
-    const { society_id = 'soc_pg_982', unit } = req.query;
+    const { society_id = societyOf(req), unit } = req.query;
     let sql = `SELECT * FROM visitor_invites WHERE society_id = ?`;
     const params: (string | number | null)[] = [society_id as string];
 
@@ -1133,7 +1446,7 @@ app.get('/api/visitor-invites', async (req: Request, res: Response) => {
 
 app.post('/api/visitor-invites', async (req: Request, res: Response) => {
   try {
-    const society_id = req.body.society_id || req.body.societyId || 'soc_pg_982';
+    const society_id = societyOf(req);
     const unit = req.body.unit || 'A-101';
     const resident_name = req.body.resident_name || req.body.residentName || 'Resident';
     const resident_phone = req.body.resident_phone || req.body.residentPhone || null;
@@ -1169,7 +1482,7 @@ app.post('/api/visitor-invites', async (req: Request, res: Response) => {
 app.post('/api/visitor-invites/verify-otp', async (req: Request, res: Response) => {
   try {
     const otp_code = req.body.otp_code || req.body.otpCode || req.body.otp;
-    const society_id = req.body.society_id || req.body.societyId || 'soc_pg_982';
+    const society_id = societyOf(req);
     const guard_name = req.body.guard_name || req.body.guardName || 'Guard Ram Singh';
     const entry_gate = req.body.entry_gate || req.body.entryGate || 'Gate 01';
 
@@ -1236,7 +1549,7 @@ app.post('/api/visitor-invites/verify-otp', async (req: Request, res: Response) 
    ========================================================================= */
 app.get('/api/security/alerts', async (req: Request, res: Response) => {
   try {
-    const { society_id = 'soc_pg_982', status } = req.query;
+    const { society_id = societyOf(req), status } = req.query;
     let sql = `SELECT * FROM security_alerts WHERE society_id = ?`;
     const params: (string | number | null)[] = [society_id as string];
 
@@ -1255,7 +1568,7 @@ app.get('/api/security/alerts', async (req: Request, res: Response) => {
 
 app.post('/api/security/alerts', async (req: Request, res: Response) => {
   try {
-    const society_id = req.body.society_id || req.body.societyId || 'soc_pg_982';
+    const society_id = societyOf(req);
     const guard_id = req.body.guard_id || req.body.guardId || 'guard_01';
     const guard_name = req.body.guard_name || req.body.guardName || 'Guard Ram Singh';
     const alert_type = req.body.alert_type || req.body.alertType || 'FORCED_ENTRY';
@@ -1312,11 +1625,14 @@ app.post('/api/security/alerts/:id/resolve', async (req: Request, res: Response)
    ========================================================================= */
 app.get('/api/guard/profile', async (req: Request, res: Response) => {
   try {
-    const { guard_id = 'guard_01', society_id = 'soc_pg_982' } = req.query;
-    const guards = await querySql(`SELECT * FROM guard_duty_profiles WHERE id = ? AND society_id = ?`, [
-      guard_id as string,
-      society_id as string
-    ]);
+    const { guard_id } = req.query;
+    const society_id = societyOf(req);
+    const guards = guard_id
+      ? await querySql(`SELECT * FROM guard_duty_profiles WHERE id = ? AND society_id = ?`, [
+          String(guard_id),
+          society_id,
+        ])
+      : await querySql(`SELECT * FROM guard_duty_profiles WHERE society_id = ? ORDER BY id ASC LIMIT 1`, [society_id]);
 
     if (!guards || guards.length === 0) {
       return res.status(404).json({ error: 'Guard profile not found' });
@@ -1329,7 +1645,7 @@ app.get('/api/guard/profile', async (req: Request, res: Response) => {
 
 app.get('/api/guard/roster', async (req: Request, res: Response) => {
   try {
-    const { society_id = 'soc_pg_982' } = req.query;
+    const { society_id = societyOf(req) } = req.query;
     const roster = await querySql(`SELECT * FROM guard_duty_profiles WHERE society_id = ? ORDER BY is_online DESC, name ASC`, [
       society_id as string
     ]);
@@ -1552,7 +1868,7 @@ app.post('/api/guard/verify-face', async (req: Request, res: Response) => {
 
 app.get('/api/guard/verification-logs', async (req: Request, res: Response) => {
   try {
-    const { society_id = 'soc_pg_982' } = req.query;
+    const { society_id = societyOf(req) } = req.query;
     const logs = await querySql(`
       SELECT * FROM guard_face_verification_logs
       WHERE society_id = ?
@@ -1570,7 +1886,7 @@ app.get('/api/guard/verification-logs', async (req: Request, res: Response) => {
    ========================================================================= */
 app.get('/api/guard/shifts', async (req: Request, res: Response) => {
   try {
-    const { society_id = 'soc_pg_982' } = req.query;
+    const { society_id = societyOf(req) } = req.query;
     const shifts = await querySql(`
       SELECT * FROM guard_shift_assignments
       WHERE society_id = ?
@@ -1585,7 +1901,7 @@ app.get('/api/guard/shifts', async (req: Request, res: Response) => {
 app.post('/api/guard/shifts/assign', async (req: Request, res: Response) => {
   try {
     const id = req.body.id;
-    const society_id = req.body.society_id || req.body.societyId || 'soc_pg_982';
+    const society_id = societyOf(req);
     const guard_id = req.body.guard_id || req.body.guardId;
     const shift_type = req.body.shift_type || req.body.shiftType;
     const shift_timing = req.body.shift_timing || req.body.shiftTiming;
@@ -1664,7 +1980,7 @@ app.post('/api/guard/shifts/assign', async (req: Request, res: Response) => {
 
 app.post('/api/guard/shifts/rotate', async (req: Request, res: Response) => {
   try {
-    const { society_id = 'soc_pg_982', assigned_by = 'Chief Security Officer' } = req.body;
+    const { society_id = societyOf(req), assigned_by = 'Chief Security Officer' } = req.body;
 
     // Get current roster
     const guards = await querySql(`SELECT * FROM guard_duty_profiles WHERE society_id = ? ORDER BY id ASC`, [society_id]);
@@ -1763,13 +2079,57 @@ let liveDroneTelemetryState = {
   lastUpdated: new Date().toISOString()
 };
 
-app.get('/api/drone/telemetry', (_req: Request, res: Response) => {
-  res.json(liveDroneTelemetryState);
+function simulateTelemetry(state: Record<string, unknown>, cfg: Record<string, unknown> | null) {
+  const now = Date.now();
+  const t = now / 1000;
+  const status = String(state.status || 'DOCKED_CHARGING');
+  const airborne = ['PATROLLING_PERIMETER', 'RAPID_DISPATCH', 'HOVERING_INSPECTION', 'RETURNING_TO_DOCK'].includes(status);
+  const baseAlt = Number(state.altitudeMeters || 0);
+  const baseSpeed = Number(state.speedKmh || 0);
+  const homeLat = Number(cfg?.home_lat ?? state.latitude ?? 0);
+  const homeLng = Number(cfg?.home_lng ?? state.longitude ?? 0);
+  const alt = airborne ? Math.max(2, baseAlt + Math.sin(t / 9) * 3.1) : baseAlt;
+  const speed = airborne ? Math.max(0, baseSpeed + Math.cos(t / 7) * 2.4) : baseSpeed;
+  const lat = homeLat + (airborne ? Math.sin(t / 47) * 0.00042 : 0);
+  const lng = homeLng + (airborne ? Math.cos(t / 47) * 0.00042 : 0);
+  const battery = airborne
+    ? Math.max(12, Number(state.batteryPct || 0) - ((now % 900000) / 900000) * 3.5)
+    : Math.min(100, Number(state.batteryPct || 0) + 0.25);
+  return {
+    ...state,
+    callsign: String(cfg?.callsign || state.callsign || 'SKY-SENTINEL-01'),
+    model: String(cfg?.model || state.model || 'AeroGuard 4K-FLIR Autonomous Quadcopter'),
+    dockStation: String(cfg?.home_label || state.dockStation || 'Colony helipad dock'),
+    streamUrl: cfg?.stream_url ? String(cfg.stream_url) : null,
+    streamType: cfg?.stream_type ? String(cfg.stream_type) : 'MP4',
+    geofenceRadius: Number(cfg?.geofence_radius_meters ?? 600),
+    maxAltitude: Number(cfg?.max_altitude_meters ?? 120),
+    rthAltitude: Number(cfg?.rth_altitude_meters ?? 60),
+    lowBatteryPct: Number(cfg?.low_battery_pct ?? 25),
+    thermalEnabled: Number(cfg?.thermal_enabled ?? 1) === 1,
+    autoDispatch: Number(cfg?.auto_dispatch ?? 1) === 1,
+    altitudeMeters: Number(alt.toFixed(1)),
+    speedKmh: Number(speed.toFixed(1)),
+    latitude: Number(lat.toFixed(6)),
+    longitude: Number(lng.toFixed(6)),
+    batteryPct: Number(battery.toFixed(1)),
+    lastUpdated: new Date().toISOString(),
+  };
+}
+
+app.get('/api/drone/telemetry', async (req: Request, res: Response) => {
+  try {
+    const societyId = societyOf(req);
+    const cfg = await getDroneConfig(societyId);
+    res.json(simulateTelemetry(liveDroneTelemetryState, cfg as Record<string, unknown> | null));
+  } catch {
+    res.json(liveDroneTelemetryState);
+  }
 });
 
 app.get('/api/drone/flight-logs', async (req: Request, res: Response) => {
   try {
-    const societyId = (req.query.society_id as string) || 'soc_pg_982';
+    const societyId = societyOf(req);
     const logs = await querySql(
       `SELECT * FROM drone_flight_logs WHERE society_id = ? ORDER BY start_time DESC`,
       [societyId]
@@ -1783,7 +2143,7 @@ app.get('/api/drone/flight-logs', async (req: Request, res: Response) => {
 app.post('/api/drone/flight-logs', async (req: Request, res: Response) => {
   try {
     const {
-      society_id = 'soc_pg_982',
+      society_id = societyOf(req),
       mission_id = `MSN-${Date.now().toString().slice(-8)}`,
       mission_type = 'PERIMETER_BREACH_RESPONSE',
       trigger_source = 'PIR Sensor #04 North Wall',
@@ -1864,7 +2224,7 @@ app.put('/api/drone/flight-logs/:id/review', async (req: Request, res: Response)
 
 app.get('/api/drone/scheduled-patrols', async (req: Request, res: Response) => {
   try {
-    const societyId = (req.query.society_id as string) || 'soc_pg_982';
+    const societyId = societyOf(req);
     const patrols = await querySql(
       `SELECT * FROM drone_scheduled_patrols WHERE society_id = ? ORDER BY patrol_time ASC`,
       [societyId]
@@ -1878,7 +2238,7 @@ app.get('/api/drone/scheduled-patrols', async (req: Request, res: Response) => {
 app.post('/api/drone/scheduled-patrols', async (req: Request, res: Response) => {
   try {
     const {
-      society_id = 'soc_pg_982',
+      society_id = societyOf(req),
       patrol_name,
       patrol_time,
       frequency = 'Daily Nightly',
@@ -1916,7 +2276,7 @@ app.put('/api/drone/scheduled-patrols/:id', async (req: Request, res: Response) 
 app.post('/api/drone/dispatch', async (req: Request, res: Response) => {
   try {
     const {
-      society_id = 'soc_pg_982',
+      society_id = societyOf(req),
       trigger_source = 'PIR Sensor #04 (North Boundary Wall)',
       zone = 'North Perimeter & Shrubbery Blindspots',
       threat_level = 'CRITICAL_BREACH',
@@ -2041,7 +2401,7 @@ app.post('/api/drone/deterrent', async (req: Request, res: Response) => {
    ========================================================================= */
 app.get('/api/drone/connection', async (req: Request, res: Response) => {
   try {
-    const societyId = (req.query.society_id as string) || 'soc_pg_982';
+    const societyId = societyOf(req);
     const rows = await querySql(
       `SELECT * FROM colony_drone_connections WHERE society_id = ? ORDER BY created_at DESC LIMIT 1`,
       [societyId]
@@ -2113,7 +2473,7 @@ app.get('/api/drone/connection', async (req: Request, res: Response) => {
 
 app.post('/api/drone/connection', async (req: Request, res: Response) => {
   try {
-    const society_id = req.body.society_id || req.body.societyId || 'soc_pg_982';
+    const society_id = societyOf(req);
     const manufacturer = req.body.manufacturer || 'DJI Enterprise';
     const model_name = req.body.model_name || req.body.modelName || 'Enterprise Drone';
     const serial_number = req.body.serial_number || req.body.serialNumber || 'SN-DEFAULT';
@@ -2214,7 +2574,7 @@ app.post('/api/drone/connect-test', async (req: Request, res: Response) => {
 
 app.post('/api/drone/disconnect', async (req: Request, res: Response) => {
   try {
-    const { society_id = 'soc_pg_982' } = req.body;
+    const { society_id = societyOf(req) } = req.body;
     await executeSql(
       `UPDATE colony_drone_connections SET is_connected = 0, connection_status = 'OFFLINE_DISCONNECTED' WHERE society_id = ?`,
       [society_id]
@@ -2305,7 +2665,7 @@ app.get('/api/sql/export', async (_req: Request, res: Response) => {
 
 app.get('/api/guards', async (req: Request, res: Response) => {
   try {
-    const societyId = (req.query.society_id as string) || 'soc_pg_982';
+    const societyId = societyOf(req);
     const guards = await querySql(`SELECT * FROM guard_duty_profiles WHERE society_id = ? ORDER BY is_online DESC, name ASC`, [societyId]);
     res.json(guards);
   } catch (err: unknown) {
@@ -2432,7 +2792,7 @@ if (fs.existsSync(distIndex)) {
 const portValue: string | number = String(PORT).startsWith('/') ? String(PORT) : Number(PORT);
 void initDatabase();
 
-const server = app.listen(portValue as any, String(PORT).startsWith('/') ? undefined : '0.0.0.0', () => {
+const server = app.listen(portValue as any, '0.0.0.0', () => {
   console.log(`[smartaisociety] Full-stack Server listening on 0.0.0.0:${PORT}`);
   console.log(`[smartaisociety] NODE_ENV=${process.env.NODE_ENV ?? 'undefined'}`);
   console.log(`[smartaisociety] Serving ${distDir}`);

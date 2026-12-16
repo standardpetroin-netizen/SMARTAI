@@ -46,6 +46,41 @@
   <link rel="manifest" href="manifest.json">
 </head>
 <body>
+  <style>
+    html, body { margin: 0; background: #05070D; }
+    #smartai-splash {
+      position: fixed; inset: 0; z-index: 9999;
+      display: flex; flex-direction: column; align-items: center; justify-content: center;
+      background:
+        radial-gradient(1200px 700px at 80% -10%, rgba(34, 211, 238, 0.16), transparent 60%),
+        radial-gradient(900px 600px at 0% 110%, rgba(37, 99, 235, 0.14), transparent 60%),
+        #05070D;
+      font-family: 'Outfit', system-ui, -apple-system, 'Segoe UI', sans-serif;
+      transition: opacity .45s ease;
+    }
+    #smartai-splash img { width: 88px; height: 88px; border-radius: 26px; box-shadow: 0 0 60px rgba(6, 182, 212, .35); animation: smartai-pulse 2.4s ease-in-out infinite; }
+    #smartai-splash .wordmark { margin-top: 22px; color: #E6EDF7; font-size: 26px; font-weight: 700; letter-spacing: -1px; }
+    #smartai-splash .kicker { margin-top: 8px; color: #22D3EE; font-size: 10px; letter-spacing: 3.4px; font-family: 'JetBrains Mono', ui-monospace, monospace; }
+    #smartai-splash .bar { margin-top: 30px; width: 170px; height: 3px; border-radius: 99px; background: #16233A; overflow: hidden; }
+    #smartai-splash .bar span { display: block; height: 100%; width: 40%; border-radius: 99px; background: linear-gradient(90deg, #22D3EE, #2563EB); animation: smartai-slide 1.3s ease-in-out infinite; }
+    @keyframes smartai-slide { 0% { transform: translateX(-100%); } 100% { transform: translateX(320%); } }
+    @keyframes smartai-pulse { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.04); } }
+  </style>
+  <div id="smartai-splash">
+    <img src="icons/Icon-512.png" alt="smartaisociety" />
+    <div class="wordmark">smartaisociety</div>
+    <div class="kicker">SMART LIVING OS</div>
+    <div class="bar"><span></span></div>
+  </div>
+  <script>
+    window.addEventListener('flutter-first-frame', function () {
+      var el = document.getElementById('smartai-splash');
+      if (!el) return;
+      el.style.opacity = '0';
+      setTimeout(function () { el.remove(); }, 460);
+    });
+  </script>
+
   <!--
     You can customize the "flutter_bootstrap.js" script.
     This is useful to provide a custom configuration to the Flutter loader

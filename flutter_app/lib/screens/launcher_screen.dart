@@ -1,8 +1,12 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../services/api_service.dart';
+import '../services/session.dart';
 import '../theme.dart';
 import '../widgets/kit.dart';
+import 'main_helpers.dart';
 
 class SocietyModule {
   const SocietyModule({
@@ -62,6 +66,15 @@ const modules = <SocietyModule>[
     gradient: AppGrad.cyan,
   ),
   SocietyModule(
+    id: 'cctv',
+    title: 'CCTV & Live Footage',
+    kicker: 'COLONY EYES',
+    blurb: 'Every mapped camera of the colony on one live wall, with recorded status, zone filters and fullscreen patrol view.',
+    icon: Icons.videocam_rounded,
+    accent: AppColors.violet,
+    gradient: AppGrad.violet,
+  ),
+  SocietyModule(
     id: 'committee',
     title: 'Society Admin',
     kicker: 'RWA committee panel',
@@ -90,6 +103,22 @@ class LauncherScreen extends StatefulWidget {
 
 class _LauncherScreenState extends State<LauncherScreen> {
   late Future<_LauncherData> _boot = _load();
+  Timer? _live;
+
+  @override
+  void initState() {
+    super.initState();
+    // Live ledger pulse: the launcher numbers refresh on their own.
+    _live = Timer.periodic(const Duration(seconds: 15), (_) {
+      if (mounted) setState(() => _boot = _load());
+    });
+  }
+
+  @override
+  void dispose() {
+    _live?.cancel();
+    super.dispose();
+  }
 
   Future<_LauncherData> _load() async {
     final results = await Future.wait([
@@ -141,14 +170,16 @@ class _LauncherScreenState extends State<LauncherScreen> {
                   loading: const LoadingBlock(height: 90),
                   builder: (context, data) => _LiveStrip(data: data),
                 ),
-                const SizedBox(height: 28),
+                const SizedBox(height: 14),
+                const _ColonyStrip(),
+                const SizedBox(height: 26),
                 Row(
                   children: [
                     Text('CHOOSE A TERMINAL', style: AppText.kicker.copyWith(color: AppColors.faint)),
                     const SizedBox(width: 10),
                     const Expanded(child: Divider(color: AppColors.lineSoft, height: 1)),
                     const SizedBox(width: 10),
-                    Text('06 LIVE', style: AppText.monoStyle.copyWith(fontSize: 9.5, color: AppColors.cyan)),
+                    Text('07 LIVE', style: AppText.monoStyle.copyWith(fontSize: 9.5, color: AppColors.cyan)),
                   ],
                 ),
                 const SizedBox(height: 14),
@@ -214,8 +245,10 @@ class _LauncherData {
   int get activeAlerts => alerts.where((a) => s(a, 'status') == 'ACTIVE').length;
   num get battery => numOf(drone, 'batteryPct');
   String get droneStatus => s(drone, 'status', 'OFFLINE');
-  String get societyName => s(society, 'name', 'Palm Greens Residency RWA');
-  String get emblem => s(society, 'logo_emblem', 'PG');
+  String get societyName =>
+      s(society, 'name', ColonySession.colony.value?.name ?? 'Society');
+  String get emblem =>
+      s(society, 'logo_emblem', ColonySession.colony.value?.emblem ?? 'SC');
 }
 
 class _BrandBar extends StatelessWidget {
@@ -225,16 +258,7 @@ class _BrandBar extends StatelessWidget {
   Widget build(BuildContext context) {
     return Row(
       children: [
-        Container(
-          width: 42,
-          height: 42,
-          decoration: BoxDecoration(
-            gradient: AppGrad.of(AppGrad.cyan),
-            borderRadius: BorderRadius.circular(13),
-            boxShadow: AppShadow.glow(AppColors.cyan, blur: 22, opacity: 0.4),
-          ),
-          child: const Icon(Icons.apartment_rounded, size: 22, color: Color(0xFF04121A)),
-        ),
+        const SmartMark(size: 42, radius: 13),
         const SizedBox(width: 12),
         Expanded(
           child: Column(
@@ -414,6 +438,92 @@ class _ModuleCard extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+/// Shows which colony the app is unlocked into, with a way to switch.
+class _ColonyStrip extends StatelessWidget {
+  const _ColonyStrip();
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<ColonyInfo?>(
+      valueListenable: ColonySession.colony,
+      builder: (context, colony, _) {
+        if (colony == null) return const SizedBox.shrink();
+        return Glass(
+          padding: const EdgeInsets.fromLTRB(13, 12, 12, 12),
+          accent: colony.isDemo ? AppColors.amber : AppColors.cyan,
+          child: Row(
+            children: [
+              EmblemBadge(
+                text: colony.emblem,
+                size: 38,
+                accent: colony.isDemo ? AppColors.amber : AppColors.cyan,
+              ),
+              const SizedBox(width: 11),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            colony.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: AppText.bodyStyle.copyWith(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                              color: AppColors.text,
+                            ),
+                          ),
+                        ),
+                        if (colony.isDemo) ...[
+                          const SizedBox(width: 6),
+                          Pill('DEMO', color: AppColors.amber, dense: true),
+                        ],
+                      ],
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      '${colony.code}${colony.city.isEmpty ? '' : ' · ${colony.city}'}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: AppText.monoStyle.copyWith(fontSize: 9.5, color: AppColors.muted),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              GestureDetector(
+                onTap: () => switchColony(context),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: AppColors.surfaceHi,
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(color: AppColors.line),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(Icons.swap_horiz_rounded, size: 13, color: AppColors.muted),
+                      const SizedBox(width: 5),
+                      Text(
+                        'Switch',
+                        style: AppText.bodySmall.copyWith(fontSize: 10.5, color: AppColors.muted, fontWeight: FontWeight.w600),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
 }
