@@ -36,14 +36,28 @@ class Api {
   static const _timeout = Duration(seconds: 20);
 
   static Future<dynamic> _send(String method, String path, {Object? body}) async {
-    final uri = ApiConfig.uri(path);
     final colonyId = ColonySession.colony.value?.id;
+    final scoped = colonyId != null && colonyId.isNotEmpty;
+
+    // The colony travels in the query/body as well as the header: some proxies
+    // drop custom headers, and the ledger must never fall back to another colony.
+    var scopedPath = path;
+    if (scoped) {
+      scopedPath = path.contains('?') ? '$path&society_id=$colonyId' : '$path?society_id=$colonyId';
+    }
+    final uri = ApiConfig.uri(scopedPath);
     final headers = {
       'Content-Type': 'application/json',
       'Accept': 'application/json',
-      if (colonyId != null && colonyId.isNotEmpty) 'x-colony-id': colonyId,
+      if (scoped) 'x-colony-id': colonyId,
       if (ColonySession.token.isNotEmpty) 'x-colony-token': ColonySession.token,
     };
+    Object? payload = body;
+    if (scoped && (method == 'POST' || method == 'PUT' || method == 'DELETE')) {
+      if (body is Map<String, dynamic>) {
+        payload = {...body, 'society_id': body['society_id'] ?? colonyId};
+      }
+    }
     late http.Response res;
     try {
       switch (method) {
@@ -51,10 +65,10 @@ class Api {
           res = await http.get(uri, headers: headers).timeout(_timeout);
           break;
         case 'POST':
-          res = await http.post(uri, headers: headers, body: jsonEncode(body ?? {})).timeout(_timeout);
+          res = await http.post(uri, headers: headers, body: jsonEncode(payload ?? {})).timeout(_timeout);
           break;
         case 'PUT':
-          res = await http.put(uri, headers: headers, body: jsonEncode(body ?? {})).timeout(_timeout);
+          res = await http.put(uri, headers: headers, body: jsonEncode(payload ?? {})).timeout(_timeout);
           break;
         default:
           res = await http.delete(uri, headers: headers).timeout(_timeout);
