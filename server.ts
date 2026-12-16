@@ -2381,6 +2381,21 @@ const distIndex = path.join(distDir, 'index.html');
 const isProduction = process.env.NODE_ENV === 'production';
 
 if (fs.existsSync(distIndex)) {
+  // All-in-one Flutter app (resident, gate, drone, water, committee, master console)
+  // ships as prebuilt web assets and is served at /app on the same origin as the API.
+  const flutterCandidates = [
+    path.resolve(APP_DIR, 'flutter_app', 'web_build'),
+    path.join(distDir, 'app'),
+  ];
+  const flutterAppDir = flutterCandidates.find((dir) => fs.existsSync(path.join(dir, 'index.html')));
+  if (flutterAppDir) {
+    app.use('/app', express.static(flutterAppDir, { index: 'index.html' }));
+    app.get(['/app', '/app/*'], (_req: Request, res: Response) => {
+      res.sendFile(path.join(flutterAppDir, 'index.html'));
+    });
+    console.log('[smartaisociety] Serving Flutter all-in-one app from ' + flutterAppDir);
+  }
+
   app.use(express.static(distDir));
   app.get('*', (_req: Request, res: Response) => {
     res.sendFile(distIndex);

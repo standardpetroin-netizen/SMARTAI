@@ -3284,6 +3284,18 @@ var distDir = import_path2.default.resolve(APP_DIR, "dist");
 var distIndex = import_path2.default.join(distDir, "index.html");
 var isProduction = process.env.NODE_ENV === "production";
 if (import_fs2.default.existsSync(distIndex)) {
+  const flutterCandidates = [
+    import_path2.default.resolve(APP_DIR, "flutter_app", "web_build"),
+    import_path2.default.join(distDir, "app")
+  ];
+  const flutterAppDir = flutterCandidates.find((dir) => import_fs2.default.existsSync(import_path2.default.join(dir, "index.html")));
+  if (flutterAppDir) {
+    app.use("/app", import_express.default.static(flutterAppDir, { index: "index.html" }));
+    app.get(["/app", "/app/*"], (_req, res) => {
+      res.sendFile(import_path2.default.join(flutterAppDir, "index.html"));
+    });
+    console.log("[smartaisociety] Serving Flutter all-in-one app from " + flutterAppDir);
+  }
   app.use(import_express.default.static(distDir));
   app.get("*", (_req, res) => {
     res.sendFile(distIndex);

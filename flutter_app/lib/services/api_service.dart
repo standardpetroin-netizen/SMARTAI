@@ -1,463 +1,271 @@
 import 'dart:convert';
+
 import 'package:http/http.dart' as http;
+
 import '../config/api_config.dart';
-import '../models/models.dart';
 
-class ApiService {
-  static final ApiService _instance = ApiService._internal();
-  factory ApiService() => _instance;
-  ApiService._internal();
-
-  /// Check backend connection health
-  Future<bool> checkHealth() async {
-    try {
-      final response = await http.get(Uri.parse(ApiConfig.health)).timeout(const Duration(seconds: 4));
-      return response.statusCode == 200;
-    } catch (_) {
-      return false;
+/// Thin JSON client over the smartaisociety Express API.
+class Api {
+  static Future<dynamic> _get(String path) async {
+    final res = await http
+        .get(Uri.parse(ApiConfig.path(path)), headers: ApiConfig.headers)
+        .timeout(const Duration(seconds: 20));
+    if (res.statusCode >= 400) {
+      throw ApiException(_message(res), res.statusCode);
     }
+    return res.body.isEmpty ? null : jsonDecode(utf8.decode(res.bodyBytes));
   }
 
-  /// Get active society branding & config
-  Future<SocietyModel?> getSociety(String societyId) async {
-    try {
-      final response = await http.get(Uri.parse('${ApiConfig.societies}/$societyId'));
-      if (response.statusCode == 200) {
-        final data = json.decode(response.body);
-        return SocietyModel.fromJson(data);
-      }
-    } catch (e) {
-      print('Error fetching society: $e');
+  static Future<dynamic> _send(String method, String path, [Map<String, dynamic>? body]) async {
+    final uri = Uri.parse(ApiConfig.path(path));
+    final payload = jsonEncode(body ?? const {});
+    late http.Response res;
+    switch (method) {
+      case 'POST':
+        res = await http
+            .post(uri, headers: ApiConfig.headers, body: payload)
+            .timeout(const Duration(seconds: 20));
+        break;
+      case 'PUT':
+        res = await http
+            .put(uri, headers: ApiConfig.headers, body: payload)
+            .timeout(const Duration(seconds: 20));
+        break;
+      default:
+        res = await http
+            .patch(uri, headers: ApiConfig.headers, body: payload)
+            .timeout(const Duration(seconds: 20));
     }
-    return null;
+    if (res.statusCode >= 400) {
+      throw ApiException(_message(res), res.statusCode);
+    }
+    return res.body.isEmpty ? null : jsonDecode(utf8.decode(res.bodyBytes));
   }
 
-  /// Fetch utility ledger bills for unit
-  Future<List<InvoiceModel>> getInvoices(String unit) async {
+  static String _message(http.Response res) {
     try {
-      final response = await http.get(Uri.parse('${ApiConfig.invoices}?unit=$unit'));
-      if (response.statusCode == 200) {
-        final List list = json.decode(response.body);
-        return list.map((item) => InvoiceModel.fromJson(item)).toList();
-      }
-    } catch (e) {
-      print('Error fetching invoices: $e');
-    }
-    return [];
+      final decoded = jsonDecode(res.body);
+      if (decoded is Map && decoded['error'] != null) return decoded['error'].toString();
+    } catch (_) {}
+    return 'Request failed (${res.statusCode})';
   }
 
-  /// Pay invoice via UPI/Card to backend SQL ledger
-  Future<bool> payInvoice(String invoiceId, String paymentMethod) async {
-    try {
-      final response = await http.post(
-        Uri.parse(ApiConfig.payInvoice),
-        headers: ApiConfig.headers,
-        body: json.encode({
-          'invoice_id': invoiceId,
-          'payment_method': paymentMethod,
-        }),
-      );
-      return response.statusCode == 200;
-    } catch (e) {
-      print('Error paying invoice: $e');
-      return false;
+  static List<Map<String, dynamic>> _list(dynamic raw) {
+    if (raw is List) return raw.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+    if (raw is Map && raw['data'] is List) {
+      return (raw['data'] as List).whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
     }
+    return const [];
   }
 
-  /// Fetch delivery history
-  Future<List<DeliveryModel>> getDeliveries(String unit) async {
-    try {
-      final response = await http.get(Uri.parse('${ApiConfig.deliveries}?unit=$unit'));
-      if (response.statusCode == 200) {
-        final List list = json.decode(response.body);
-        return list.map((item) => DeliveryModel.fromJson(item)).toList();
-      }
-    } catch (e) {
-      print('Error fetching deliveries: $e');
-    }
-    return [];
+  static Map<String, dynamic> _map(dynamic raw) {
+    if (raw is Map) return Map<String, dynamic>.from(raw);
+    return const {};
   }
 
-  /// Pre-approve delivery courier entry
-  Future<bool> preApproveDelivery({
-    required String societyId,
-    required String unit,
-    required String carrier,
-    required String passcode,
-    required String permission,
-    required String notes,
-  }) async {
-    try {
-      final response = await http.post(
-        Uri.parse(ApiConfig.deliveries),
-        headers: ApiConfig.headers,
-        body: json.encode({
-          'society_id': societyId,
-          'unit': unit,
-          'carrier': carrier,
-          'passcode': passcode,
-          'permission': permission,
-          'notes': notes,
-          'expected_window': 'Expected in 30 mins',
-        }),
-      );
-      return response.statusCode == 201 || response.statusCode == 200;
-    } catch (e) {
-      print('Error pre-approving delivery: $e');
-      return false;
-    }
-  }
+  // ── Platform ──────────────────────────────────────────────────────────────
+  static Future<Map<String, dynamic>> health() async => _map(await _get('/api/health'));
 
-  /// Fetch active visitors logged inside society
-  Future<List<VisitorModel>> getVisitors() async {
-    try {
-      final response = await http.get(Uri.parse(ApiConfig.visitors));
-      if (response.statusCode == 200) {
-        final List list = json.decode(response.body);
-        return list.map((item) => VisitorModel.fromJson(item)).toList();
-      }
-    } catch (e) {
-      print('Error fetching visitors: $e');
-    }
-    return [];
-  }
+  static Future<Map<String, dynamic>> vpsMetrics() async => _map(await _get('/api/vps/system-metrics'));
 
-  /// Admit visitor from security gate terminal
-  Future<bool> admitVisitor({
-    required String societyId,
-    required String unit,
-    required String visitorName,
-    required String visitorPhone,
-    required String purpose,
-    String? vehicleNumber,
-    String entryGate = 'Gate 01',
-  }) async {
-    try {
-      final response = await http.post(
-        Uri.parse(ApiConfig.admitVisitor),
-        headers: ApiConfig.headers,
-        body: json.encode({
-          'society_id': societyId,
-          'unit': unit,
-          'visitor_name': visitorName,
-          'visitor_phone': visitorPhone,
-          'visitor_type': purpose,
-          'vehicle_number': vehicleNumber ?? '',
-          'entry_gate': entryGate,
-        }),
-      );
-      return response.statusCode == 201 || response.statusCode == 200;
-    } catch (e) {
-      print('Error admitting visitor: $e');
-      return false;
-    }
-  }
+  static Future<List<Map<String, dynamic>>> sqlTables() async => _list(await _get('/api/sql/tables'));
 
-  /// Fetch complaints for unit or society
-  Future<List<ComplaintModel>> getComplaints({String? unit}) async {
-    try {
-      final url = unit != null ? '${ApiConfig.complaints}?unit=$unit' : ApiConfig.complaints;
-      final response = await http.get(Uri.parse(url));
-      if (response.statusCode == 200) {
-        final List list = json.decode(response.body);
-        return list.map((item) => ComplaintModel.fromJson(item)).toList();
-      }
-    } catch (e) {
-      print('Error fetching complaints: $e');
-    }
-    return [];
-  }
+  static Future<Map<String, dynamic>> runQuery(String sql) async =>
+      _map(await _send('POST', '/api/sql/query', {'query': sql, 'sql': sql}));
 
-  /// Submit new complaint
-  Future<bool> createComplaint({
-    required String societyId,
-    required String unit,
-    required String residentName,
-    required String category,
+  static String sqlExportUrl() => ApiConfig.path('/api/sql/export');
+
+  static Future<List<Map<String, dynamic>>> societies() async => _list(await _get('/api/societies'));
+
+  // ── Resident ──────────────────────────────────────────────────────────────
+  static Future<Map<String, dynamic>> stats() async => _map(await _get('/api/society-panel/stats'));
+
+  static Future<List<Map<String, dynamic>>> invoices() async => _list(await _get('/api/invoices'));
+
+  static Future<Map<String, dynamic>> payInvoice(String id, {String method = 'UPI'}) async =>
+      _map(await _send('POST', '/api/invoices/pay', {'invoice_id': id, 'payment_method': method}));
+
+  static Future<List<Map<String, dynamic>>> complaints() async => _list(await _get('/api/complaints'));
+
+  static Future<Map<String, dynamic>> raiseComplaint({
     required String title,
     required String description,
-    required String priority,
-  }) async {
-    try {
-      final response = await http.post(
-        Uri.parse(ApiConfig.complaints),
-        headers: ApiConfig.headers,
-        body: json.encode({
-          'society_id': societyId,
-          'unit': unit,
-          'resident_name': residentName,
-          'category': category,
-          'title': title,
-          'description': description,
-          'priority': priority,
-        }),
-      );
-      return response.statusCode == 201 || response.statusCode == 200;
-    } catch (e) {
-      print('Error creating complaint: $e');
-      return false;
-    }
-  }
+    String category = 'General',
+    String unit = 'A-101',
+    String priority = 'Medium',
+    String residentName = 'Resident',
+  }) async =>
+      _map(await _send('POST', '/api/complaints', {
+        'title': title,
+        'description': description,
+        'category': category,
+        'unit': unit,
+        'priority': priority,
+        'resident_name': residentName,
+      }));
 
-  /// Fetch society circulars and notices
-  Future<List<NoticeModel>> getNotices() async {
-    try {
-      final response = await http.get(Uri.parse(ApiConfig.notices));
-      if (response.statusCode == 200) {
-        final List list = json.decode(response.body);
-        return list.map((item) => NoticeModel.fromJson(item)).toList();
-      }
-    } catch (e) {
-      print('Error fetching notices: $e');
-    }
-    return [];
-  }
+  static Future<List<Map<String, dynamic>>> notices() async => _list(await _get('/api/notices'));
 
-  /// Fetch facility bookings
-  Future<List<FacilityBookingModel>> getFacilityBookings({String? unit}) async {
-    try {
-      final url = unit != null ? '${ApiConfig.facilityBookings}?unit=$unit' : ApiConfig.facilityBookings;
-      final response = await http.get(Uri.parse(url));
-      if (response.statusCode == 200) {
-        final List list = json.decode(response.body);
-        return list.map((item) => FacilityBookingModel.fromJson(item)).toList();
-      }
-    } catch (e) {
-      print('Error fetching bookings: $e');
-    }
-    return [];
-  }
+  static Future<Map<String, dynamic>> postNotice({
+    required String title,
+    required String content,
+    String category = 'General',
+    String priority = 'Normal',
+    String postedBy = 'Managing Committee',
+  }) async =>
+      _map(await _send('POST', '/api/notices', {
+        'title': title,
+        'content': content,
+        'category': category,
+        'priority': priority,
+        'posted_by': postedBy,
+      }));
 
-  /// Reserve facility
-  Future<bool> createFacilityBooking({
-    required String societyId,
-    required String unit,
-    required String residentName,
-    required String facilityName,
-    required String bookingDate,
-    required String timeSlot,
-    double feeAmount = 0.0,
-  }) async {
-    try {
-      final response = await http.post(
-        Uri.parse(ApiConfig.facilityBookings),
-        headers: ApiConfig.headers,
-        body: json.encode({
-          'society_id': societyId,
-          'unit': unit,
-          'resident_name': residentName,
-          'facility_name': facilityName,
-          'booking_date': bookingDate,
-          'time_slot': timeSlot,
-          'fee_amount': feeAmount,
-        }),
-      );
-      return response.statusCode == 201 || response.statusCode == 200;
-    } catch (e) {
-      print('Error booking facility: $e');
-      return false;
-    }
-  }
+  static Future<List<Map<String, dynamic>>> visitorInvites() async =>
+      _list(await _get('/api/visitor-invites'));
 
-  /// Fetch IoT water tank levels
-  Future<List<WaterTankModel>> getWaterTanks() async {
-    try {
-      final response = await http.get(Uri.parse(ApiConfig.waterTanks));
-      if (response.statusCode == 200) {
-        final List list = json.decode(response.body);
-        return list.map((item) => WaterTankModel.fromJson(item)).toList();
-      }
-    } catch (e) {
-      print('Error fetching water tanks: $e');
-    }
-    return [];
-  }
+  static Future<Map<String, dynamic>> createInvite({
+    required String visitorName,
+    String unit = 'A-101',
+    String type = 'Guest',
+    String? phone,
+    String? vehicle,
+    String residentName = 'Resident',
+  }) async =>
+      _map(await _send('POST', '/api/visitor-invites', {
+        'visitor_name': visitorName,
+        'unit': unit,
+        'visitor_type': type,
+        'visitor_phone': phone,
+        'vehicle_number': vehicle,
+        'resident_name': residentName,
+      }));
 
-  /// Toggle water pump motor relay
-  Future<bool> toggleWaterPump(String pumpId, {String operator = 'Mobile App Staff'}) async {
-    try {
-      final response = await http.post(
-        Uri.parse(ApiConfig.togglePump),
-        headers: ApiConfig.headers,
-        body: json.encode({
-          'pump_id': pumpId,
-          'operator': operator,
-        }),
-      );
-      return response.statusCode == 200;
-    } catch (e) {
-      print('Error toggling water pump: $e');
-      return false;
-    }
-  }
+  static Future<List<Map<String, dynamic>>> visitors() async => _list(await _get('/api/visitors'));
 
-  /// Verify visitor entry OTP at gate terminal
-  Future<Map<String, dynamic>> verifyVisitorOtp({
-    required String otpCode,
-    String guardName = 'Head Constable Ram Singh',
-    String gate = 'Main Gate 01 Plaza',
-  }) async {
-    try {
-      final response = await http.post(
-        Uri.parse(ApiConfig.verifyVisitorOtp),
-        headers: ApiConfig.headers,
-        body: json.encode({
-          'otp_code': otpCode,
-          'guard_name': guardName,
-          'gate': gate,
-        }),
-      );
-      if (response.statusCode == 200) {
-        return json.decode(response.body);
-      }
-      return {'success': false, 'message': 'Invalid or expired OTP code'};
-    } catch (e) {
-      print('Error verifying OTP: $e');
-      return {'success': false, 'message': 'Connection error'};
-    }
-  }
+  // ── Guard / gate terminal ─────────────────────────────────────────────────
+  static Future<Map<String, dynamic>> guardProfile() async => _map(await _get('/api/guard/profile'));
 
-  /// Trigger emergency forced entry / intrusion alert
-  Future<bool> triggerSecurityAlert({
-    required String societyId,
-    required String guardId,
-    required String guardName,
-    required String alertType,
-    required String severity,
+  static Future<List<Map<String, dynamic>>> checkpoints() async =>
+      _list(await _get('/api/guard/checkpoints'));
+
+  static Future<Map<String, dynamic>> scanCheckpoint(String id, {String guard = 'Guard Ram Singh'}) async =>
+      _map(await _send('POST', '/api/guard/scan', {'checkpoint_id': id, 'scanned_by': guard}));
+
+  static Future<List<Map<String, dynamic>>> alerts() async =>
+      _list(await _get('/api/security/alerts'));
+
+  static Future<Map<String, dynamic>> raiseAlert({
+    required String type,
     required String location,
-    required String description,
-    Map<String, dynamic>? intruderDetails,
-  }) async {
-    try {
-      final response = await http.post(
-        Uri.parse(ApiConfig.securityAlerts),
-        headers: ApiConfig.headers,
-        body: json.encode({
-          'society_id': societyId,
-          'guard_id': guardId,
-          'guard_name': guardName,
-          'alert_type': alertType,
-          'severity': severity,
-          'location': location,
-          'description': description,
-          'intruder_details': intruderDetails ?? {},
-        }),
-      );
-      return response.statusCode == 201 || response.statusCode == 200;
-    } catch (e) {
-      print('Error triggering security alert: $e');
-      return false;
-    }
-  }
+    String description = 'Urgent Security Incident Reported',
+    String severity = 'CRITICAL',
+    String guard = 'Guard Ram Singh',
+  }) async =>
+      _map(await _send('POST', '/api/security/alerts', {
+        'alert_type': type,
+        'location': location,
+        'description': description,
+        'severity': severity,
+        'guard_name': guard,
+      }));
 
-  /// Fetch active security alerts
-  Future<List<SecurityAlertModel>> getSecurityAlerts() async {
-    try {
-      final response = await http.get(Uri.parse(ApiConfig.securityAlerts));
-      if (response.statusCode == 200) {
-        final List list = json.decode(response.body);
-        return list.map((item) => SecurityAlertModel.fromJson(item)).toList();
-      }
-    } catch (e) {
-      print('Error fetching security alerts: $e');
-    }
-    return [];
-  }
+  static Future<Map<String, dynamic>> resolveAlert(String id) async =>
+      _map(await _send('POST', '/api/security/alerts/$id/resolve', {'resolved_by': 'Gate 01 Terminal'}));
 
-  /// Fetch guard profile & duty status
-  Future<GuardProfileModel?> getGuardProfile({String guardId = 'guard_01'}) async {
-    try {
-      final response = await http.get(Uri.parse('${ApiConfig.guardProfile}?guard_id=$guardId'));
-      if (response.statusCode == 200) {
-        final data = json.decode(response.body);
-        return GuardProfileModel.fromJson(data);
-      }
-    } catch (e) {
-      print('Error fetching guard profile: $e');
-    }
-    return null;
-  }
+  static Future<Map<String, dynamic>> verifyOtp(String code, {String guard = 'Guard Ram Singh', String gate = 'Gate 01'}) async =>
+      _map(await _send('POST', '/api/visitor-invites/verify-otp', {
+        'otp_code': code,
+        'admitted_by_guard': guard,
+        'guard_name': guard,
+        'entry_gate': gate,
+        'gate': gate,
+      }));
 
-  /// Set guard online / offline duty status
-  Future<bool> setGuardDutyStatus(String guardId, bool isOnline) async {
-    try {
-      final response = await http.post(
-        Uri.parse(ApiConfig.guardDutyStatus),
-        headers: ApiConfig.headers,
-        body: json.encode({
-          'guard_id': guardId,
-          'is_online': isOnline,
-        }),
-      );
-      return response.statusCode == 200;
-    } catch (e) {
-      print('Error setting duty status: $e');
-      return false;
-    }
-  }
+  static Future<Map<String, dynamic>> admitVisitor(String id) async =>
+      _map(await _send('POST', '/api/visitors/admit', {'visitor_id': id, 'id': id}));
 
-  /// Update guard GPS tracking coordinates
-  Future<bool> updateGuardLocation(String guardId, double lat, double lng) async {
-    try {
-      final response = await http.post(
-        Uri.parse(ApiConfig.guardLocation),
-        headers: ApiConfig.headers,
-        body: json.encode({
-          'guard_id': guardId,
-          'lat': lat,
-          'lng': lng,
-        }),
-      );
-      return response.statusCode == 200;
-    } catch (e) {
-      print('Error updating guard location: $e');
-      return false;
-    }
-  }
+  // ── Water IoT ─────────────────────────────────────────────────────────────
+  static Future<List<Map<String, dynamic>>> waterTanks() async => _list(await _get('/api/water/tanks'));
 
-  /// Execute hourly facial biometric feature verification
-  Future<Map<String, dynamic>> verifyGuardFaceHourly({
-    required String guardId,
-    required String capturedPhotoUrl,
-    required Map<String, dynamic> facialLandmarks,
-    bool simulateMismatch = false,
-  }) async {
-    try {
-      final response = await http.post(
-        Uri.parse(ApiConfig.guardFaceVerify),
-        headers: ApiConfig.headers,
-        body: json.encode({
-          'guard_id': guardId,
-          'captured_photo_url': capturedPhotoUrl,
-          'facial_landmarks': facialLandmarks,
-          'simulate_mismatch': simulateMismatch,
-        }),
-      );
-      if (response.statusCode == 200) {
-        return json.decode(response.body);
-      }
-      return {'success': false, 'message': 'Verification failed'};
-    } catch (e) {
-      print('Error verifying guard face: $e');
-      return {'success': false, 'message': 'Network error'};
-    }
-  }
+  static Future<List<Map<String, dynamic>>> waterPumps() async => _list(await _get('/api/water/pumps'));
 
-  /// Update guard master photo reference in Society Panel & Guard profile
-  Future<bool> updateGuardMasterPhoto(String guardId, String newPhotoUrl) async {
-    try {
-      final response = await http.post(
-        Uri.parse(ApiConfig.guardMasterPhoto),
-        headers: ApiConfig.headers,
-        body: json.encode({
-          'guard_id': guardId,
-          'master_photo_url': newPhotoUrl,
-        }),
-      );
-      return response.statusCode == 200;
-    } catch (e) {
-      print('Error updating master photo: $e');
-      return false;
-    }
+  static Future<Map<String, dynamic>> togglePump(String id) async =>
+      _map(await _send('POST', '/api/water/pumps/toggle', {'pump_id': id}));
+
+  // ── Drone command ─────────────────────────────────────────────────────────
+  static Future<Map<String, dynamic>> droneTelemetry() async => _map(await _get('/api/drone/telemetry'));
+
+  static Future<Map<String, dynamic>> droneConnection() async => _map(await _get('/api/drone/connection'));
+
+  static Future<List<Map<String, dynamic>>> dronePatrols() async =>
+      _list(await _get('/api/drone/scheduled-patrols'));
+
+  static Future<List<Map<String, dynamic>>> droneLogs() async =>
+      _list(await _get('/api/drone/flight-logs'));
+
+  static Future<Map<String, dynamic>> dispatchDrone({
+    String trigger = 'PIR Sensor #04 (North Boundary Wall)',
+    String zone = 'North Perimeter & Shrubbery Blindspots',
+    String threatType = 'Human Heat Signature Detected',
+  }) async =>
+      _map(await _send('POST', '/api/drone/dispatch', {
+        'trigger_source': trigger,
+        'zone': zone,
+        'threat_type': threatType,
+      }));
+
+  static Future<Map<String, dynamic>> droneDeterrent({bool strobe = true, bool siren = true, String? missionId}) async =>
+      _map(await _send('POST', '/api/drone/deterrent', {
+        'strobe': strobe,
+        'siren': siren,
+        if (missionId != null) 'mission_id': missionId,
+      }));
+
+  // ── Committee ─────────────────────────────────────────────────────────────
+  static Future<List<Map<String, dynamic>>> residents() async => _list(await _get('/api/residents'));
+
+  static Future<Map<String, dynamic>> bulkGenerateInvoices() async =>
+      _map(await _send('POST', '/api/society-panel/invoices/bulk-generate', {'billing_period': 'Q1 2027'}));
+
+  static Future<Map<String, dynamic>> setComplaintStatus(String id, String status) async =>
+      _map(await _send('PUT', '/api/complaints/$id/status', {'status': status}));
+
+  static Future<List<Map<String, dynamic>>> staff() async =>
+      _list(await _get('/api/society-panel/staff'));
+
+  static Future<List<Map<String, dynamic>>> facilityBookings() async =>
+      _list(await _get('/api/facility-bookings'));
+}
+
+class ApiException implements Exception {
+  ApiException(this.message, this.status);
+  final String message;
+  final int status;
+  @override
+  String toString() => message;
+}
+
+/// Small formatting helpers used across screens.
+String inr(num? value) {
+  if (value == null) return '—';
+  final s = value.toStringAsFixed(0);
+  final buf = StringBuffer();
+  for (var i = 0; i < s.length; i++) {
+    if (i > 0 && (s.length - i) % 3 == 0) buf.write(',');
+    buf.write(s[i]);
   }
+  return '₹$buf';
+}
+
+String text(dynamic value, [String fallback = '—']) {
+  if (value == null) return fallback;
+  final s = value.toString().trim();
+  return s.isEmpty ? fallback : s;
+}
+
+num number(dynamic value, [num fallback = 0]) {
+  if (value is num) return value;
+  if (value is String) return num.tryParse(value) ?? fallback;
+  return fallback;
 }

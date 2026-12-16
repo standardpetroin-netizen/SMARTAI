@@ -1,98 +1,45 @@
-# smartaisociety - Cross-Platform Flutter Mobile App (Android & iOS)
+# smartaisociety · all-in-one app (Flutter)
 
-This is the complete production Flutter mobile app codebase for **smartaisociety**, connecting directly to your SQL backend on your Hostinger VPS KVM2 plan.
+One Flutter codebase, one installable app, six terminals — all on the smartaisociety.com
+theme (ink `#05070D`, cyan `#06B6D4`, brand blue `#2563EB`, Outfit + Plus Jakarta Sans +
+JetBrains Mono).
 
----
+| Terminal | Screen | Route | What it covers |
+| --- | --- | --- | --- |
+| Resident Mobile App | `lib/screens/resident_screen.dart` | `/#/resident` | utility ledger, 1-tap UPI payment, helpdesk tickets, circulars, visitor OTP pass with QR |
+| Smart Gate Security | `lib/screens/gate_terminal_screen.dart` | `/#/gate` | guard duty card, NFC/QR checkpoint rounds with geofence scan, courier OTP clearance, incident log + SOS |
+| Autonomous Drone Command | `lib/screens/drone_command_screen.dart` | `/#/drone` | live telemetry, rapid dispatch, strobe/siren deterrent, scheduled patrols, flight audit log, airframe binding |
+| Automated IoT Water Ops | `lib/screens/water_ops_screen.dart` | `/#/water` | tank levels in litres, pump relay start/stop, overflow failsafe |
+| Society Admin Panel | `lib/screens/society_admin_screen.dart` | `/#/committee` | collection health, flats roster search, complaint SLA actions, notice broadcast, staff roster, bulk invoice generation |
+| Site Admin Master Console | `lib/screens/site_admin_screen.dart` | `/#/master` | VPS/cluster diagnostics, table inventory, ad-hoc SQL runner, full SQL dump export, tenant list |
 
-## 📱 Features Included
-- **Resident Dashboard**: Real-time maintenance ledger dues, one-tap UPI / NetBanking settlement.
-- **Gate Courier Passes**: Pre-approve Zomato, Swiggy, Blinkit, and Amazon deliveries with instant 4-digit passcode generation and broadcast to Gate 01.
-- **Smart Visitor Terminal**: Security guards can record visitor entries, vehicle plates, and ring the resident app intercom.
-- **IoT Water & Pump Telemetry**: Ultrasonic gauges for Underground Sump & Overhead Tanks with live motor toggle.
-- **SOS Emergency Panic Button**: Instant priority push to guardhouse terminals.
+## Run
 
----
-
-## 🚀 How to Run the Flutter App Locally
-
-### 1. Prerequisites
-- Install Flutter SDK (Version >= 3.0.0): https://flutter.dev/docs/get-started/install
-- Android Studio (for Android) or Xcode (for iOS on macOS)
-
-### 2. Install Dependencies
 ```bash
 cd flutter_app
 flutter pub get
+flutter run -d chrome            # local dev
 ```
 
-### 3. Connect to Your Hostinger VPS Backend
-Open `lib/config/api_config.dart` and update the `baseUrl` with your Hostinger VPS domain or IP:
-```dart
-static const String baseUrl = 'http://YOUR_HOSTINGER_VPS_IP:3000';
-// Or if you configured SSL / domain:
-// static const String baseUrl = 'https://app.yourdomain.com';
-```
+## Build the web bundle that the Express app serves at /app
 
-### 4. Run on Connected Device / Simulator
 ```bash
-# Run on Android Emulator or connected phone:
-flutter run
-
-# Run on iOS Simulator (macOS only):
-flutter run -d iPhone
+cd flutter_app
+flutter build web --release --base-href /app/
+rm -rf web_build && mkdir -p web_build
+cp -r build/web/. web_build/ && rm -rf web_build/canvaskit
 ```
 
----
+`web_build/` is committed and mounted by `server.ts` at `https://smartaisociety.com/app`.
+Canvaskit loads from the Flutter CDN, so the folder is dropped from the bundle.
 
-## 📦 How to Build Production Android APK & iOS Bundle
+## Native builds
 
-### Build Android APK (Ready for Google Play Store or direct APK installation):
 ```bash
-flutter build apk --release
-```
-The output file will be generated at:
-`build/app/outputs/flutter-apk/app-release.apk`
-
-### Build Android App Bundle (AAB for Google Play):
-```bash
-flutter build appbundle --release
+flutter build apk --release      # Android
+flutter build ios --release      # iOS (needs macOS + Xcode)
 ```
 
-### Build iOS (Requires Mac & Xcode):
-```bash
-flutter build ipa --release
-```
-
----
-
-## 🖥️ How to Deploy Backend & SQL on Hostinger VPS (KVM2 Plan)
-
-### Step 1: Connect to your Hostinger VPS via SSH
-```bash
-ssh root@YOUR_HOSTINGER_VPS_IP
-```
-
-### Step 2: Install Node.js 20 & MySQL/MariaDB
-```bash
-curl -fsSL https://deb.nodesource.com/setup_20.x | bash -
-apt-get install -y nodejs mariadb-server git
-npm install -g pm2
-```
-
-### Step 3: Import the SQL Schema
-Download `smartaisociety_hostinger.sql` from your app's SQL Studio or `/api/sql/export` endpoint, then run:
-```bash
-mysql -u root -p < smartaisociety_hostinger.sql
-```
-
-### Step 4: Clone and Start Backend with PM2
-```bash
-git clone <your-repo> smartaisociety-backend
-cd smartaisociety-backend
-npm install
-pm2 start server.ts --name "smartaisociety" --interpreter tsx
-pm2 startup
-pm2 save
-```
-
-Your backend and SQL database are now running 24/7 on your Hostinger VPS KVM2 server!
+The API base URL resolves automatically: relative `/api` on web (same origin), and
+`https://smartaisociety.com` on mobile. Override with
+`--dart-define=API_BASE=https://your-host`.

@@ -42,6 +42,24 @@ npm start                 # node server.js
 source. The SQLite database lives at `data/smartaisociety.sqlite` and is created on
 first boot if missing.
 
+## All-in-one Flutter app (every terminal)
+
+`flutter_app/` is a single Flutter codebase that ships the six role terminals on the same
+theme as the website: Resident app, Smart Gate security terminal, Autonomous Drone Command,
+Automated IoT Water Ops, Society Admin Panel and the Site Admin master console.
+
+The prebuilt web bundle is committed at `flutter_app/web_build/` and mounted by `server.ts`
+at `/app`, so the live deployment serves it at <https://smartaisociety.com/app>.
+Deep links: `/app/#/resident`, `#/gate`, `#/drone`, `#/water`, `#/committee`, `#/master`.
+
+Rebuild after UI changes:
+
+```bash
+cd flutter_app
+flutter build web --release --base-href /app/
+rm -rf web_build && mkdir -p web_build && cp -r build/web/. web_build/ && rm -rf web_build/canvaskit
+```
+
 ## API
 
 - `GET /api/health` - service and table health check
