@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:http/http.dart' as http;
@@ -23,6 +24,36 @@ class ApiConfig {
   static Uri uri(String path) => Uri.parse('$base$path');
 }
 
+/// Caps how many reads are in flight at once.
+///
+/// A whole colony can sit behind one office IP, and the CDN in front of the
+/// server starts answering 429 when a single address fires a large burst.
+/// Screens ask for 7-19 lists at once, so the client keeps the burst small.
+class _ReadGate {
+  _ReadGate(this.limit);
+  final int limit;
+  int _active = 0;
+  final List<Completer<void>> _waiting = [];
+
+  Future<void> acquire() {
+    if (_active < limit) {
+      _active++;
+      return Future<void>.value();
+    }
+    final completer = Completer<void>();
+    _waiting.add(completer);
+    return completer.future;
+  }
+
+  void release() {
+    if (_waiting.isNotEmpty) {
+      _waiting.removeAt(0).complete();
+    } else if (_active > 0) {
+      _active--;
+    }
+  }
+}
+
 class ApiException implements Exception {
   ApiException(this.message, {this.status});
   final String message;
@@ -34,6 +65,8 @@ class ApiException implements Exception {
 /// Thin, typed-ish client for the smartaisociety colony API.
 class Api {
   static const _timeout = Duration(seconds: 20);
+  static final _readGate = _ReadGate(4);
+  static final _jitter = Random();
 
   static Future<void>? _sessionLoad;
 
@@ -74,25 +107,34 @@ class Api {
       // Reads are safe to repeat: a busy colony (many phones behind one office
       // IP) can meet the CDN's burst limit, so a 429 is retried with backoff
       // instead of showing a broken screen. Writes are never repeated.
-      final attempts = method == 'GET' ? 3 : 1;
+      final gated = method == 'GET';
+      final attempts = gated ? 5 : 1;
       var attempt = 1;
       while (true) {
-        switch (method) {
-          case 'GET':
-            res = await http.get(uri, headers: headers).timeout(_timeout);
-            break;
-          case 'POST':
-            res = await http.post(uri, headers: headers, body: jsonEncode(payload ?? {})).timeout(_timeout);
-            break;
-          case 'PUT':
-            res = await http.put(uri, headers: headers, body: jsonEncode(payload ?? {})).timeout(_timeout);
-            break;
-          default:
-            res = await http.delete(uri, headers: headers).timeout(_timeout);
+        if (gated) await _readGate.acquire();
+        try {
+          switch (method) {
+            case 'GET':
+              res = await http.get(uri, headers: headers).timeout(_timeout);
+              break;
+            case 'POST':
+              res = await http.post(uri, headers: headers, body: jsonEncode(payload ?? {})).timeout(_timeout);
+              break;
+            case 'PUT':
+              res = await http.put(uri, headers: headers, body: jsonEncode(payload ?? {})).timeout(_timeout);
+              break;
+            default:
+              res = await http.delete(uri, headers: headers).timeout(_timeout);
+          }
+        } finally {
+          if (gated) _readGate.release();
         }
         final throttled = res.statusCode == 429 || res.statusCode == 502 || res.statusCode == 503;
         if (!throttled || attempt >= attempts) break;
-        await Future<void>.delayed(Duration(milliseconds: 600 * attempt + (attempt * 137)));
+        final wait = 300 * (1 << (attempt - 1));
+        await Future<void>.delayed(
+          Duration(milliseconds: (wait > 2500 ? 2500 : wait) + _jitter.nextInt(180)),
+        );
         attempt++;
       }
     } on TimeoutException {
