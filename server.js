@@ -1808,6 +1808,1072 @@ async function getDroneConfig(societyId) {
   return rows.length > 0 ? rows[0] : null;
 }
 
+// src/server/devices.ts
+var import_crypto2 = __toESM(require("crypto"));
+var import_net = __toESM(require("net"));
+var DEMO_SOCIETY_ID2 = "soc_nyc_indore";
+var F = (key, label, required = true, placeholder) => ({
+  key,
+  label,
+  required,
+  placeholder
+});
+var DEVICE_CATALOG = [
+  /* ---------------- water ---------------- */
+  {
+    catalogId: "water-trueterral-wlc",
+    category: "water",
+    brand: "Trueterral",
+    model: "Automatic Water Level Controller WLC-4",
+    protocol: "Modbus TCP (via RS485 gateway)",
+    transport: "tcp",
+    defaultPort: 502,
+    availability: "Pan-India, Amazon / IndiaMART, 2-3 day dispatch",
+    priceInr: "\u20B91,900 \u2013 \u20B93,400",
+    whatItDoes: "Starts and stops the pump on overhead/sump level, dry-run and overflow cut-off.",
+    integration: "RS485 Modbus RTU on the controller, bridged by an ESP32/Modbus TCP gateway on port 502.",
+    fields: [F("host", "Gateway IP", true, "192.168.1.50"), F("port", "Modbus port", false, "502")]
+  },
+  {
+    catalogId: "water-aquasense-ultrasonic",
+    category: "water",
+    brand: "Aquasense",
+    model: "IoT Ultrasonic Tank Level Sensor",
+    protocol: "MQTT 3.1.1 over TLS",
+    transport: "mqtt",
+    defaultPort: 8883,
+    availability: "Pan-India, ships from Pune / Bengaluru",
+    priceInr: "\u20B94,500 \u2013 \u20B97,900",
+    whatItDoes: "Non-contact ultrasonic level in litres and percent, overflow and leak alerts.",
+    integration: "Device publishes to the broker you point it at; we subscribe per society topic.",
+    fields: [
+      F("host", "Broker host", true, "mqtt.aquasense.in"),
+      F("port", "Broker port", false, "8883"),
+      F("auth_user", "Broker username", false),
+      F("auth_secret", "Broker password", false)
+    ]
+  },
+  {
+    catalogId: "water-robokits-jsn",
+    category: "water",
+    brand: "Robokits India",
+    model: "JSN-SR04T Ultrasonic Level Node (ESP32)",
+    protocol: "MQTT / HTTP push",
+    transport: "mqtt",
+    defaultPort: 1883,
+    availability: "Pan-India, Robokits Ahmedabad same-week",
+    priceInr: "\u20B9850 \u2013 \u20B91,600",
+    whatItDoes: "DIY-grade ultrasonic level node, waterproof probe, ideal for sump and overhead tanks.",
+    integration: "Flashed ESP32 posts JSON to /api/iot/ingest with the device token.",
+    fields: [F("host", "Broker or device IP", false), F("port", "Port", false, "1883")]
+  },
+  {
+    catalogId: "water-shelly-pump",
+    category: "water",
+    brand: "Shelly",
+    model: "Plus 1PM (pump relay + power metering)",
+    protocol: "Shelly HTTP RPC / MQTT",
+    transport: "http",
+    defaultPort: 80,
+    availability: "Pan-India, Amazon, 1-2 day",
+    priceInr: "\u20B92,400 \u2013 \u20B93,200",
+    whatItDoes: "Switches the pump contactor and reports live watts, so dry-run shows up as low current.",
+    integration: "Gen2 RPC: /rpc/Switch.Set, /rpc/Switch.GetStatus, /rpc/Shelly.GetStatus.",
+    fields: [F("host", "Device IP", true, "192.168.1.61"), F("auth_user", "Web admin user", false)]
+  },
+  {
+    catalogId: "water-sonoff-th",
+    category: "water",
+    brand: "Sonoff",
+    model: "TH Elite (tank temperature + relay)",
+    protocol: "eWeLink cloud / Tasmota HTTP",
+    transport: "http",
+    defaultPort: 80,
+    availability: "Pan-India, Amazon / Robu",
+    priceInr: "\u20B91,100 \u2013 \u20B91,700",
+    whatItDoes: "Relay plus DS18B20 probe, used for overhead tank temperature and pump thermal cut-off.",
+    integration: "Tasmota HTTP: /cm?cmnd=Power%20On, or eWeLink cloud webhook.",
+    fields: [F("host", "Device IP", true, "192.168.1.62")]
+  },
+  {
+    catalogId: "water-lt-panel",
+    category: "water",
+    brand: "L&T Electrical",
+    model: "Motor Starter Panel with MPCB (pump house)",
+    protocol: "Dry contact \u2192 Modbus gateway",
+    transport: "tcp",
+    defaultPort: 502,
+    availability: "Pan-India dealer network",
+    priceInr: "\u20B96,500 \u2013 \u20B918,000",
+    whatItDoes: "The actual pump starter in most Indian pump rooms; relay feedback and trip status.",
+    integration: "Aux contacts wired to a Modbus IO module; we read coils for RUN/TRIP.",
+    fields: [F("host", "IO gateway IP", true), F("port", "Modbus port", false, "502")]
+  },
+  /* ---------------- biometric ---------------- */
+  {
+    catalogId: "bio-essl-x990",
+    category: "biometric",
+    brand: "eSSL",
+    model: "X990 Fingerprint + Card Terminal",
+    protocol: "eSSL ADMS push (HTTP)",
+    transport: "inbound",
+    defaultPort: null,
+    availability: "Pan-India, eSSL dealers in every metro",
+    priceInr: "\u20B913,000 \u2013 \u20B918,500",
+    whatItDoes: "Guard and staff attendance, fingerprint + RFID, relay for door lock.",
+    integration: "Point the device server to our ingest URL; punches arrive as /iclock/cdata.",
+    fields: [F("serial_number", "Device serial", true, "CQZ7220100123")]
+  },
+  {
+    catalogId: "bio-zkteco-speedface",
+    category: "biometric",
+    brand: "ZKTeco",
+    model: "SpeedFace-V5L (face + palm)",
+    protocol: "ZKTeco PUSH SDK / ADMS",
+    transport: "inbound",
+    defaultPort: null,
+    availability: "Pan-India, ZKTeco channel partners",
+    priceInr: "\u20B924,000 \u2013 \u20B932,000",
+    whatItDoes: "Touchless face and palm verification for the gate and clubhouse.",
+    integration: "ADMS push to our ingest URL, or poll via PUSH SDK on port 4370 from the LAN.",
+    fields: [F("serial_number", "Device serial", true)]
+  },
+  {
+    catalogId: "bio-realtime-t304",
+    category: "biometric",
+    brand: "Realtime",
+    model: "T304F Fingerprint Terminal",
+    protocol: "Realtime push (HTTP)",
+    transport: "inbound",
+    defaultPort: null,
+    availability: "Pan-India, Realtime biometrics network",
+    priceInr: "\u20B99,500 \u2013 \u20B914,000",
+    whatItDoes: "Budget attendance terminal widely installed in Indian societies and offices.",
+    integration: "Push to ingest URL; we normalise its punch payload to the guard roster.",
+    fields: [F("serial_number", "Device serial", true)]
+  },
+  {
+    catalogId: "bio-matrix-cosec",
+    category: "biometric",
+    brand: "Matrix",
+    model: "COSEC VEGA FAX (face + card)",
+    protocol: "OSDP v2 / COSEC REST API",
+    transport: "http",
+    defaultPort: 80,
+    availability: "Pan-India, Matrix channel",
+    priceInr: "\u20B928,000 \u2013 \u20B946,000",
+    whatItDoes: "Enterprise-grade face reader with anti-spoof, used at main gates.",
+    integration: "COSEC REST API for user sync and event pull, or OSDP over the controller.",
+    fields: [F("host", "Controller IP", true), F("auth_user", "API user"), F("auth_secret", "API password")]
+  },
+  {
+    catalogId: "bio-hikvision-face",
+    category: "biometric",
+    brand: "Hikvision",
+    model: "DS-K1T341AMF Face Terminal",
+    protocol: "ISAPI + ONVIF",
+    transport: "http",
+    defaultPort: 80,
+    availability: "Pan-India, Hikvision distributors",
+    priceInr: "\u20B918,000 \u2013 \u20B926,000",
+    whatItDoes: "Face access terminal that doubles as a camera feed for the gate terminal.",
+    integration: "ISAPI /ISAPI/AccessControl/UserInfo and /ISAPI/Event/notification/alertStream.",
+    fields: [F("host", "Device IP", true, "192.168.1.71"), F("auth_user", "admin"), F("auth_secret", "password")]
+  },
+  {
+    catalogId: "bio-suprema-biostation",
+    category: "biometric",
+    brand: "Suprema",
+    model: "BioStation 2",
+    protocol: "REST API / Suprema BioStar",
+    transport: "http",
+    defaultPort: 51211,
+    availability: "Pan-India, Suprema partners",
+    priceInr: "\u20B932,000 \u2013 \u20B948,000",
+    whatItDoes: "High-throughput fingerprint terminal for large guard pools.",
+    integration: "BioStation REST endpoints for users, log search and door control.",
+    fields: [F("host", "Device IP", true), F("auth_user", "API user"), F("auth_secret", "API password")]
+  },
+  /* ---------------- CCTV ---------------- */
+  {
+    catalogId: "cctv-hikvision-dome",
+    category: "cctv",
+    brand: "Hikvision",
+    model: "DS-2CD2143G2-I 4MP Dome",
+    protocol: "ONVIF Profile S + ISAPI + RTSP",
+    transport: "rtsp",
+    defaultPort: 554,
+    availability: "Pan-India, largest CCTV install base in Indian societies",
+    priceInr: "\u20B94,200 \u2013 \u20B96,000",
+    whatItDoes: "Gate, lobby and parking coverage with motion and line-crossing events.",
+    integration: "RTSP sub-stream for the wall, ISAPI for events, ONVIF for discovery.",
+    fields: [
+      F("host", "Camera IP", true, "192.168.1.81"),
+      F("auth_user", "admin"),
+      F("auth_secret", "password"),
+      F("endpoint_url", "RTSP stream", false, "rtsp://user:pass@ip:554/Streaming/Channels/102")
+    ]
+  },
+  {
+    catalogId: "cctv-cpplus-bullet",
+    category: "cctv",
+    brand: "CP Plus",
+    model: "CP-UNC-DA21PL3 2MP Bullet",
+    protocol: "ONVIF + RTSP",
+    transport: "rtsp",
+    defaultPort: 554,
+    availability: "Pan-India, CP Plus is the volume leader in Indian RWA tenders",
+    priceInr: "\u20B92,600 \u2013 \u20B94,200",
+    whatItDoes: "Perimeter wall and street-facing coverage, IR night vision.",
+    integration: "RTSP main/sub stream, ONVIF events to the gate terminal.",
+    fields: [
+      F("host", "Camera IP", true, "192.168.1.82"),
+      F("auth_user", "admin"),
+      F("auth_secret", "password")
+    ]
+  },
+  {
+    catalogId: "cctv-dahua-ptz",
+    category: "cctv",
+    brand: "Dahua",
+    model: "SD22404T-GN 4MP PTZ",
+    protocol: "ONVIF Profile S/T + RTSP",
+    transport: "rtsp",
+    defaultPort: 554,
+    availability: "Pan-India",
+    priceInr: "\u20B914,000 \u2013 \u20B922,000",
+    whatItDoes: "Pan-tilt-zoom for the main gate and perimeter corner sweep.",
+    integration: "ONVIF PTZ service for presets, RTSP for video.",
+    fields: [F("host", "Camera IP", true), F("auth_user", "admin"), F("auth_secret", "password")]
+  },
+  {
+    catalogId: "cctv-ezviz-c6n",
+    category: "cctv",
+    brand: "EZVIZ",
+    model: "C6N 2MP Indoor Pan/Tilt",
+    protocol: "RTSP + EZVIZ Cloud",
+    transport: "rtsp",
+    defaultPort: 554,
+    availability: "Pan-India, Amazon",
+    priceInr: "\u20B93,100 \u2013 \u20B94,500",
+    whatItDoes: "Clubhouse, creche and lift-lobby indoor coverage.",
+    integration: "Enable RTSP in the app, then stream at rtsp://admin:code@ip:554/h264/ch1/main/av_stream.",
+    fields: [F("host", "Camera IP", true), F("auth_secret", "Verification code")]
+  },
+  {
+    catalogId: "cctv-tplink-tapo",
+    category: "cctv",
+    brand: "TP-Link",
+    model: "Tapo C220 / C325WB",
+    protocol: "ONVIF + RTSP",
+    transport: "rtsp",
+    defaultPort: 554,
+    availability: "Pan-India, Amazon same-day in metros",
+    priceInr: "\u20B92,800 \u2013 \u20B94,600",
+    whatItDoes: "Budget Wi-Fi camera for basements and service corridors.",
+    integration: "Create a camera account, then RTSP on port 554 with ONVIF enabled.",
+    fields: [F("host", "Camera IP", true), F("auth_user", "Camera account"), F("auth_secret", "Password")]
+  },
+  {
+    catalogId: "cctv-nvr-hik",
+    category: "cctv",
+    brand: "Hikvision",
+    model: "DS-7608NI-K2 8-ch NVR",
+    protocol: "ISAPI + ONVIF",
+    transport: "http",
+    defaultPort: 80,
+    availability: "Pan-India",
+    priceInr: "\u20B99,500 \u2013 \u20B914,000",
+    whatItDoes: "Records every camera channel, 30-day retention on 2x4TB purple drives.",
+    integration: "ISAPI /ISAPI/ContentMgmt/search for playback and /ISAPI/System/status for health.",
+    fields: [F("host", "NVR IP", true), F("auth_user", "admin"), F("auth_secret", "password")]
+  },
+  /* ---------------- drone ---------------- */
+  {
+    catalogId: "drone-dji-mavic3t",
+    category: "drone",
+    brand: "DJI",
+    model: "Mavic 3T (thermal)",
+    protocol: "DJI Cloud API + RTMP + MAVLink bridge",
+    transport: "http",
+    defaultPort: 443,
+    availability: "Pan-India, DJI enterprise dealers",
+    priceInr: "\u20B93.4L \u2013 \u20B94.2L",
+    whatItDoes: "Thermal + 4K inspection drone for perimeter patrols and night watch.",
+    integration: "DJI Cloud API (Pilot 2 / Dock) with RTMP live and waypoint tasks.",
+    fields: [
+      F("host", "Cloud API host", true, "https://es-flight-api-cn.djigate.com"),
+      F("serial_number", "Aircraft serial", true),
+      F("auth_secret", "Cloud API key", false)
+    ]
+  },
+  {
+    catalogId: "drone-ideaforge-q4i",
+    category: "drone",
+    brand: "ideaForge",
+    model: "Q4i / NETRA R-1 (Indian-made)",
+    protocol: "MAVLink 2 over UDP",
+    transport: "udp",
+    defaultPort: 14550,
+    availability: "Pan-India, made in India (Make-in-India defence grade)",
+    priceInr: "\u20B98L \u2013 \u20B916L",
+    whatItDoes: "Long-endurance Indian surveillance drone used by police and large townships.",
+    integration: "MAVLink heartbeat, telemetry and mission upload on UDP 14550.",
+    fields: [F("host", "Datalink IP", true, "10.0.0.12"), F("port", "UDP port", false, "14550")]
+  },
+  {
+    catalogId: "drone-garuda-droni",
+    category: "drone",
+    brand: "Garuda Aerospace",
+    model: "Droni surveillance kit",
+    protocol: "MAVLink 2 / RTMP",
+    transport: "udp",
+    defaultPort: 14550,
+    availability: "Pan-India, Chennai based",
+    priceInr: "\u20B94.5L \u2013 \u20B99L",
+    whatItDoes: "Compact Indian inspection drone for gated communities.",
+    integration: "MAVLink telemetry plus RTMP video relay.",
+    fields: [F("host", "Datalink IP", true), F("port", "UDP port", false, "14550")]
+  },
+  {
+    catalogId: "drone-dock-dji",
+    category: "drone",
+    brand: "DJI",
+    model: "Dock 2 (automated hangar)",
+    protocol: "DJI Cloud API",
+    transport: "http",
+    defaultPort: 443,
+    availability: "Pan-India, DJI enterprise",
+    priceInr: "\u20B910L \u2013 \u20B914L",
+    whatItDoes: "Weatherproof dock that charges and launches the drone on schedule.",
+    integration: "Cloud API dock tasks: flighttask_prepare \u2192 execute, live RTMP, media upload.",
+    fields: [F("host", "Cloud API host", true), F("serial_number", "Dock serial", true)]
+  },
+  /* ---------------- gate / access ---------------- */
+  {
+    catalogId: "access-hik-barrier",
+    category: "access",
+    brand: "Hikvision",
+    model: "DS-K3B501 Boom Barrier",
+    protocol: "ISAPI + dry contact",
+    transport: "http",
+    defaultPort: 80,
+    availability: "Pan-India",
+    priceInr: "\u20B942,000 \u2013 \u20B968,000",
+    whatItDoes: "Vehicle boom at the gate, opened by the guard app or an approved visitor OTP.",
+    integration: "ISAPI /ISAPI/AccessControl/RemoteControl/door for open, status for loop detection.",
+    fields: [F("host", "Barrier controller IP", true), F("auth_user", "admin"), F("auth_secret", "password")]
+  },
+  {
+    catalogId: "access-faac-gate",
+    category: "access",
+    brand: "FAAC",
+    model: "620 standard swing gate operator",
+    protocol: "Dry contact relay",
+    transport: "tcp",
+    defaultPort: 502,
+    availability: "Pan-India, FAAC dealers",
+    priceInr: "\u20B958,000 \u2013 \u20B995,000",
+    whatItDoes: "Main pedestrian/vehicle swing gate, relay pulsed from the gate terminal.",
+    integration: "Relay module on the gate panel, pulsed through a Modbus IO board.",
+    fields: [F("host", "IO gateway IP", true), F("port", "Modbus port", false, "502")]
+  },
+  {
+    catalogId: "access-osdp-reader",
+    category: "access",
+    brand: "HID / Rosslare",
+    model: "OSDP v2 reader (Wiegand legacy)",
+    protocol: "OSDP v2 / Wiegand 26",
+    transport: "tcp",
+    defaultPort: 4059,
+    availability: "Pan-India",
+    priceInr: "\u20B93,500 \u2013 \u20B99,000",
+    whatItDoes: "Card and PIN reader at the pedestrian gate.",
+    integration: "OSDP over RS485 via a controller; Wiegand 26 fallback for legacy panels.",
+    fields: [F("host", "Controller IP", true), F("port", "OSDP port", false, "4059")]
+  },
+  /* ---------------- energy ---------------- */
+  {
+    catalogId: "energy-secure-meter",
+    category: "energy",
+    brand: "Secure Meters",
+    model: "Premier 300 / 3-phase smart meter",
+    protocol: "Modbus RTU / DLMS",
+    transport: "tcp",
+    defaultPort: 502,
+    availability: "Pan-India utility grade",
+    priceInr: "\u20B96,000 \u2013 \u20B914,000",
+    whatItDoes: "Common-area and pump-house consumption, DG vs grid split.",
+    integration: "Modbus holding registers for kWh, kW, PF via an RS485 gateway.",
+    fields: [F("host", "Gateway IP", true), F("port", "Modbus port", false, "502")]
+  },
+  {
+    catalogId: "energy-lt-em",
+    category: "energy",
+    brand: "L&T",
+    model: "EM 3010 panel energy meter",
+    protocol: "Modbus RTU",
+    transport: "tcp",
+    defaultPort: 502,
+    availability: "Pan-India",
+    priceInr: "\u20B94,500 \u2013 \u20B99,000",
+    whatItDoes: "Sub-metering per tower riser and clubhouse.",
+    integration: "Modbus RTU over RS485 into the same gateway as the pump panel.",
+    fields: [F("host", "Gateway IP", true), F("port", "Modbus port", false, "502")]
+  },
+  /* ---------------- gateways ---------------- */
+  {
+    catalogId: "gw-esp32",
+    category: "gateway",
+    brand: "Espressif",
+    model: "ESP32 DevKit / ESP32-S3",
+    protocol: "MQTT / HTTPS push",
+    transport: "mqtt",
+    defaultPort: 1883,
+    availability: "Pan-India, Robu / Robokits, cheapest path to any relay or sensor",
+    priceInr: "\u20B9350 \u2013 \u20B9900",
+    whatItDoes: "Bridges RS485 Modbus, relays and sensors into the platform over Wi-Fi.",
+    integration: "Flashed with the SMARTAI bridge sketch; posts JSON to /api/iot/ingest.",
+    fields: [F("host", "Device IP", true, "192.168.1.90"), F("serial_number", "MAC address", false)]
+  },
+  {
+    catalogId: "gw-shelly-plus",
+    category: "gateway",
+    brand: "Shelly",
+    model: "Plus 2 / Plus Uni (universal bridge)",
+    protocol: "HTTP RPC / MQTT",
+    transport: "http",
+    defaultPort: 80,
+    availability: "Pan-India, Amazon",
+    priceInr: "\u20B91,900 \u2013 \u20B93,600",
+    whatItDoes: "Converts any dry contact or analog sensor into a network device.",
+    integration: "Shelly RPC over LAN, or MQTT with the SMARTAI topic prefix.",
+    fields: [F("host", "Device IP", true)]
+  },
+  {
+    catalogId: "gw-tuya-zigbee",
+    category: "gateway",
+    brand: "Tuya",
+    model: "Zigbee 3.0 multi-gateway",
+    protocol: "Tuya Cloud API",
+    transport: "http",
+    defaultPort: 443,
+    availability: "Pan-India, Amazon / local hardware",
+    priceInr: "\u20B91,400 \u2013 \u20B92,800",
+    whatItDoes: "Pairs Zigbee leak, door and PIR sensors across the colony.",
+    integration: "Tuya Cloud project credentials, device ids mapped per sensor.",
+    fields: [F("host", "Tuya endpoint", false, "https://openapi.tuyain.com"), F("auth_user", "Access ID"), F("auth_secret", "Access secret")]
+  },
+  {
+    catalogId: "gw-advantech",
+    category: "gateway",
+    brand: "Advantech",
+    model: "WISE-4012 IO module",
+    protocol: "Modbus TCP / MQTT",
+    transport: "tcp",
+    defaultPort: 502,
+    availability: "Pan-India, industrial channel",
+    priceInr: "\u20B914,000 \u2013 \u20B924,000",
+    whatItDoes: "Industrial-grade digital IO for pump panels and gate relays.",
+    integration: "Modbus TCP coils and discrete inputs, or MQTT publish.",
+    fields: [F("host", "Module IP", true), F("port", "Modbus port", false, "502")]
+  }
+];
+async function ensureDeviceLayer() {
+  await executeSql(`
+    CREATE TABLE IF NOT EXISTS iot_devices (
+      id TEXT PRIMARY KEY,
+      society_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      category TEXT NOT NULL,
+      brand TEXT,
+      model TEXT,
+      catalog_id TEXT,
+      protocol TEXT,
+      transport TEXT,
+      host TEXT,
+      port INTEGER,
+      endpoint_url TEXT,
+      auth_user TEXT,
+      auth_secret TEXT,
+      serial_number TEXT,
+      location TEXT,
+      zone TEXT,
+      linked_entity TEXT,
+      mode TEXT DEFAULT 'live',
+      status TEXT DEFAULT 'PAIRING',
+      ingest_token TEXT,
+      firmware TEXT,
+      latency_ms INTEGER,
+      last_seen TEXT,
+      last_error TEXT,
+      config_json TEXT,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (society_id) REFERENCES societies(id)
+    )
+  `);
+  await executeSql(`
+    CREATE TABLE IF NOT EXISTS iot_device_events (
+      id TEXT PRIMARY KEY,
+      society_id TEXT NOT NULL,
+      device_id TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      summary TEXT,
+      payload_json TEXT,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+  await executeSql(
+    `CREATE INDEX IF NOT EXISTS idx_iot_devices_society ON iot_devices(society_id)`
+  );
+  await executeSql(
+    `CREATE INDEX IF NOT EXISTS idx_iot_events_device ON iot_device_events(device_id)`
+  );
+}
+var CATEGORY_LABEL = {
+  water: "Water & pumps",
+  biometric: "Biometric",
+  cctv: "CCTV",
+  drone: "Drone",
+  access: "Gate & access",
+  energy: "Energy",
+  gateway: "Gateway"
+};
+function categoryLabel(category) {
+  return CATEGORY_LABEL[category] || category;
+}
+function token() {
+  return import_crypto2.default.randomBytes(12).toString("hex");
+}
+function nowIso() {
+  return (/* @__PURE__ */ new Date()).toISOString().slice(0, 19).replace("T", " ");
+}
+async function logEvent(societyId, deviceId, kind, summary, payload) {
+  await executeSql(
+    `INSERT INTO iot_device_events (id, society_id, device_id, kind, summary, payload_json)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+    [`evt_${import_crypto2.default.randomBytes(8).toString("hex")}`, societyId, deviceId, kind, summary, JSON.stringify(payload ?? {})]
+  );
+}
+async function listDevices(societyId) {
+  const rows = await querySql(
+    `SELECT * FROM iot_devices WHERE society_id = ? ORDER BY category, name`,
+    [societyId]
+  );
+  return rows.map((row) => ({
+    ...row,
+    category_label: categoryLabel(String(row.category)),
+    ingest_url: `/api/iot/ingest/${row.ingest_token}`,
+    auth_secret: row.auth_secret ? "\u2022\u2022\u2022\u2022\u2022\u2022" : null
+  }));
+}
+async function deviceSummary(societyId) {
+  const rows = await querySql(
+    `SELECT category, status, COUNT(*) AS c FROM iot_devices WHERE society_id = ? GROUP BY category, status`,
+    [societyId]
+  );
+  const byCategory = {};
+  let total = 0;
+  let online = 0;
+  for (const row of rows) {
+    const category = String(row.category);
+    const count = Number(row.c || 0);
+    byCategory[category] = byCategory[category] || { total: 0, online: 0 };
+    byCategory[category].total += count;
+    if (String(row.status) === "ONLINE") {
+      byCategory[category].online += count;
+      online += count;
+    }
+    total += count;
+  }
+  return {
+    total,
+    online,
+    offline: total - online,
+    by_category: Object.entries(byCategory).map(([category, value]) => ({
+      category,
+      label: categoryLabel(category),
+      ...value
+    })),
+    catalog_size: DEVICE_CATALOG.length,
+    checked_at: nowIso()
+  };
+}
+async function listEvents(societyId, deviceId, limit = 40) {
+  const rows = deviceId ? await querySql(
+    `SELECT * FROM iot_device_events WHERE society_id = ? AND device_id = ? ORDER BY created_at DESC LIMIT ${limit}`,
+    [societyId, deviceId]
+  ) : await querySql(
+    `SELECT * FROM iot_device_events WHERE society_id = ? ORDER BY created_at DESC LIMIT ${limit}`,
+    [societyId]
+  );
+  return rows.map((row) => {
+    let payload = {};
+    try {
+      payload = JSON.parse(String(row.payload_json || "{}"));
+    } catch {
+      payload = {};
+    }
+    return { ...row, payload };
+  });
+}
+async function getDevice(societyId, id) {
+  const rows = await querySql(`SELECT * FROM iot_devices WHERE society_id = ? AND id = ?`, [societyId, id]);
+  return rows[0] || null;
+}
+async function createDevice(societyId, input) {
+  const catalogId = String(input.catalog_id || input.catalogId || "");
+  const entry = DEVICE_CATALOG.find((item) => item.catalogId === catalogId);
+  if (!entry) throw new Error("Unknown catalog device");
+  const name = String(input.name || `${entry.brand} ${entry.model}`).slice(0, 120);
+  const host = input.host ? String(input.host) : null;
+  const port = input.port ? Number(input.port) : entry.defaultPort;
+  if (entry.transport !== "inbound" && !host && !input.endpoint_url) {
+    throw new Error(`${entry.brand} ${entry.model} needs a host or endpoint to connect to`);
+  }
+  const id = `dev_${import_crypto2.default.randomBytes(6).toString("hex")}`;
+  const ingest = token();
+  const mode = String(input.mode || (societyId === DEMO_SOCIETY_ID2 ? "simulated" : "live"));
+  const status = mode === "simulated" ? "ONLINE" : "PAIRING";
+  await executeSql(
+    `INSERT INTO iot_devices (id, society_id, name, category, brand, model, catalog_id, protocol, transport,
+      host, port, endpoint_url, auth_user, auth_secret, serial_number, location, zone, linked_entity,
+      mode, status, ingest_token, firmware, latency_ms, last_seen, config_json)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      id,
+      societyId,
+      name,
+      entry.category,
+      entry.brand,
+      entry.model,
+      entry.catalogId,
+      entry.protocol,
+      entry.transport,
+      host,
+      port,
+      input.endpoint_url ? String(input.endpoint_url) : null,
+      input.auth_user ? String(input.auth_user) : null,
+      input.auth_secret ? String(input.auth_secret) : null,
+      input.serial_number ? String(input.serial_number) : null,
+      input.location ? String(input.location) : null,
+      input.zone ? String(input.zone) : null,
+      input.linked_entity ? String(input.linked_entity) : null,
+      mode,
+      status,
+      ingest,
+      input.firmware ? String(input.firmware) : null,
+      mode === "simulated" ? 18 : null,
+      mode === "simulated" ? nowIso() : null,
+      JSON.stringify(input.config || {})
+    ]
+  );
+  await logEvent(societyId, id, "pair", `${name} registered on ${entry.protocol}`, {
+    catalog_id: entry.catalogId,
+    mode
+  });
+  const created = await getDevice(societyId, id);
+  return { ...created, ingest_url: `/api/iot/ingest/${ingest}`, category_label: categoryLabel(entry.category) };
+}
+async function updateDevice(societyId, id, patch) {
+  const existing = await getDevice(societyId, id);
+  if (!existing) return null;
+  const allowed = [
+    "name",
+    "host",
+    "port",
+    "endpoint_url",
+    "auth_user",
+    "auth_secret",
+    "serial_number",
+    "location",
+    "zone",
+    "linked_entity",
+    "mode",
+    "status",
+    "firmware"
+  ];
+  const sets = [];
+  const values = [];
+  for (const key of allowed) {
+    if (patch[key] !== void 0) {
+      sets.push(`${key} = ?`);
+      const raw = patch[key];
+      values.push(raw === null || raw === void 0 ? null : raw);
+    }
+  }
+  if (sets.length === 0) return existing;
+  sets.push(`updated_at = ?`);
+  values.push(nowIso());
+  values.push(societyId, id);
+  await executeSql(`UPDATE iot_devices SET ${sets.join(", ")} WHERE society_id = ? AND id = ?`, values);
+  await logEvent(societyId, id, "config", `${existing.name} settings updated`, patch);
+  return getDevice(societyId, id);
+}
+async function deleteDevice(societyId, id) {
+  const existing = await getDevice(societyId, id);
+  if (!existing) return false;
+  await executeSql(`DELETE FROM iot_devices WHERE society_id = ? AND id = ?`, [societyId, id]);
+  await logEvent(societyId, id, "unpair", `${existing.name} disconnected`, {});
+  return true;
+}
+function tcpProbe(host, port, timeout = 2500) {
+  return new Promise((resolve) => {
+    const started = Date.now();
+    const socket = new import_net.default.Socket();
+    let settled = false;
+    const done = (result) => {
+      if (settled) return;
+      settled = true;
+      socket.destroy();
+      resolve(result);
+    };
+    socket.setTimeout(timeout);
+    socket.once(
+      "connect",
+      () => done({ ok: true, status: "ONLINE", latency_ms: Date.now() - started, detail: `TCP ${host}:${port} reachable` })
+    );
+    socket.once(
+      "timeout",
+      () => done({ ok: false, status: "OFFLINE", latency_ms: null, detail: `No response from ${host}:${port} within ${timeout}ms` })
+    );
+    socket.once(
+      "error",
+      (err) => done({ ok: false, status: "OFFLINE", latency_ms: null, detail: `${host}:${port} \u2014 ${err.message}` })
+    );
+    try {
+      socket.connect(port, host);
+    } catch (err) {
+      done({ ok: false, status: "OFFLINE", latency_ms: null, detail: String(err) });
+    }
+  });
+}
+async function httpProbe(url, auth) {
+  const started = Date.now();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3500);
+  try {
+    const headers = {};
+    if (auth?.user) {
+      headers.Authorization = `Basic ${Buffer.from(`${auth.user}:${auth.secret || ""}`).toString("base64")}`;
+    }
+    const res = await fetch(url, { method: "GET", headers, signal: controller.signal });
+    return {
+      ok: res.status < 500,
+      status: res.status < 500 ? "ONLINE" : "DEGRADED",
+      latency_ms: Date.now() - started,
+      detail: `HTTP ${res.status} from ${url}`
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      status: "OFFLINE",
+      latency_ms: null,
+      detail: `${url} unreachable \u2014 ${err.message}`
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+function modbusProbe(host, port) {
+  return new Promise((resolve) => {
+    const started = Date.now();
+    const socket = new import_net.default.Socket();
+    let settled = false;
+    const done = (result) => {
+      if (settled) return;
+      settled = true;
+      socket.destroy();
+      resolve(result);
+    };
+    socket.setTimeout(3e3);
+    socket.once("connect", () => {
+      const frame = Buffer.from([0, 1, 0, 0, 0, 6, 1, 3, 0, 0, 0, 1]);
+      socket.write(frame);
+    });
+    socket.once("data", (buf) => {
+      const exception = buf.length > 7 && (buf[7] & 128) !== 0;
+      done({
+        ok: !exception,
+        status: exception ? "DEGRADED" : "ONLINE",
+        latency_ms: Date.now() - started,
+        detail: exception ? `Modbus exception ${buf[8]} \u2014 gateway answered, check slave id / register map` : `Modbus holding register read in ${Date.now() - started}ms`
+      });
+    });
+    socket.once(
+      "timeout",
+      () => done({ ok: false, status: "OFFLINE", latency_ms: null, detail: "Modbus gateway did not answer in 3s" })
+    );
+    socket.once(
+      "error",
+      (err) => done({ ok: false, status: "OFFLINE", latency_ms: null, detail: `Modbus ${host}:${port} \u2014 ${err.message}` })
+    );
+    try {
+      socket.connect(port, host);
+    } catch (err) {
+      done({ ok: false, status: "OFFLINE", latency_ms: null, detail: String(err) });
+    }
+  });
+}
+async function probeDevice(societyId, id) {
+  const device = await getDevice(societyId, id);
+  if (!device) return null;
+  let result;
+  if (String(device.mode) === "simulated") {
+    result = {
+      ok: true,
+      status: "ONLINE",
+      latency_ms: 12 + Math.floor(Math.random() * 22),
+      detail: "Simulated link \u2014 demo colony hardware is virtual until a live unit is registered"
+    };
+  } else if (String(device.transport) === "inbound") {
+    result = {
+      ok: true,
+      status: "ONLINE",
+      latency_ms: null,
+      detail: `Push device \u2014 point it at ${"/api/iot/ingest/" + String(device.ingest_token)}`
+    };
+  } else if (String(device.transport) === "tcp") {
+    result = await modbusProbe(String(device.host || ""), Number(device.port || 502));
+  } else if (String(device.transport) === "udp") {
+    result = await tcpProbe(String(device.host || ""), Number(device.port || 14550), 1500);
+  } else if (String(device.transport) === "mqtt" || String(device.transport) === "rtsp") {
+    result = await tcpProbe(String(device.host || ""), Number(device.port || 1883));
+  } else {
+    const url = String(device.endpoint_url || "") || `http://${device.host}${device.port && Number(device.port) !== 80 ? `:${device.port}` : ""}/`;
+    result = await httpProbe(url, {
+      user: device.auth_user ? String(device.auth_user) : null,
+      secret: device.auth_secret ? String(device.auth_secret) : null
+    });
+  }
+  await executeSql(
+    `UPDATE iot_devices SET status = ?, latency_ms = ?, last_seen = ?, last_error = ?, updated_at = ? WHERE society_id = ? AND id = ?`,
+    [
+      result.status,
+      result.latency_ms,
+      result.ok ? nowIso() : device.last_seen,
+      result.ok ? null : result.detail,
+      nowIso(),
+      societyId,
+      id
+    ]
+  );
+  await logEvent(societyId, id, result.ok ? "health" : "error", result.detail, result);
+  return { ...result, device_id: id };
+}
+var COMMANDS = {
+  water: [
+    { key: "pump_on", label: "Start pump" },
+    { key: "pump_off", label: "Stop pump" },
+    { key: "read_level", label: "Read tank level" }
+  ],
+  biometric: [
+    { key: "sync_users", label: "Sync residents" },
+    { key: "unlock_door", label: "Pulse door relay" },
+    { key: "pull_logs", label: "Pull punch logs" }
+  ],
+  cctv: [
+    { key: "snapshot", label: "Capture snapshot" },
+    { key: "ptz_preset", label: "Go to preset 1" },
+    { key: "toggle_recording", label: "Toggle recording" }
+  ],
+  drone: [
+    { key: "dispatch", label: "Dispatch patrol" },
+    { key: "strobe", label: "Strobe deterrent" },
+    { key: "rth", label: "Return to dock" }
+  ],
+  access: [
+    { key: "open", label: "Open gate" },
+    { key: "close", label: "Close gate" },
+    { key: "status", label: "Read loop status" }
+  ],
+  energy: [{ key: "read_meter", label: "Read kWh" }],
+  gateway: [
+    { key: "reboot", label: "Reboot bridge" },
+    { key: "status", label: "Read bridge status" }
+  ]
+};
+function commandsFor(category) {
+  return COMMANDS[category] || [];
+}
+async function runDeviceCommand(societyId, id, command) {
+  const device = await getDevice(societyId, id);
+  if (!device) return null;
+  const allowed = commandsFor(String(device.category)).map((c) => c.key);
+  if (!allowed.includes(command)) throw new Error(`Command ${command} not supported by ${device.category}`);
+  const simulated = String(device.mode) === "simulated";
+  let detail = "";
+  let liveOk = true;
+  if (!simulated) {
+    const url = String(device.endpoint_url || "");
+    if (String(device.category) === "water" && (command === "pump_on" || command === "pump_off")) {
+      if (url || device.host) {
+        const target = url || `http://${device.host}/rpc/Switch.Set?id=0&on=${command === "pump_on"}`;
+        const res = await httpProbe(target, {
+          user: device.auth_user ? String(device.auth_user) : null,
+          secret: device.auth_secret ? String(device.auth_secret) : null
+        });
+        liveOk = res.ok;
+        detail = res.detail;
+      }
+    } else if (url) {
+      const res = await httpProbe(`${url}${url.includes("?") ? "&" : "?"}cmd=${command}`, {
+        user: device.auth_user ? String(device.auth_user) : null,
+        secret: device.auth_secret ? String(device.auth_secret) : null
+      });
+      liveOk = res.ok;
+      detail = res.detail;
+    } else {
+      detail = "No endpoint configured for live control";
+      liveOk = false;
+    }
+  }
+  if (String(device.category) === "water" && (command === "pump_on" || command === "pump_off")) {
+    await executeSql(
+      `UPDATE water_pumps SET state = ?, last_state_changed = ? WHERE society_id = ?`,
+      [command === "pump_on" ? "RUNNING" : "IDLE", nowIso(), societyId]
+    );
+  }
+  if (String(device.category) === "cctv" && command === "toggle_recording") {
+    await executeSql(
+      `UPDATE cctv_cameras SET is_recording = CASE WHEN is_recording = 1 THEN 0 ELSE 1 END WHERE society_id = ?`,
+      [societyId]
+    );
+  }
+  if (String(device.category) === "drone" && (command === "strobe" || command === "dispatch")) {
+    await executeSql(
+      `UPDATE drone_configs SET status = ? WHERE society_id = ?`,
+      [command === "dispatch" ? "AIRBORNE_PATROL" : "DETERRENT_ACTIVE", societyId]
+    );
+  }
+  const summary = simulated ? `${command.replace(/_/g, " ")} acknowledged by simulated ${device.brand} ${device.model}` : `${command.replace(/_/g, " ")} \u2192 ${detail}`;
+  await executeSql(
+    `UPDATE iot_devices SET last_seen = ?, status = ?, last_error = ?, updated_at = ? WHERE society_id = ? AND id = ?`,
+    [nowIso(), liveOk ? "ONLINE" : "DEGRADED", liveOk ? null : detail, nowIso(), societyId, id]
+  );
+  await logEvent(societyId, id, "command", summary, { command, simulated, detail });
+  return { ok: liveOk, command, simulated, summary, detail, device_id: id };
+}
+async function ingestDevicePayload(ingestToken, payload, sourceHint) {
+  const rows = await querySql(`SELECT * FROM iot_devices WHERE ingest_token = ?`, [ingestToken]);
+  if (rows.length === 0) return { ok: false, error: "Unknown device token" };
+  const device = rows[0];
+  const societyId = String(device.society_id);
+  const id = String(device.id);
+  const category = String(device.category);
+  const body = payload || {};
+  const levelPct = body.level_pct ?? body.level ?? body.tank_level ?? body.data?.level_pct;
+  const relay = body.relay ?? body.pump ?? body.relay_state;
+  if (category === "water" && levelPct !== void 0) {
+    const pct = Math.max(0, Math.min(100, Number(levelPct)));
+    await executeSql(
+      `UPDATE water_tanks SET level_percentage = ?, current_litres = CAST(capacity_litres * ? / 100 AS INTEGER),
+         last_sensor_ping = ?, sensor_health = 'Optimal'
+       WHERE society_id = ? AND id = (SELECT id FROM water_tanks WHERE society_id = ? ORDER BY id LIMIT 1)`,
+      [pct, pct, nowIso(), societyId, societyId]
+    );
+  }
+  if (category === "water" && relay !== void 0) {
+    await executeSql(
+      `UPDATE water_pumps SET state = ?, last_state_changed = ? WHERE society_id = ?`,
+      [relay ? "RUNNING" : "IDLE", nowIso(), societyId]
+    );
+  }
+  if (category === "biometric" && (body.user_id || body.employee_no || body.pin)) {
+    await executeSql(
+      `INSERT INTO guard_face_verification_logs (id, society_id, guard_id, guard_name, captured_photo_url,
+         master_photo_url, match_score, status, verification_notes, verified_at, operator_type)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'VERIFIED', ?, ?, 'BIOMETRIC_TERMINAL_PUSH')`,
+      [
+        `bio_${import_crypto2.default.randomBytes(6).toString("hex")}`,
+        societyId,
+        String(body.user_id || body.employee_no || body.pin),
+        String(body.name || body.guard_name || "Biometric punch"),
+        String(body.photo_url || ""),
+        String(body.master_photo_url || ""),
+        Number(body.similarity || 0.96),
+        sourceHint || "biometric_push",
+        nowIso()
+      ]
+    );
+  }
+  await executeSql(
+    `UPDATE iot_devices SET status = 'ONLINE', last_seen = ?, last_error = NULL, updated_at = ? WHERE id = ?`,
+    [nowIso(), nowIso(), id]
+  );
+  await logEvent(
+    societyId,
+    id,
+    "telemetry",
+    `${device.name} pushed telemetry${sourceHint ? ` via ${sourceHint}` : ""}`,
+    body
+  );
+  return { ok: true, device: String(device.name), category };
+}
+var DEMO_DEVICES = [
+  { catalogId: "water-trueterral-wlc", name: "Overhead tank controller (Tower Manhattan)", host: "10.20.4.11", port: 502, location: "Pump room, Tower Manhattan", zone: "Water", linked: "tank_oh_manhattan", status: "ONLINE" },
+  { catalogId: "water-aquasense-ultrasonic", name: "Sump ultrasonic level (Tower Brooklyn)", host: "10.20.4.12", port: 8883, location: "Sump, Tower Brooklyn", zone: "Water", linked: "tank_sump_brooklyn", status: "ONLINE" },
+  { catalogId: "water-shelly-pump", name: "Pump relay + power meter (Pump house A)", host: "10.20.4.13", port: 80, location: "Pump house A", zone: "Water", linked: "pump_1", status: "ONLINE" },
+  { catalogId: "bio-essl-x990", name: "Guard attendance terminal (Main gate)", serial: "CQZ7220100123", location: "Gate 01 cabin", zone: "Security", status: "ONLINE" },
+  { catalogId: "bio-zkteco-speedface", name: "Face + palm reader (Clubhouse)", serial: "ZK-V5L-88214", location: "Clubhouse entry", zone: "Security", status: "ONLINE" },
+  { catalogId: "bio-realtime-t304", name: "Staff attendance (Service yard)", serial: "RT-T304-5512", location: "Service yard", zone: "Security", status: "DEGRADED" },
+  { catalogId: "cctv-hikvision-dome", name: "Gate 01 main entrance camera", host: "10.20.5.21", port: 554, location: "Gatehouse barrier", zone: "Gate 01", linked: "cam_nyc_1", status: "ONLINE" },
+  { catalogId: "cctv-cpplus-bullet", name: "Perimeter wall south-east camera", host: "10.20.5.22", port: 554, location: "Corner watch pillar #4", zone: "Perimeter", linked: "cam_nyc_5", status: "ONLINE" },
+  { catalogId: "cctv-dahua-ptz", name: "Clubhouse PTZ camera", host: "10.20.5.23", port: 554, location: "Pool deck wide angle", zone: "Clubhouse", linked: "cam_nyc_3", status: "ONLINE" },
+  { catalogId: "cctv-nvr-hik", name: "NVR 8-channel recorder", host: "10.20.5.20", port: 80, location: "Security room rack", zone: "Security", status: "ONLINE" },
+  { catalogId: "drone-dji-mavic3t", name: "Aerial sentinel (thermal)", host: "es-flight-api-cn.djigate.com", port: 443, serial: "AG4K-NYC-88214", location: "Clubhouse helipad dock", zone: "Airspace", linked: "dc_soc_nyc_indore", status: "ONLINE" },
+  { catalogId: "drone-ideaforge-q4i", name: "Night patrol drone (Indian-made)", host: "10.20.6.12", port: 14550, location: "Dock north roof", zone: "Airspace", status: "ONLINE" },
+  { catalogId: "access-hik-barrier", name: "Vehicle boom barrier (Gate 01)", host: "10.20.7.31", port: 80, location: "Gate 01 inbound lane", zone: "Gate 01", status: "ONLINE" },
+  { catalogId: "energy-secure-meter", name: "Pump house energy meter", host: "10.20.4.14", port: 502, location: "Pump house A panel", zone: "Utilities", status: "ONLINE" },
+  { catalogId: "gw-esp32", name: "RS485 Modbus bridge (pump room)", host: "10.20.4.10", port: 1883, serial: "A4:CF:12:88:21:0B", location: "Pump room A", zone: "Utilities", status: "ONLINE" },
+  { catalogId: "gw-shelly-plus", name: "Dry-contact bridge (gate relays)", host: "10.20.7.30", port: 80, location: "Gate 01 panel", zone: "Gate 01", status: "ONLINE" }
+];
+async function ensureDemoDevices() {
+  const existing = await querySql(`SELECT COUNT(*) AS c FROM iot_devices WHERE society_id = ?`, [DEMO_SOCIETY_ID2]);
+  if (Number(existing[0]?.c || 0) > 0) return;
+  for (const item of DEMO_DEVICES) {
+    const entry = DEVICE_CATALOG.find((row) => row.catalogId === item.catalogId);
+    if (!entry) continue;
+    const id = `dev_${import_crypto2.default.randomBytes(6).toString("hex")}`;
+    await executeSql(
+      `INSERT INTO iot_devices (id, society_id, name, category, brand, model, catalog_id, protocol, transport,
+        host, port, serial_number, location, zone, linked_entity, mode, status, ingest_token, firmware,
+        latency_ms, last_seen)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'simulated', ?, ?, ?, ?, ?)`,
+      [
+        id,
+        DEMO_SOCIETY_ID2,
+        item.name,
+        entry.category,
+        entry.brand,
+        entry.model,
+        entry.catalogId,
+        entry.protocol,
+        entry.transport,
+        item.host || null,
+        item.port || entry.defaultPort,
+        item.serial || null,
+        item.location,
+        item.zone,
+        item.linked || null,
+        item.status || "ONLINE",
+        token(),
+        "v2.4.1",
+        12 + Math.floor(Math.random() * 26),
+        nowIso()
+      ]
+    );
+  }
+  await logEvent(
+    DEMO_SOCIETY_ID2,
+    "dev_fabric",
+    "pair",
+    `${DEMO_DEVICES.length} devices connected across water, biometric, CCTV, drone, gate and energy`,
+    { seeded: DEMO_DEVICES.length }
+  );
+}
+
 // server.ts
 var APP_DIR = typeof __dirname !== "undefined" ? __dirname : process.cwd();
 var app = (0, import_express.default)();
@@ -1830,11 +2896,125 @@ async function initDatabase() {
   try {
     await getDb();
     await ensureColonyLayer();
-    console.log("[smartaisociety] Database ready (colony layer active)");
+    await ensureDeviceLayer();
+    await ensureDemoDevices();
+    console.log("[smartaisociety] Database ready (colony + device fabric active)");
   } catch (err) {
     console.error("[smartaisociety] Database init failed, starting in degraded mode:", err);
   }
 }
+app.get("/api/iot/catalog", (req, res) => {
+  const category = String(req.query.category || "").toLowerCase();
+  const search = String(req.query.q || "").toLowerCase();
+  let items = DEVICE_CATALOG;
+  if (category) items = items.filter((item) => item.category === category);
+  if (search) {
+    items = items.filter(
+      (item) => `${item.brand} ${item.model} ${item.protocol} ${item.whatItDoes}`.toLowerCase().includes(search)
+    );
+  }
+  const categories = Array.from(new Set(DEVICE_CATALOG.map((item) => item.category))).map((key) => ({
+    key,
+    count: DEVICE_CATALOG.filter((item) => item.category === key).length
+  }));
+  res.json({ items, total: items.length, categories });
+});
+app.get("/api/iot/summary", async (req, res) => {
+  try {
+    res.json(await deviceSummary(societyOf(req)));
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+app.get("/api/iot/events", async (req, res) => {
+  try {
+    const deviceId = req.query.device_id ? String(req.query.device_id) : void 0;
+    const limit = Math.min(Number(req.query.limit || 40), 200);
+    res.json(await listEvents(societyOf(req), deviceId, limit));
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+app.get("/api/iot/devices", async (req, res) => {
+  try {
+    const devices = await listDevices(societyOf(req));
+    res.json(
+      devices.map((device) => ({
+        ...device,
+        commands: commandsFor(String(device.category))
+      }))
+    );
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+app.post("/api/iot/devices", async (req, res) => {
+  try {
+    const societyId = societyOf(req);
+    const created = await createDevice(societyId, req.body || {});
+    res.status(201).json(created);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+app.patch("/api/iot/devices/:id", async (req, res) => {
+  try {
+    const updated = await updateDevice(societyOf(req), req.params.id, req.body || {});
+    if (!updated) return res.status(404).json({ error: "Device not found" });
+    res.json(updated);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+app.put("/api/iot/devices/:id", async (req, res) => {
+  try {
+    const updated = await updateDevice(societyOf(req), req.params.id, req.body || {});
+    if (!updated) return res.status(404).json({ error: "Device not found" });
+    res.json(updated);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+app.delete("/api/iot/devices/:id", async (req, res) => {
+  try {
+    const ok = await deleteDevice(societyOf(req), req.params.id);
+    if (!ok) return res.status(404).json({ error: "Device not found" });
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+app.post("/api/iot/devices/:id/test", async (req, res) => {
+  try {
+    const result = await probeDevice(societyOf(req), req.params.id);
+    if (!result) return res.status(404).json({ error: "Device not found" });
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+app.post("/api/iot/devices/:id/command", async (req, res) => {
+  try {
+    const command = String((req.body || {}).command || "");
+    if (!command) return res.status(400).json({ error: "command is required" });
+    const result = await runDeviceCommand(societyOf(req), req.params.id, command);
+    if (!result) return res.status(404).json({ error: "Device not found" });
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+app.all("/api/iot/ingest/:token", async (req, res) => {
+  try {
+    const payload = { ...req.query, ...req.body || {} };
+    const hint = String(req.query.SN || req.query.sn || (req.body || {}).SN || "").trim() || (req.headers["user-agent"] ? String(req.headers["user-agent"]).slice(0, 60) : "device_push");
+    const result = await ingestDevicePayload(req.params.token, payload, hint);
+    if (!result.ok) return res.status(404).json({ error: result.error });
+    res.type("text/plain").send("OK");
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
 app.get("/api/health", async (_req, res) => {
   try {
     const tableCounts = await querySql(`
@@ -2229,10 +3409,10 @@ app.post("/api/auth/login", async (req, res) => {
         authenticatedUser.avatar_url || null
       ]);
     }
-    const token = `tok_${role}_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
+    const token2 = `tok_${role}_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
     res.json({
       success: true,
-      token,
+      token: token2,
       user: {
         id: authenticatedUser.id,
         societyId: authenticatedUser.society_id,
@@ -2247,7 +3427,7 @@ app.post("/api/auth/login", async (req, res) => {
         gateId: gateId || authenticatedUser.gate_id,
         department: authenticatedUser.department,
         avatarUrl: authenticatedUser.avatar_url,
-        token
+        token: token2
       }
     });
   } catch (err) {
@@ -2312,11 +3492,11 @@ app.post("/api/auth/register", async (req, res) => {
         avatarUrl
       ]);
     }
-    const token = `tok_${role}_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
+    const token2 = `tok_${role}_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
     res.json({
       success: true,
       message: "Registration successful",
-      token,
+      token: token2,
       user: {
         id: userId,
         societyId,
@@ -2331,7 +3511,7 @@ app.post("/api/auth/register", async (req, res) => {
         gateId,
         department,
         avatarUrl,
-        token
+        token: token2
       }
     });
   } catch (err) {

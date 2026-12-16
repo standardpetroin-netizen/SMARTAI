@@ -23,6 +23,22 @@ import {
   DEMO_COLONY_CODE,
   DEMO_ACCESS_CODE,
 } from './src/server/colonies.js';
+import {
+  ensureDeviceLayer,
+  ensureDemoDevices,
+  DEVICE_CATALOG,
+  listDevices,
+  deviceSummary,
+  listEvents,
+  getDevice,
+  createDevice,
+  updateDevice,
+  deleteDevice,
+  probeDevice,
+  runDeviceCommand,
+  commandsFor,
+  ingestDevicePayload,
+} from './src/server/devices.js';
 
 // Works whether the entry is loaded as CommonJS (Hostinger/CloudLinux passes it
 // through require) or as ESM (tsx in development). import.meta is avoided so the
@@ -63,11 +79,147 @@ async function initDatabase(): Promise<void> {
   try {
     await getDb();
     await ensureColonyLayer();
-    console.log('[smartaisociety] Database ready (colony layer active)');
+    await ensureDeviceLayer();
+    await ensureDemoDevices();
+    console.log('[smartaisociety] Database ready (colony + device fabric active)');
   } catch (err) {
     console.error('[smartaisociety] Database init failed, starting in degraded mode:', err);
   }
 }
+
+
+/* =========================================================================
+   Device fabric — water, biometric, CCTV, drone, gate, energy, gateways
+   ========================================================================= */
+
+app.get('/api/iot/catalog', (req: Request, res: Response) => {
+  const category = String(req.query.category || '').toLowerCase();
+  const search = String(req.query.q || '').toLowerCase();
+  let items = DEVICE_CATALOG;
+  if (category) items = items.filter((item) => item.category === category);
+  if (search) {
+    items = items.filter((item) =>
+      `${item.brand} ${item.model} ${item.protocol} ${item.whatItDoes}`.toLowerCase().includes(search)
+    );
+  }
+  const categories = Array.from(new Set(DEVICE_CATALOG.map((item) => item.category))).map((key) => ({
+    key,
+    count: DEVICE_CATALOG.filter((item) => item.category === key).length,
+  }));
+  res.json({ items, total: items.length, categories });
+});
+
+app.get('/api/iot/summary', async (req: Request, res: Response) => {
+  try {
+    res.json(await deviceSummary(societyOf(req)));
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+app.get('/api/iot/events', async (req: Request, res: Response) => {
+  try {
+    const deviceId = req.query.device_id ? String(req.query.device_id) : undefined;
+    const limit = Math.min(Number(req.query.limit || 40), 200);
+    res.json(await listEvents(societyOf(req), deviceId, limit));
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+app.get('/api/iot/devices', async (req: Request, res: Response) => {
+  try {
+    const devices = await listDevices(societyOf(req));
+    res.json(
+      devices.map((device) => ({
+        ...device,
+        commands: commandsFor(String(device.category)),
+      }))
+    );
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+app.post('/api/iot/devices', async (req: Request, res: Response) => {
+  try {
+    const societyId = societyOf(req);
+    const created = await createDevice(societyId, req.body || {});
+    res.status(201).json(created);
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message });
+  }
+});
+
+app.patch('/api/iot/devices/:id', async (req: Request, res: Response) => {
+  try {
+    const updated = await updateDevice(societyOf(req), req.params.id, req.body || {});
+    if (!updated) return res.status(404).json({ error: 'Device not found' });
+    res.json(updated);
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message });
+  }
+});
+
+app.put('/api/iot/devices/:id', async (req: Request, res: Response) => {
+  try {
+    const updated = await updateDevice(societyOf(req), req.params.id, req.body || {});
+    if (!updated) return res.status(404).json({ error: 'Device not found' });
+    res.json(updated);
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message });
+  }
+});
+
+app.delete('/api/iot/devices/:id', async (req: Request, res: Response) => {
+  try {
+    const ok = await deleteDevice(societyOf(req), req.params.id);
+    if (!ok) return res.status(404).json({ error: 'Device not found' });
+    res.json({ ok: true });
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+app.post('/api/iot/devices/:id/test', async (req: Request, res: Response) => {
+  try {
+    const result = await probeDevice(societyOf(req), req.params.id);
+    if (!result) return res.status(404).json({ error: 'Device not found' });
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
+
+app.post('/api/iot/devices/:id/command', async (req: Request, res: Response) => {
+  try {
+    const command = String((req.body || {}).command || '');
+    if (!command) return res.status(400).json({ error: 'command is required' });
+    const result = await runDeviceCommand(societyOf(req), req.params.id, command);
+    if (!result) return res.status(404).json({ error: 'Device not found' });
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: (err as Error).message });
+  }
+});
+
+// Hardware push endpoint. eSSL/Realtime/ADMS post here, so do ZKTeco push,
+// ESP32 bridges and Tuya/Shelly webhooks. Token identifies the device, so no
+// colony header is needed from the firmware.
+app.all('/api/iot/ingest/:token', async (req: Request, res: Response) => {
+  try {
+    const payload = { ...(req.query as Record<string, unknown>), ...(req.body || {}) };
+    const hint =
+      String(req.query.SN || req.query.sn || (req.body || {}).SN || '').trim() ||
+      (req.headers['user-agent'] ? String(req.headers['user-agent']).slice(0, 60) : 'device_push');
+    const result = await ingestDevicePayload(req.params.token, payload, hint);
+    if (!result.ok) return res.status(404).json({ error: result.error });
+    // eSSL ADMS expects a plain OK body for attendance uploads
+    res.type('text/plain').send('OK');
+  } catch (err) {
+    res.status(500).json({ error: (err as Error).message });
+  }
+});
 
 /* =========================================================================
    1. Health & Database Diagnostic APIs

@@ -319,6 +319,43 @@ class Api {
 
   static Future<void> resetDemoColony() async => post('/api/colony/demo/reset', {});
 
+  /* --------------------------- device fabric --------------------------- */
+
+  static Future<List<dynamic>> iotDevices() async => asList(await get('/api/iot/devices'));
+
+  static Future<Map<String, dynamic>> iotSummary() async => asMap(await get('/api/iot/summary'));
+
+  static Future<Map<String, dynamic>> iotCatalog({String? category, String? query}) async {
+    final params = <String>[];
+    if (category != null && category.isNotEmpty && category != 'all') {
+      params.add('category=${Uri.encodeComponent(category)}');
+    }
+    if (query != null && query.isNotEmpty) params.add('q=${Uri.encodeComponent(query)}');
+    final suffix = params.isEmpty ? '' : '?${params.join('&')}';
+    return asMap(await get('/api/iot/catalog$suffix'));
+  }
+
+  static Future<List<dynamic>> iotEvents({String? deviceId, int limit = 30}) async {
+    final params = <String>['limit=$limit'];
+    if (deviceId != null) params.add('device_id=${Uri.encodeComponent(deviceId)}');
+    return asList(await get('/api/iot/events?${params.join('&')}'));
+  }
+
+  static Future<Map<String, dynamic>> connectDevice(Map<String, dynamic> body) async =>
+      asMap(await post('/api/iot/devices', body));
+
+  static Future<Map<String, dynamic>> testDevice(String id) async =>
+      asMap(await post('/api/iot/devices/$id/test'));
+
+  static Future<Map<String, dynamic>> deviceCommand(String id, String command) async =>
+      asMap(await post('/api/iot/devices/$id/command', {'command': command}));
+
+  static Future<Map<String, dynamic>> updateDevice(String id, Map<String, dynamic> body) async =>
+      asMap(await put('/api/iot/devices/$id', body));
+
+  static Future<void> disconnectDevice(String id) async => delete('/api/iot/devices/$id');
+
+
   /* ------------------------------ cctv ------------------------------ */
 
   static Future<List<dynamic>> cameras() async => asList(await get('/api/cctv/cameras'));

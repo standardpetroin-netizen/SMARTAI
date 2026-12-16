@@ -75,6 +75,15 @@ const modules = <SocietyModule>[
     gradient: AppGrad.violet,
   ),
   SocietyModule(
+    id: 'devices',
+    title: 'Device Fabric',
+    kicker: 'IoT · biometric · CCTV · drone',
+    blurb: 'Connect the hardware Indian societies actually buy: tank controllers, pump relays, eSSL and ZKTeco biometrics, Hikvision and CP Plus cameras, DJI and ideaForge drones, gate barriers and Modbus gateways.',
+    icon: Icons.sensors_rounded,
+    accent: AppColors.emerald,
+    gradient: AppGrad.mint,
+  ),
+  SocietyModule(
     id: 'committee',
     title: 'Society Admin',
     kicker: 'RWA committee panel',

@@ -3,6 +3,7 @@ import 'dart:ui' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 
 import 'screens/cctv_screen.dart';
+import 'screens/devices_screen.dart';
 import 'screens/colony_gate_screen.dart';
 import 'screens/drone_command_screen.dart';
 import 'screens/gate_terminal_screen.dart';
@@ -37,7 +38,7 @@ class _SmartAiSocietyAppState extends State<SmartAiSocietyApp> {
     final hash = Uri.base.fragment;
     if (hash.isNotEmpty) {
       final route = '/${hash.replaceAll('#', '').replaceAll('/', '')}';
-      const allowed = {'/resident', '/gate', '/drone', '/water', '/committee', '/master', '/cctv'};
+      const allowed = {'/resident', '/gate', '/drone', '/water', '/committee', '/master', '/cctv', '/devices'};
       if (allowed.contains(route)) _deepLink = route;
     }
   }
@@ -82,6 +83,7 @@ class _SmartAiSocietyAppState extends State<SmartAiSocietyApp> {
         '/committee': (_) => const SocietyAdminScreen(),
         '/master': (_) => const SiteAdminScreen(),
         '/cctv': (_) => const CctvScreen(),
+        '/devices': (_) => const DevicesScreen(),
       },
     );
   }
