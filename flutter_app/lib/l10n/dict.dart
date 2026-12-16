@@ -1259,10 +1259,10 @@ const kDict = <String, Map<String, String>>{
     'ur': 'گیٹ وے / برج',
   },
   'home.intro': {
-    'en': 'Residents, gate security, autonomous drone command, IoT water operations, the RWA committee panel and the master console - a single installable app, live against the same SQL ledger as your society website.',
-    'hinglish': 'Residents, gate security, autonomous drone command, IoT water ops, RWA committee panel aur master console - ek hi installable app, aapki society website ke usi SQL ledger par live.',
-    'hi': 'निवासी, गेट सुरक्षा, स्वायत्त ड्रोन कमांड, आईओटी वाटर ऑप्स, आरडब्ल्यूए कमेटी पैनल और मास्टर कंसोल - एक ही इंस्टॉल करने योग्य ऐप, आपकी सोसाइटी वेबसाइट के उसी एसक्यूएल लेजर पर लाइव।',
-    'ur': 'رہائشی، گیٹ سیکیورٹی، خودکار ڈرون کمانڈ، آئی او ٹی واٹر آپس، آر ڈبلیو اے کمیٹی پینل اور ماسٹر کنسول - ایک ہی انسٹال ہونے والی ایپ، آپ کی سوسائٹی ویب سائٹ کے اسی SQL لیجر پر لائیو۔',
+    'en': 'Residents, gate security, autonomous drone command, IoT water operations, the RWA committee panel and the master console - a single installable app, live on the same data as your society website.',
+    'hinglish': 'Residents, gate security, autonomous drone command, IoT water ops, RWA committee panel aur master console - ek hi installable app, aapki society website ke usi live data par.',
+    'hi': 'निवासी, गेट सुरक्षा, स्वायत्त ड्रोन कमांड, आईओटी वाटर ऑप्स, आरडब्ल्यूए कमेटी पैनल और मास्टर कंसोल - एक ही इंस्टॉल करने योग्य ऐप, आपकी सोसाइटी वेबसाइट के उसी लाइव डेटा पर।',
+    'ur': 'رہائشی، گیٹ سیکیورٹی، خودکار ڈرون کمانڈ، آئی او ٹی واٹر آپس، آر ڈبلیو اے کمیٹی پینل اور ماسٹر کنسول - ایک ہی انسٹال ہونے والی ایپ، آپ کی سوسائٹی ویب سائٹ کے اسی لائیو ڈیٹا پر۔',
   },
   'brand.title': {
     'en': 'Branding',

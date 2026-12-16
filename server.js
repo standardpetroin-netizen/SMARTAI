@@ -4390,7 +4390,7 @@ app.post("/api/invoices/pay", async (req, res) => {
     const updated = await querySql(`SELECT * FROM utility_invoices WHERE id = ? AND society_id = ?`, [invoice_id, societyId]);
     res.json({
       success: true,
-      message: "Payment recorded in SQL ledger successfully",
+      message: "Payment recorded successfully",
       invoice: updated[0] || {}
     });
   } catch (err) {
@@ -4695,7 +4695,7 @@ app.post("/api/notices", async (req, res) => {
 app.delete("/api/notices/:id", async (req, res) => {
   try {
     await executeSql(`DELETE FROM society_notices WHERE id = ?`, [req.params.id]);
-    res.json({ success: true, message: "Notice deleted from SQL table" });
+    res.json({ success: true, message: "Notice deleted" });
   } catch (err) {
     res.status(500).json({ error: String(err) });
   }
@@ -4810,7 +4810,7 @@ app.post("/api/society-panel/residents", async (req, res) => {
 app.delete("/api/society-panel/residents/:id", async (req, res) => {
   try {
     await executeSql(`DELETE FROM residents WHERE id = ?`, [req.params.id]);
-    res.json({ success: true, message: "Resident record removed from SQL database" });
+    res.json({ success: true, message: "Resident record removed" });
   } catch (err) {
     res.status(500).json({ error: String(err) });
   }
