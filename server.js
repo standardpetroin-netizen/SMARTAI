@@ -1997,7 +1997,7 @@ var DEVICE_CATALOG = [
     transport: "tcp",
     defaultPort: 502,
     availability: "Pan-India, Amazon / IndiaMART, 2-3 day dispatch",
-    priceInr: "\u20B91,900 \u2013 \u20B93,400",
+    priceInr: "\u20B96,850",
     whatItDoes: "Starts and stops the pump on overhead/sump level, dry-run and overflow cut-off.",
     integration: "RS485 Modbus RTU on the controller, bridged by an ESP32/Modbus TCP gateway on port 502.",
     fields: [F("host", "Gateway IP", true, "192.168.1.50"), F("port", "Modbus port", false, "502")]
@@ -2011,7 +2011,7 @@ var DEVICE_CATALOG = [
     transport: "mqtt",
     defaultPort: 8883,
     availability: "Pan-India, ships from Pune / Bengaluru",
-    priceInr: "\u20B94,500 \u2013 \u20B97,900",
+    priceInr: "\u20B94,400",
     whatItDoes: "Non-contact ultrasonic level in litres and percent, overflow and leak alerts.",
     integration: "Device publishes to the broker you point it at; we subscribe per society topic.",
     fields: [
@@ -2030,7 +2030,7 @@ var DEVICE_CATALOG = [
     transport: "mqtt",
     defaultPort: 1883,
     availability: "Pan-India, Robokits Ahmedabad same-week",
-    priceInr: "\u20B9850 \u2013 \u20B91,600",
+    priceInr: "\u20B91,300",
     whatItDoes: "DIY-grade ultrasonic level node, waterproof probe, ideal for sump and overhead tanks.",
     integration: "Flashed ESP32 posts JSON to /api/iot/ingest with the device token.",
     fields: [F("host", "Broker or device IP", false), F("port", "Port", false, "1883")]
@@ -2044,10 +2044,24 @@ var DEVICE_CATALOG = [
     transport: "http",
     defaultPort: 80,
     availability: "Pan-India, Amazon, 1-2 day",
-    priceInr: "\u20B92,400 \u2013 \u20B93,200",
+    priceInr: "\u20B92,950",
     whatItDoes: "Switches the pump contactor and reports live watts, so dry-run shows up as low current.",
     integration: "Gen2 RPC: /rpc/Switch.Set, /rpc/Switch.GetStatus, /rpc/Shelly.GetStatus.",
     fields: [F("host", "Device IP", true, "192.168.1.61"), F("auth_user", "Web admin user", false)]
+  },
+  {
+    catalogId: "water-shelly-pro-1pm",
+    category: "water",
+    brand: "Shelly",
+    model: "Pro 1PM (DIN-rail pump relay + metering)",
+    protocol: "Shelly HTTP RPC / MQTT",
+    transport: "http",
+    defaultPort: 80,
+    availability: "Pan-India, Amazon / Shelly dealers, 2-3 day",
+    priceInr: "\u20B94,000",
+    whatItDoes: "DIN-rail contactor control for the pump with live current and kWh, so a dry run trips on low current.",
+    integration: "Gen2 RPC: /rpc/Switch.Set, /rpc/Switch.GetStatus, /rpc/Shelly.GetStatus on the pump-house LAN.",
+    fields: [F("host", "Device IP", true, "192.168.1.62"), F("auth_user", "Web admin user", false)]
   },
   {
     catalogId: "water-sonoff-th",
@@ -2058,7 +2072,7 @@ var DEVICE_CATALOG = [
     transport: "http",
     defaultPort: 80,
     availability: "Pan-India, Amazon / Robu",
-    priceInr: "\u20B91,100 \u2013 \u20B91,700",
+    priceInr: "\u20B91,450",
     whatItDoes: "Relay plus DS18B20 probe, used for overhead tank temperature and pump thermal cut-off.",
     integration: "Tasmota HTTP: /cm?cmnd=Power%20On, or eWeLink cloud webhook.",
     fields: [F("host", "Device IP", true, "192.168.1.62")]
@@ -2072,7 +2086,7 @@ var DEVICE_CATALOG = [
     transport: "tcp",
     defaultPort: 502,
     availability: "Pan-India dealer network",
-    priceInr: "\u20B96,500 \u2013 \u20B918,000",
+    priceInr: "\u20B912,850",
     whatItDoes: "The actual pump starter in most Indian pump rooms; relay feedback and trip status.",
     integration: "Aux contacts wired to a Modbus IO module; we read coils for RUN/TRIP.",
     fields: [F("host", "IO gateway IP", true), F("port", "Modbus port", false, "502")]
@@ -2087,7 +2101,7 @@ var DEVICE_CATALOG = [
     transport: "inbound",
     defaultPort: null,
     availability: "Pan-India, eSSL dealers in every metro",
-    priceInr: "\u20B913,000 \u2013 \u20B918,500",
+    priceInr: "\u20B915,250",
     whatItDoes: "Guard and staff attendance, fingerprint + RFID, relay for door lock.",
     integration: "Point the device server to our ingest URL; punches arrive as /iclock/cdata.",
     fields: [F("serial_number", "Device serial", true, "CQZ7220100123")]
@@ -2101,7 +2115,7 @@ var DEVICE_CATALOG = [
     transport: "inbound",
     defaultPort: null,
     availability: "Pan-India, ZKTeco channel partners",
-    priceInr: "\u20B924,000 \u2013 \u20B932,000",
+    priceInr: "\u20B929,400",
     whatItDoes: "Touchless face and palm verification for the gate and clubhouse.",
     integration: "ADMS push to our ingest URL, or poll via PUSH SDK on port 4370 from the LAN.",
     fields: [F("serial_number", "Device serial", true)]
@@ -2115,7 +2129,7 @@ var DEVICE_CATALOG = [
     transport: "inbound",
     defaultPort: null,
     availability: "Pan-India, Realtime biometrics network",
-    priceInr: "\u20B99,500 \u2013 \u20B914,000",
+    priceInr: "\u20B912,350",
     whatItDoes: "Budget attendance terminal widely installed in Indian societies and offices.",
     integration: "Push to ingest URL; we normalise its punch payload to the guard roster.",
     fields: [F("serial_number", "Device serial", true)]
@@ -2129,7 +2143,7 @@ var DEVICE_CATALOG = [
     transport: "http",
     defaultPort: 80,
     availability: "Pan-India, Matrix channel",
-    priceInr: "\u20B928,000 \u2013 \u20B946,000",
+    priceInr: "\u20B938,850",
     whatItDoes: "Enterprise-grade face reader with anti-spoof, used at main gates.",
     integration: "COSEC REST API for user sync and event pull, or OSDP over the controller.",
     fields: [F("host", "Controller IP", true), F("auth_user", "API user"), F("auth_secret", "API password")]
@@ -2143,7 +2157,7 @@ var DEVICE_CATALOG = [
     transport: "http",
     defaultPort: 80,
     availability: "Pan-India, Hikvision distributors",
-    priceInr: "\u20B918,000 \u2013 \u20B926,000",
+    priceInr: "\u20B923,100",
     whatItDoes: "Face access terminal that doubles as a camera feed for the gate terminal.",
     integration: "ISAPI /ISAPI/AccessControl/UserInfo and /ISAPI/Event/notification/alertStream.",
     fields: [F("host", "Device IP", true, "192.168.1.71"), F("auth_user", "admin"), F("auth_secret", "password")]
@@ -2157,7 +2171,7 @@ var DEVICE_CATALOG = [
     transport: "http",
     defaultPort: 51211,
     availability: "Pan-India, Suprema partners",
-    priceInr: "\u20B932,000 \u2013 \u20B948,000",
+    priceInr: "\u20B942,000",
     whatItDoes: "High-throughput fingerprint terminal for large guard pools.",
     integration: "BioStation REST endpoints for users, log search and door control.",
     fields: [F("host", "Device IP", true), F("auth_user", "API user"), F("auth_secret", "API password")]
@@ -2172,7 +2186,7 @@ var DEVICE_CATALOG = [
     transport: "rtsp",
     defaultPort: 554,
     availability: "Pan-India, largest CCTV install base in Indian societies",
-    priceInr: "\u20B94,200 \u2013 \u20B96,000",
+    priceInr: "\u20B95,350",
     whatItDoes: "Gate, lobby and parking coverage with motion and line-crossing events.",
     integration: "RTSP sub-stream for the wall, ISAPI for events, ONVIF for discovery.",
     fields: [
@@ -2183,6 +2197,48 @@ var DEVICE_CATALOG = [
     ]
   },
   {
+    catalogId: "cctv-cpplus-dome",
+    category: "cctv",
+    brand: "CP Plus",
+    model: "CP-UNC-DA41PL3 4MP Dome",
+    protocol: "ONVIF Profile S + RTSP",
+    transport: "rtsp",
+    defaultPort: 554,
+    availability: "Pan-India, CP Plus channel, same week",
+    priceInr: "\u20B93,800",
+    whatItDoes: "Lobby and corridor coverage with 30 m IR, motion and tamper events.",
+    integration: "ONVIF discovery for events, RTSP main/sub stream for the live view and drone-verified stills.",
+    fields: [F("host", "Camera IP", true, "192.168.1.71"), F("auth_user", "ONVIF user", false), F("auth_secret", "ONVIF password", false)]
+  },
+  {
+    catalogId: "cctv-hikvision-bullet",
+    category: "cctv",
+    brand: "Hikvision",
+    model: "DS-2CD2T47G2-L 4MP Bullet",
+    protocol: "ONVIF Profile S + ISAPI + RTSP",
+    transport: "rtsp",
+    defaultPort: 554,
+    availability: "Pan-India, Hikvision channel, same week",
+    priceInr: "\u20B94,400",
+    whatItDoes: "Perimeter and boundary wall coverage with 60 m IR and colour night imaging.",
+    integration: "ISAPI line-crossing and intrusion events drive alarms; RTSP for live view and evidence stills.",
+    fields: [F("host", "Camera IP", true, "192.168.1.72"), F("auth_user", "ISAPI user", false), F("auth_secret", "ISAPI password", false)]
+  },
+  {
+    catalogId: "cctv-hik-anpr",
+    category: "cctv",
+    brand: "Hikvision",
+    model: "iDS-2CD7A46G0/P-IZHS ANPR",
+    protocol: "ISAPI + ONVIF + RTSP",
+    transport: "rtsp",
+    defaultPort: 554,
+    availability: "Pan-India, project supply 1-2 weeks",
+    priceInr: "\u20B918,900",
+    whatItDoes: "Reads number plates at the gate and opens the barrier for registered vehicles.",
+    integration: "ISAPI /ISAPI/Traffic/channels/1/vehicleDetect pushes plate + photo to the gate log.",
+    fields: [F("host", "Camera IP", true, "192.168.1.73"), F("auth_user", "ISAPI user", false), F("auth_secret", "ISAPI password", false)]
+  },
+  {
     catalogId: "cctv-cpplus-bullet",
     category: "cctv",
     brand: "CP Plus",
@@ -2191,7 +2247,7 @@ var DEVICE_CATALOG = [
     transport: "rtsp",
     defaultPort: 554,
     availability: "Pan-India, CP Plus is the volume leader in Indian RWA tenders",
-    priceInr: "\u20B92,600 \u2013 \u20B94,200",
+    priceInr: "\u20B93,550",
     whatItDoes: "Perimeter wall and street-facing coverage, IR night vision.",
     integration: "RTSP main/sub stream, ONVIF events to the gate terminal.",
     fields: [
@@ -2209,7 +2265,7 @@ var DEVICE_CATALOG = [
     transport: "rtsp",
     defaultPort: 554,
     availability: "Pan-India",
-    priceInr: "\u20B914,000 \u2013 \u20B922,000",
+    priceInr: "\u20B918,900",
     whatItDoes: "Pan-tilt-zoom for the main gate and perimeter corner sweep.",
     integration: "ONVIF PTZ service for presets, RTSP for video.",
     fields: [F("host", "Camera IP", true), F("auth_user", "admin"), F("auth_secret", "password")]
@@ -2223,7 +2279,7 @@ var DEVICE_CATALOG = [
     transport: "rtsp",
     defaultPort: 554,
     availability: "Pan-India, Amazon",
-    priceInr: "\u20B93,100 \u2013 \u20B94,500",
+    priceInr: "\u20B94,000",
     whatItDoes: "Clubhouse, creche and lift-lobby indoor coverage.",
     integration: "Enable RTSP in the app, then stream at rtsp://admin:code@ip:554/h264/ch1/main/av_stream.",
     fields: [F("host", "Camera IP", true), F("auth_secret", "Verification code")]
@@ -2237,7 +2293,7 @@ var DEVICE_CATALOG = [
     transport: "rtsp",
     defaultPort: 554,
     availability: "Pan-India, Amazon same-day in metros",
-    priceInr: "\u20B92,800 \u2013 \u20B94,600",
+    priceInr: "\u20B93,900",
     whatItDoes: "Budget Wi-Fi camera for basements and service corridors.",
     integration: "Create a camera account, then RTSP on port 554 with ONVIF enabled.",
     fields: [F("host", "Camera IP", true), F("auth_user", "Camera account"), F("auth_secret", "Password")]
@@ -2251,7 +2307,7 @@ var DEVICE_CATALOG = [
     transport: "http",
     defaultPort: 80,
     availability: "Pan-India",
-    priceInr: "\u20B99,500 \u2013 \u20B914,000",
+    priceInr: "\u20B913,150",
     whatItDoes: "Records every camera channel, 30-day retention on 2x4TB purple drives.",
     integration: "ISAPI /ISAPI/ContentMgmt/search for playback and /ISAPI/System/status for health.",
     fields: [F("host", "NVR IP", true), F("auth_user", "admin"), F("auth_secret", "password")]
@@ -2266,7 +2322,7 @@ var DEVICE_CATALOG = [
     transport: "http",
     defaultPort: 443,
     availability: "Pan-India, DJI enterprise dealers",
-    priceInr: "\u20B93.4L \u2013 \u20B94.2L",
+    priceInr: "\u20B93,78,000",
     whatItDoes: "Thermal + 4K inspection drone for perimeter patrols and night watch.",
     integration: "DJI Cloud API (Pilot 2 / Dock) with RTMP live and waypoint tasks.",
     fields: [
@@ -2284,7 +2340,7 @@ var DEVICE_CATALOG = [
     transport: "udp",
     defaultPort: 14550,
     availability: "Pan-India, made in India (Make-in-India defence grade)",
-    priceInr: "\u20B98L \u2013 \u20B916L",
+    priceInr: "\u20B912,60,000",
     whatItDoes: "Long-endurance Indian surveillance drone used by police and large townships.",
     integration: "MAVLink heartbeat, telemetry and mission upload on UDP 14550.",
     fields: [F("host", "Datalink IP", true, "10.0.0.12"), F("port", "UDP port", false, "14550")]
@@ -2298,7 +2354,7 @@ var DEVICE_CATALOG = [
     transport: "udp",
     defaultPort: 14550,
     availability: "Pan-India, Chennai based",
-    priceInr: "\u20B94.5L \u2013 \u20B99L",
+    priceInr: "\u20B97,08,750",
     whatItDoes: "Compact Indian inspection drone for gated communities.",
     integration: "MAVLink telemetry plus RTMP video relay.",
     fields: [F("host", "Datalink IP", true), F("port", "UDP port", false, "14550")]
@@ -2312,7 +2368,7 @@ var DEVICE_CATALOG = [
     transport: "http",
     defaultPort: 443,
     availability: "Pan-India, DJI enterprise",
-    priceInr: "\u20B910L \u2013 \u20B914L",
+    priceInr: "\u20B94,72,500",
     whatItDoes: "Weatherproof dock that charges and launches the drone on schedule.",
     integration: "Cloud API dock tasks: flighttask_prepare \u2192 execute, live RTMP, media upload.",
     fields: [F("host", "Cloud API host", true), F("serial_number", "Dock serial", true)]
@@ -2327,7 +2383,7 @@ var DEVICE_CATALOG = [
     transport: "http",
     defaultPort: 80,
     availability: "Pan-India",
-    priceInr: "\u20B942,000 \u2013 \u20B968,000",
+    priceInr: "\u20B954,600",
     whatItDoes: "Vehicle boom at the gate, opened by the guard app or an approved visitor OTP.",
     integration: "ISAPI /ISAPI/AccessControl/RemoteControl/door for open, status for loop detection.",
     fields: [F("host", "Barrier controller IP", true), F("auth_user", "admin"), F("auth_secret", "password")]
@@ -2341,7 +2397,7 @@ var DEVICE_CATALOG = [
     transport: "tcp",
     defaultPort: 502,
     availability: "Pan-India, FAAC dealers",
-    priceInr: "\u20B958,000 \u2013 \u20B995,000",
+    priceInr: "\u20B980,350",
     whatItDoes: "Main pedestrian/vehicle swing gate, relay pulsed from the gate terminal.",
     integration: "Relay module on the gate panel, pulsed through a Modbus IO board.",
     fields: [F("host", "IO gateway IP", true), F("port", "Modbus port", false, "502")]
@@ -2355,9 +2411,23 @@ var DEVICE_CATALOG = [
     transport: "tcp",
     defaultPort: 4059,
     availability: "Pan-India",
-    priceInr: "\u20B93,500 \u2013 \u20B99,000",
+    priceInr: "\u20B96,550",
     whatItDoes: "Card and PIN reader at the pedestrian gate.",
     integration: "OSDP over RS485 via a controller; Wiegand 26 fallback for legacy panels.",
+    fields: [F("host", "Controller IP", true), F("port", "OSDP port", false, "4059")]
+  },
+  {
+    catalogId: "access-matrix-osdp",
+    category: "access",
+    brand: "Matrix",
+    model: "COSEC ATOMSR / OSDP v2 reader",
+    protocol: "OSDP v2 over RS485",
+    transport: "tcp",
+    defaultPort: 4059,
+    availability: "Pan-India, Matrix channel, same week",
+    priceInr: "\u20B910,000",
+    whatItDoes: "Card and PIN reader at the pedestrian gate and lobby doors.",
+    integration: "OSDP v2 secure channel through the COSEC controller, or the controller REST API.",
     fields: [F("host", "Controller IP", true), F("port", "OSDP port", false, "4059")]
   },
   /* ---------------- energy ---------------- */
@@ -2370,7 +2440,7 @@ var DEVICE_CATALOG = [
     transport: "tcp",
     defaultPort: 502,
     availability: "Pan-India utility grade",
-    priceInr: "\u20B96,000 \u2013 \u20B914,000",
+    priceInr: "\u20B97,550",
     whatItDoes: "Common-area and pump-house consumption, DG vs grid split.",
     integration: "Modbus holding registers for kWh, kW, PF via an RS485 gateway.",
     fields: [F("host", "Gateway IP", true), F("port", "Modbus port", false, "502")]
@@ -2384,7 +2454,7 @@ var DEVICE_CATALOG = [
     transport: "tcp",
     defaultPort: 502,
     availability: "Pan-India",
-    priceInr: "\u20B94,500 \u2013 \u20B99,000",
+    priceInr: "\u20B97,100",
     whatItDoes: "Sub-metering per tower riser and clubhouse.",
     integration: "Modbus RTU over RS485 into the same gateway as the pump panel.",
     fields: [F("host", "Gateway IP", true), F("port", "Modbus port", false, "502")]
@@ -2399,7 +2469,7 @@ var DEVICE_CATALOG = [
     transport: "mqtt",
     defaultPort: 1883,
     availability: "Pan-India, Robu / Robokits, cheapest path to any relay or sensor",
-    priceInr: "\u20B9350 \u2013 \u20B9900",
+    priceInr: "\u20B9650",
     whatItDoes: "Bridges RS485 Modbus, relays and sensors into the platform over Wi-Fi.",
     integration: "Flashed with the SMARTAI bridge sketch; posts JSON to /api/iot/ingest.",
     fields: [F("host", "Device IP", true, "192.168.1.90"), F("serial_number", "MAC address", false)]
@@ -2413,7 +2483,7 @@ var DEVICE_CATALOG = [
     transport: "http",
     defaultPort: 80,
     availability: "Pan-India, Amazon",
-    priceInr: "\u20B91,900 \u2013 \u20B93,600",
+    priceInr: "\u20B92,900",
     whatItDoes: "Converts any dry contact or analog sensor into a network device.",
     integration: "Shelly RPC over LAN, or MQTT with the SMARTAI topic prefix.",
     fields: [F("host", "Device IP", true)]
@@ -2427,7 +2497,7 @@ var DEVICE_CATALOG = [
     transport: "http",
     defaultPort: 443,
     availability: "Pan-India, Amazon / local hardware",
-    priceInr: "\u20B91,400 \u2013 \u20B92,800",
+    priceInr: "\u20B92,200",
     whatItDoes: "Pairs Zigbee leak, door and PIR sensors across the colony.",
     integration: "Tuya Cloud project credentials, device ids mapped per sensor.",
     fields: [F("host", "Tuya endpoint", false, "https://openapi.tuyain.com"), F("auth_user", "Access ID"), F("auth_secret", "Access secret")]
@@ -2441,10 +2511,24 @@ var DEVICE_CATALOG = [
     transport: "tcp",
     defaultPort: 502,
     availability: "Pan-India, industrial channel",
-    priceInr: "\u20B914,000 \u2013 \u20B924,000",
+    priceInr: "\u20B919,950",
     whatItDoes: "Industrial-grade digital IO for pump panels and gate relays.",
     integration: "Modbus TCP coils and discrete inputs, or MQTT publish.",
     fields: [F("host", "Module IP", true), F("port", "Modbus port", false, "502")]
+  },
+  {
+    catalogId: "gw-advantech-4g",
+    category: "gateway",
+    brand: "Advantech",
+    model: "WISE-6610 industrial 4G gateway",
+    protocol: "Modbus TCP / MQTT bridge over 4G",
+    transport: "tcp",
+    defaultPort: 502,
+    availability: "Pan-India, industrial channel, 1-2 weeks",
+    priceInr: "\u20B98,950",
+    whatItDoes: "Bridges RS485 pump-panel and meter data onto the network with a 4G fallback when broadband is down.",
+    integration: "Modbus RTU to Modbus TCP on port 502, or MQTT publish to the broker we subscribe to.",
+    fields: [F("host", "Gateway IP or DDNS", true), F("port", "Modbus port", false, "502"), F("serial_number", "IMEI / serial", false)]
   }
 ];
 async function ensureDeviceLayer() {
