@@ -1,4 +1,8 @@
+import 'dart:async';
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../services/api_service.dart';
 import '../theme.dart';
@@ -12,283 +16,754 @@ class GateTerminalScreen extends StatefulWidget {
 }
 
 class _GateTerminalScreenState extends State<GateTerminalScreen> {
-  late Future<List<dynamic>> _data;
-  final _otp = TextEditingController();
+  late Future<_GateData> _future = _load();
+  final _otpController = TextEditingController();
   bool _verifying = false;
-  String? _scanning;
+  int _radarView = 0;
 
-  @override
-  void initState() {
-    super.initState();
-    _data = _load();
-  }
-
-  @override
-  void dispose() {
-    _otp.dispose();
-    super.dispose();
-  }
-
-  Future<List<dynamic>> _load() async {
+  Future<_GateData> _load() async {
     final results = await Future.wait([
       Api.guardProfile(),
       Api.checkpoints(),
       Api.alerts(),
-      Api.visitorInvites(),
+      Api.invites(),
+      Api.deliveries(),
+      Api.visitors(),
+      Api.guardVerifications(),
     ]);
-    return results;
+    return _GateData(
+      profile: asMap(results[0]),
+      checkpoints: asList(results[1]),
+      alerts: asList(results[2]),
+      invites: asList(results[3]),
+      deliveries: asList(results[4]),
+      visitors: asList(results[5]),
+      verifications: asList(results[6]),
+    );
   }
 
-  void _reload() => setState(() => _data = _load());
+  void _refresh() => setState(() => _future = _load());
 
-  Future<void> _scan(String id) async {
-    setState(() => _scanning = id);
+  String get _guardName => 'Ram Singh';
+
+  @override
+  Widget build(BuildContext context) {
+    return TerminalScaffold(
+      kicker: 'Guard terminal · Gate 02',
+      title: 'Smart gate security',
+      subtitle: 'Geofenced checkpoint rounds, biometric vigilance, visitor OTP intercom and one-tap emergency dispatch.',
+      onBack: () => Navigator.of(context).pop(),
+      actions: [
+        IconButton(
+          onPressed: _refresh,
+          icon: const Icon(Icons.refresh_rounded, size: 20, color: AppColors.muted),
+          tooltip: 'Refresh terminal',
+        ),
+      ],
+      body: AsyncView<_GateData>(
+        future: _future,
+        onRetry: _refresh,
+        builder: (context, data) => Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _GuardCard(
+              profile: data.profile,
+              onDutyToggle: () => _toggleDuty(data),
+              onDrift: () => _simulateDrift(data),
+              onFaceVerify: () => _verifyFace(data),
+            ),
+            const SizedBox(height: 12),
+            _VigilanceTimer(
+              dueMinutes: numOf(data.profile, 'next_verification_due_minutes', 60).toInt(),
+              lastVerified: s(data.profile, 'last_face_verified_at', '—'),
+              status: s(data.profile, 'face_verification_status', 'VERIFIED'),
+              onVerify: () => _verifyFace(data),
+            ),
+            const SizedBox(height: 18),
+            SectionTitle(
+              title: 'Real-time confidence radar',
+              kicker: 'Perimeter geofence',
+              subtitle: 'Guard position against gate posts, towers and clubhouse',
+              trailing: Pill(
+                boolOf(data.profile, 'is_within_geofence', true) ? 'Inside ±3m' : 'Drifted',
+                color: boolOf(data.profile, 'is_within_geofence', true) ? AppColors.emerald : AppColors.red,
+                dense: true,
+              ),
+            ),
+            Glass(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                children: [
+                  SizedBox(
+                    height: 250,
+                    child: CustomPaint(
+                      painter: _RadarPainter(
+                        view: _radarView,
+                        inside: boolOf(data.profile, 'is_within_geofence', true),
+                      ),
+                      child: const SizedBox.expand(),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: ChipSelector(
+                          options: const ['Blueprint', 'Satellite', 'Drone'],
+                          selected: const ['Blueprint', 'Satellite', 'Drone'][_radarView],
+                          onSelect: (v) => setState(() => _radarView = ['Blueprint', 'Satellite', 'Drone'].indexOf(v)),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 18),
+            SectionTitle(title: 'Emergency dispatch', kicker: 'One-tap alert'),
+            AlertStrip(
+              title: 'Forced entry / intrusion',
+              message: 'Jabardasti ghusne par turant alert bhejein',
+              detail: 'Chief Security Officer, RWA committee and drone command are notified with your GPS location.',
+              actions: [
+                AppButton(
+                  label: 'Trigger forced entry alarm',
+                  icon: Icons.campaign_rounded,
+                  gradient: AppGrad.rose,
+                  dense: true,
+                  onPressed: () => _raiseAlarm(data),
+                ),
+                GhostButton(
+                  label: 'Panic drone dispatch',
+                  icon: Icons.flight_takeoff_rounded,
+                  color: AppColors.violet,
+                  dense: true,
+                  onPressed: () => _dispatchDrone(context),
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            SectionTitle(
+              title: 'Active society alerts',
+              kicker: 'Incident board',
+              trailing: Pill('${data.alerts.where((a) => s(a, 'status') == 'ACTIVE').length} active', color: AppColors.red, dense: true),
+            ),
+            if (data.alerts.where((a) => s(a, 'status') == 'ACTIVE').isEmpty)
+              const EmptyBlock(message: 'No active alert. Perimeter is quiet.')
+            else
+              ...data.alerts.where((a) => s(a, 'status') == 'ACTIVE').map((alert) => Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: _AlertCard(alert: alert, onResolve: () => _resolveAlert(alert)),
+                  )),
+            const SizedBox(height: 18),
+            SectionTitle(
+              title: 'Checkpoint rounds',
+              kicker: 'NFC · QR · geofence',
+              subtitle: 'Scan each post to complete the patrol round',
+              trailing: Pill(
+                '${data.checkpoints.where((c) => s(c, 'status') == 'cleared').length}/${data.checkpoints.length} cleared',
+                color: AppColors.cyan,
+                dense: true,
+              ),
+            ),
+            Glass(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                children: [
+                  LevelBar(
+                    value: data.checkpoints.isEmpty
+                        ? 0
+                        : data.checkpoints.where((c) => s(c, 'status') == 'cleared').length / data.checkpoints.length,
+                    color: AppColors.cyan,
+                    showThreshold: false,
+                  ),
+                  const SizedBox(height: 12),
+                  ...data.checkpoints.map((cp) => _CheckpointRow(
+                        checkpoint: cp,
+                        onScan: () => _scan(cp),
+                      )),
+                ],
+              ),
+            ),
+            const SizedBox(height: 18),
+            SectionTitle(title: 'Visitor OTP intercom', kicker: 'Barrier control', subtitle: 'Enter the 4-digit code the resident shared'),
+            Glass(
+              padding: const EdgeInsets.all(14),
+              accent: AppColors.emerald,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: _otpController,
+                          keyboardType: TextInputType.number,
+                          inputFormatters: [FilteringTextInputFormatter.digitsOnly, LengthLimitingTextInputFormatter(4)],
+                          style: AppText.monoStyle.copyWith(fontSize: 22, letterSpacing: 10, color: AppColors.text, fontWeight: FontWeight.w800),
+                          textAlign: TextAlign.center,
+                          decoration: const InputDecoration(hintText: '0000'),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      AppButton(
+                        label: 'Verify & open',
+                        icon: Icons.lock_open_rounded,
+                        gradient: AppGrad.mint,
+                        busy: _verifying,
+                        onPressed: _verifying ? null : () => _verifyOtp(context),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  Text('QUICK SAMPLE OTPs', style: AppText.monoStyle.copyWith(fontSize: 8.5, letterSpacing: 1.2, color: AppColors.faint)),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: data.invites
+                        .where((i) => s(i, 'status') != 'Admitted')
+                        .take(4)
+                        .map((i) => GestureDetector(
+                              onTap: () => setState(() => _otpController.text = s(i, 'otp_code')),
+                              child: StatChip(
+                                label: s(i, 'visitor_name', 'Guest'),
+                                value: s(i, 'otp_code', '----'),
+                                color: AppColors.emerald,
+                                icon: Icons.pin_rounded,
+                              ),
+                            ))
+                        .toList(),
+                  ),
+                  const SizedBox(height: 14),
+                  Row(
+                    children: [
+                      GhostButton(
+                        label: 'Register visitor',
+                        icon: Icons.person_add_alt_rounded,
+                        dense: true,
+                        color: AppColors.cyan,
+                        onPressed: () => _registerVisitor(context),
+                      ),
+                      const SizedBox(width: 8),
+                      GhostButton(
+                        label: 'Admit courier',
+                        icon: Icons.inventory_2_rounded,
+                        dense: true,
+                        color: AppColors.violet,
+                        onPressed: () => _admitCourier(context, data),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 18),
+            SectionTitle(
+              title: 'Inside the township',
+              kicker: 'Live headcount',
+              trailing: Pill('${data.visitors.where((v) => s(v, 'status') == 'Inside').length} inside', color: AppColors.violet, dense: true),
+            ),
+            ...data.visitors.where((v) => s(v, 'status') == 'Inside').map((v) => Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Glass(
+                    padding: const EdgeInsets.all(12),
+                    radius: AppRadius.md,
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 34,
+                          height: 34,
+                          decoration: BoxDecoration(
+                            color: AppColors.violet.withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(11),
+                            border: Border.all(color: AppColors.violet.withValues(alpha: 0.28)),
+                          ),
+                          alignment: Alignment.center,
+                          child: Text(initials(s(v, 'visitor_name', 'V')),
+                              style: AppText.monoStyle.copyWith(fontSize: 11, fontWeight: FontWeight.w800, color: AppColors.violet)),
+                        ),
+                        const SizedBox(width: 11),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(s(v, 'visitor_name', 'Visitor'),
+                                  style: AppText.bodyStyle.copyWith(fontWeight: FontWeight.w700, color: AppColors.text, fontSize: 12.5)),
+                              Text(
+                                '${s(v, 'visitor_type', 'Guest')} → ${s(v, 'unit', '—')} · ${s(v, 'entry_gate', 'Gate 01')}',
+                                style: AppText.bodySmall.copyWith(fontSize: 10.5),
+                              ),
+                            ],
+                          ),
+                        ),
+                        GhostButton(label: 'Mark exit', dense: true, color: AppColors.red, onPressed: () => _markExit(v)),
+                      ],
+                    ),
+                  ),
+                )),
+            const SizedBox(height: 18),
+            SectionTitle(title: 'Face verification log', kicker: 'Biometric audit'),
+            ...data.verifications.take(4).map((log) => Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Glass(
+                    padding: const EdgeInsets.all(12),
+                    radius: AppRadius.md,
+                    child: Row(
+                      children: [
+                        Icon(
+                          s(log, 'status') == 'PASSED' ? Icons.verified_user_rounded : Icons.gpp_bad_rounded,
+                          size: 16,
+                          color: s(log, 'status') == 'PASSED' ? AppColors.emerald : AppColors.red,
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text('${s(log, 'guard_name', 'Guard')} · ${numOf(log, 'match_score').toStringAsFixed(1)}% match',
+                                  style: AppText.bodyStyle.copyWith(fontSize: 12, fontWeight: FontWeight.w700, color: AppColors.text)),
+                              Text(prettyDateTime(s(log, 'verified_at')), style: AppText.bodySmall.copyWith(fontSize: 10.5)),
+                            ],
+                          ),
+                        ),
+                        Pill(s(log, 'status', 'PASSED'), dense: true),
+                      ],
+                    ),
+                  ),
+                )),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _toggleDuty(_GateData data) async {
+    final online = boolOf(data.profile, 'is_online', true);
     try {
-      await Api.scanCheckpoint(id);
-      if (!mounted) return;
-      toast(context, 'Checkpoint $id cleared with geofence validation');
-      _reload();
-    } catch (e) {
-      if (!mounted) return;
-      toast(context, 'Scan failed: $e', error: true);
-    } finally {
-      if (mounted) setState(() => _scanning = null);
+      await Api.setDutyStatus(online: !online);
+      _refresh();
+      if (mounted) {
+        online ? toastWarn(context, 'Marked off duty. Shift handover logged.') : toastOk(context, 'On duty. Geofence tracking resumed.');
+      }
+    } catch (err) {
+      if (mounted) toastErr(context, '$err');
     }
   }
 
-  Future<void> _verify() async {
-    final code = _otp.text.trim();
-    if (code.length < 4) {
-      toast(context, 'Enter the 4 digit visitor OTP', error: true);
+  Future<void> _simulateDrift(_GateData data) async {
+    try {
+      await Api.simulateDrift(lat: numOf(data.profile, 'current_lat', 12.9279).toDouble() + 0.0004, lng: numOf(data.profile, 'current_lng', 77.6828).toDouble());
+      _refresh();
+      if (mounted) toastWarn(context, 'GPS drift simulated. Post supervisor notified.');
+    } catch (err) {
+      if (mounted) toastErr(context, '$err');
+    }
+  }
+
+  Future<void> _verifyFace(_GateData data) async {
+    try {
+      final result = await Api.verifyFace();
+      _refresh();
+      if (!mounted) return;
+      final passed = s(result, 'status', 'PASSED') == 'PASSED';
+      await showAppSheet<void>(
+        context,
+        title: passed ? 'Face verified' : 'Face mismatch',
+        subtitle: passed ? 'Biometric vigilance check cleared.' : 'Supervisor review required.',
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(passed ? Icons.verified_user_rounded : Icons.gpp_bad_rounded,
+                    size: 22, color: passed ? AppColors.emerald : AppColors.red),
+                const SizedBox(width: 10),
+                Text('${numOf(result, 'match_score', 0).toStringAsFixed(1)}% match',
+                    style: AppText.metric.copyWith(fontSize: 22)),
+              ],
+            ),
+            const SizedBox(height: 12),
+            KeyValue(label: 'Guard', value: s(result, 'guard_name', 'Ram Singh'), mono: false),
+            KeyValue(label: 'Operator', value: s(result, 'operator_type', 'AUTO_AI_MATCH')),
+            const SizedBox(height: 8),
+            Text(s(result, 'verification_notes', 'Facial landmarks matched against the master reference photo.'),
+                style: AppText.bodySmall.copyWith(fontSize: 11, height: 1.5)),
+            const SizedBox(height: 14),
+            AppButton(label: 'Close', expand: true, onPressed: () => Navigator.of(context).pop()),
+          ],
+        ),
+      );
+    } catch (err) {
+      if (mounted) toastErr(context, '$err');
+    }
+  }
+
+  Future<void> _raiseAlarm(_GateData data) async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        backgroundColor: AppColors.surfaceHi,
+        title: Text('Trigger forced entry alarm?', style: AppText.h3.copyWith(fontSize: 17)),
+        content: Text(
+          'This broadcasts a CRITICAL alert to the RWA committee, chief security officer and drone command with your live GPS position.',
+          style: AppText.bodySmall.copyWith(height: 1.5),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.of(context).pop(false), child: const Text('Cancel')),
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Trigger', style: TextStyle(color: AppColors.red, fontWeight: FontWeight.w800)),
+          ),
+        ],
+      ),
+    );
+    if (confirm != true) return;
+    try {
+      await Api.raiseAlert(
+        type: 'FORCED_ENTRY',
+        severity: 'CRITICAL',
+        location: s(data.profile, 'assigned_gate', 'Gate 02'),
+        description: 'Forced entry alarm triggered from guard terminal',
+        guardName: _guardName,
+        guardId: s(data.profile, 'id', 'guard_01'),
+      );
+      _refresh();
+      if (mounted) toastOk(context, 'Emergency alert broadcast to the society command.');
+    } catch (err) {
+      if (mounted) toastErr(context, '$err');
+    }
+  }
+
+  Future<void> _dispatchDrone(BuildContext context) async {
+    try {
+      final result = await Api.droneDispatch('Gate 02 - Service & Delivery Gate', 'Guard panic button (gate terminal)');
+      if (context.mounted) toastOk(context, 'Drone dispatched · ${s(result, 'message', 'ATR sentinel en route')}');
+    } catch (err) {
+      if (context.mounted) toastErr(context, '$err');
+    }
+  }
+
+  Future<void> _resolveAlert(dynamic alert) async {
+    try {
+      await Api.resolveAlert(s(alert, 'id'));
+      _refresh();
+      if (mounted) toastOk(context, 'Alert marked resolved and archived.');
+    } catch (err) {
+      if (mounted) toastErr(context, '$err');
+    }
+  }
+
+  Future<void> _scan(dynamic checkpoint) async {
+    try {
+      await Api.scanCheckpoint(s(checkpoint, 'id'), _guardName);
+      _refresh();
+      if (mounted) toastOk(context, '${s(checkpoint, 'name', 'Checkpoint')} cleared with geofence validation.');
+    } catch (err) {
+      if (mounted) toastErr(context, '$err');
+    }
+  }
+
+  Future<void> _verifyOtp(BuildContext context) async {
+    final otp = _otpController.text.trim();
+    if (otp.length != 4) {
+      toastWarn(context, 'Enter the 4-digit OTP shared by the resident.');
       return;
     }
     setState(() => _verifying = true);
     try {
-      final result = await Api.verifyOtp(code);
+      final result = await Api.verifyOtp(otp, guardName: _guardName);
+      _refresh();
       if (!mounted) return;
-      if (result.isEmpty || result['error'] != null) {
-        toast(context, 'No pending pass matches $code', error: true);
-      } else {
-        toast(context, 'Barrier cleared for ${text(result['visitor_name'], 'visitor')}');
-        _otp.clear();
-        _reload();
-      }
-    } catch (e) {
-      if (!mounted) return;
-      toast(context, 'Verification failed: $e', error: true);
+      _otpController.clear();
+      await showAppSheet<void>(
+        context,
+        title: 'Barrier opened',
+        subtitle: s(result, 'message', 'OTP verified. Resident notified.'),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Icon(Icons.lock_open_rounded, size: 22, color: AppColors.emerald),
+                const SizedBox(width: 10),
+                Text(s(asMap(result['invite']), 'visitor_name', 'Visitor'), style: AppText.h3.copyWith(fontSize: 16)),
+              ],
+            ),
+            const SizedBox(height: 12),
+            KeyValue(label: 'Unit', value: s(asMap(result['invite']), 'unit', '—')),
+            KeyValue(label: 'Vehicle', value: s(asMap(result['invite']), 'vehicle_number', 'Pedestrian')),
+            KeyValue(label: 'Admitted by', value: _guardName, mono: false),
+            const SizedBox(height: 14),
+            AppButton(label: 'Done', expand: true, onPressed: () => Navigator.of(context).pop()),
+          ],
+        ),
+      );
+    } catch (err) {
+      if (mounted) toastErr(context, 'OTP rejected: $err');
     } finally {
       if (mounted) setState(() => _verifying = false);
     }
   }
 
-  Future<void> _panic() async {
-    try {
-      await Api.raiseAlert(
-        type: 'FORCED_ENTRY',
-        location: 'Gate 01 - Main Entrance Barrier',
-        description: 'Panic button pressed at Gate 01 terminal',
-        severity: 'CRITICAL',
-      );
-      if (!mounted) return;
-      toast(context, 'Panic alert broadcast to committee and control room');
-      _reload();
-    } catch (e) {
-      if (!mounted) return;
-      toast(context, 'Could not raise alert: $e', error: true);
+  Future<void> _registerVisitor(BuildContext context) async {
+    final name = TextEditingController();
+    final phone = TextEditingController();
+    final unit = TextEditingController(text: 'B-402');
+    final vehicle = TextEditingController();
+    var type = 'Guest';
+
+    final ok = await showAppSheet<bool>(
+      context,
+      title: 'Register unexpected visitor',
+      subtitle: 'Admit a walk-in visitor and log the entry against a flat.',
+      child: StatefulBuilder(builder: (context, setSheet) {
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            AppField(label: 'Visitor name', controller: name, hint: 'Manoj Singh'),
+            const SizedBox(height: 12),
+            AppField(label: 'Phone', controller: phone, hint: '+91 98111 22334', keyboard: TextInputType.phone),
+            const SizedBox(height: 12),
+            AppField(label: 'Visiting unit', controller: unit, hint: 'B-402'),
+            const SizedBox(height: 12),
+            AppSelect(
+              label: 'Purpose',
+              value: type,
+              options: const ['Guest', 'Delivery', 'Service / Vendor', 'Cab / Driver'],
+              onChanged: (v) => setSheet(() => type = v),
+            ),
+            const SizedBox(height: 12),
+            AppField(label: 'Vehicle number', controller: vehicle, hint: 'KA-01-MJ-4820 (optional)'),
+            const SizedBox(height: 18),
+            AppButton(
+              label: 'Admit & log entry',
+              icon: Icons.login_rounded,
+              expand: true,
+              onPressed: () async {
+                if (name.text.trim().isEmpty) {
+                  toastWarn(context, 'Visitor name is required.');
+                  return;
+                }
+                try {
+                  await Api.admitVisitor({
+                    'visitor_name': name.text.trim(),
+                    'visitor_phone': phone.text.trim(),
+                    'visitor_type': type,
+                    'unit': unit.text.trim(),
+                    'vehicle_number': vehicle.text.trim(),
+                    'entry_gate': 'Gate 02',
+                  });
+                  if (context.mounted) Navigator.of(context).pop(true);
+                } catch (err) {
+                  if (context.mounted) toastErr(context, '$err');
+                }
+              },
+            ),
+          ],
+        );
+      }),
+    );
+    if (ok == true && mounted) {
+      _refresh();
+      toastOk(context, 'Visitor admitted and logged.');
     }
   }
 
-  @override
-  Widget build(BuildContext context) {
-    return AppShell(
-      kicker: 'Gate 01 · Guard terminal',
-      title: 'Perimeter &\naccess control.',
-      subtitle: 'Geofenced NFC rounds, courier OTP clearance and live incident escalation.',
-      onBack: () => Navigator.of(context).pop(),
-      accent: AppColors.amber,
-      actions: [
-        IconButton(
-          tooltip: 'Refresh',
-          onPressed: _reload,
-          icon: const Icon(Icons.refresh_rounded, size: 19, color: AppColors.muted),
-        ),
-      ],
-      child: ListView(
-        padding: const EdgeInsets.fromLTRB(18, 0, 18, 30),
-        children: [
-          AsyncView<List<dynamic>>(
-            future: _data,
-            onRetry: _reload,
-            builder: (data) {
-              final profile = data[0] as Map<String, dynamic>;
-              final checkpoints = data[1] as List<Map<String, dynamic>>;
-              final alerts = data[2] as List<Map<String, dynamic>>;
-              final invites = data[3] as List<Map<String, dynamic>>;
-
-              final cleared = checkpoints.where((c) => text(c['status']).toLowerCase() == 'cleared').length;
-              final activeAlerts = alerts.where((a) => text(a['status']).toUpperCase() == 'ACTIVE').toList();
-              final pendingPasses = invites.where((i) => text(i['status']).toLowerCase().contains('pending')).toList();
-
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  _DutyCard(profile: profile, cleared: cleared, total: checkpoints.length),
-                  const SizedBox(height: 16),
-                  Text('COURIER / VISITOR OTP CLEARANCE', style: AppText.kicker.copyWith(color: AppColors.muted)),
-                  const SizedBox(height: 10),
-                  Panel(
-                    accent: AppColors.amber,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+  Future<void> _admitCourier(BuildContext context, _GateData data) async {
+    final pending = data.deliveries.where((d) => !s(d, 'status').toLowerCase().contains('admit')).toList();
+    if (pending.isEmpty) {
+      toastWarn(context, 'No pre-approved courier waiting at the gate.');
+      return;
+    }
+    await showAppSheet<void>(
+      context,
+      title: 'Courier clearance queue',
+      subtitle: 'Match the gate OTP and admit the parcel.',
+      child: Column(
+        children: pending
+            .map((d) => Padding(
+                  padding: const EdgeInsets.only(bottom: 9),
+                  child: Glass(
+                    padding: const EdgeInsets.all(12),
+                    radius: AppRadius.md,
+                    child: Row(
                       children: [
-                        Row(
-                          children: [
-                            Expanded(
-                              child: TextField(
-                                controller: _otp,
-                                keyboardType: TextInputType.number,
-                                maxLength: 4,
-                                style: AppText.metric.copyWith(fontSize: 22, letterSpacing: 8),
-                                decoration: const InputDecoration(
-                                  counterText: '',
-                                  hintText: '••••',
-                                  labelText: 'Visitor OTP',
-                                ),
-                                onSubmitted: (_) => _verify(),
-                              ),
-                            ),
-                            const SizedBox(width: 10),
-                            AppButton(
-                              label: 'Verify',
-                              icon: Icons.door_sliding_rounded,
-                              busy: _verifying,
-                              colors: AppColors.mintGrad,
-                              onPressed: _verify,
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 6),
-                        Text(
-                          '${pendingPasses.length} pre-approved passes waiting at the gate',
-                          style: AppText.bodySmall.copyWith(fontSize: 11),
-                        ),
-                        for (final pass in pendingPasses.take(3)) ...[
-                          const SizedBox(height: 6),
-                          Row(
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              const Icon(Icons.qr_code_rounded, size: 13, color: AppColors.cyan),
-                              const SizedBox(width: 6),
-                              Expanded(
-                                child: Text(
-                                  '${text(pass['visitor_name'])} · ${text(pass['visitor_type'])} · ${text(pass['unit'])}',
-                                  style: AppText.bodySmall.copyWith(fontSize: 11),
-                                ),
-                              ),
-                              Text(text(pass['otp_code'], '----'), style: AppText.monoStyle.copyWith(fontSize: 11, color: AppColors.cyan)),
+                              Text('${s(d, 'carrier', 'Courier')} → ${s(d, 'unit', '—')}',
+                                  style: AppText.bodyStyle.copyWith(fontWeight: FontWeight.w700, color: AppColors.text, fontSize: 12.5)),
+                              Text('OTP ${s(d, 'passcode', '----')} · ${s(d, 'permission', 'Leave at Gate')}',
+                                  style: AppText.monoStyle.copyWith(fontSize: 10, color: AppColors.violet)),
                             ],
                           ),
-                        ],
+                        ),
+                        GhostButton(
+                          label: 'Admit',
+                          dense: true,
+                          color: AppColors.emerald,
+                          onPressed: () async {
+                            try {
+                              await Api.admitDelivery(s(d, 'id'));
+                              if (context.mounted) Navigator.of(context).pop();
+                              _refresh();
+                              if (mounted) toastOk(this.context, 'Courier admitted at the gate.');
+                            } catch (err) {
+                              if (mounted) toastErr(this.context, '$err');
+                            }
+                          },
+                        ),
                       ],
                     ),
                   ),
-                  const SizedBox(height: 16),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: StatTile(
-                          label: 'Round progress',
-                          value: '$cleared/${checkpoints.length}',
-                          accent: cleared == checkpoints.length ? AppColors.emerald : AppColors.amber,
-                          icon: Icons.route_rounded,
-                          caption: 'Night patrol 00:00 - 06:00',
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: StatTile(
-                          label: 'Active alerts',
-                          value: '${activeAlerts.length}',
-                          accent: activeAlerts.isEmpty ? AppColors.emerald : AppColors.red,
-                          icon: Icons.warning_amber_rounded,
-                          caption: 'Escalated to committee',
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 16),
-                  Text('NFC CHECKPOINT ROUNDS', style: AppText.kicker.copyWith(color: AppColors.muted)),
-                  const SizedBox(height: 10),
-                  for (final cp in checkpoints) ...[
-                    _CheckpointRow(
-                      checkpoint: cp,
-                      busy: _scanning == text(cp['id']),
-                      onScan: () => _scan(text(cp['id'])),
-                    ),
-                    const SizedBox(height: 8),
+                ))
+            .toList(),
+      ),
+    );
+  }
+
+  Future<void> _markExit(dynamic visitor) async {
+    try {
+      await Api.markVisitorExit(s(visitor, 'id'));
+      _refresh();
+      if (mounted) toastOk(context, '${s(visitor, 'visitor_name', 'Visitor')} marked exited.');
+    } catch (err) {
+      if (mounted) toastErr(context, '$err');
+    }
+  }
+}
+
+class _GateData {
+  _GateData({
+    required this.profile,
+    required this.checkpoints,
+    required this.alerts,
+    required this.invites,
+    required this.deliveries,
+    required this.visitors,
+    required this.verifications,
+  });
+
+  final Map<String, dynamic> profile;
+  final List<dynamic> checkpoints;
+  final List<dynamic> alerts;
+  final List<dynamic> invites;
+  final List<dynamic> deliveries;
+  final List<dynamic> visitors;
+  final List<dynamic> verifications;
+}
+
+class _GuardCard extends StatelessWidget {
+  const _GuardCard({
+    required this.profile,
+    required this.onDutyToggle,
+    required this.onDrift,
+    required this.onFaceVerify,
+  });
+
+  final Map<String, dynamic> profile;
+  final VoidCallback onDutyToggle;
+  final VoidCallback onDrift;
+  final VoidCallback onFaceVerify;
+
+  @override
+  Widget build(BuildContext context) {
+    final online = boolOf(profile, 'is_online', true);
+    final inside = boolOf(profile, 'is_within_geofence', true);
+    final photo = s(profile, 'master_photo_url');
+
+    return Glass(
+      padding: const EdgeInsets.all(15),
+      accent: online ? AppColors.emerald : AppColors.amber,
+      glow: true,
+      child: Column(
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 54,
+                height: 54,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: (online ? AppColors.emerald : AppColors.amber).withValues(alpha: 0.5)),
+                  image: photo.isEmpty ? null : DecorationImage(image: NetworkImage(photo), fit: BoxFit.cover),
+                  color: AppColors.surfaceHi,
+                ),
+                child: photo.isEmpty
+                    ? Center(
+                        child: Text(initials(s(profile, 'name', 'Guard')),
+                            style: AppText.monoStyle.copyWith(fontSize: 16, fontWeight: FontWeight.w800, color: AppColors.cyan)))
+                    : null,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(s(profile, 'name', 'Guard'), style: AppText.h3.copyWith(fontSize: 16)),
+                    const SizedBox(height: 2),
+                    Text('${s(profile, 'badge_number', 'SEC-0000')} · ${s(profile, 'duty_shift', 'Shift')}',
+                        style: AppText.monoStyle.copyWith(fontSize: 9.5, color: AppColors.faint)),
+                    const SizedBox(height: 4),
+                    Text(s(profile, 'assigned_gate', 'Gate 02'), style: AppText.bodySmall.copyWith(fontSize: 11)),
                   ],
-                  const SizedBox(height: 8),
-                  Text('INCIDENT LOG', style: AppText.kicker.copyWith(color: AppColors.muted)),
-                  const SizedBox(height: 10),
-                  if (alerts.isEmpty) const EmptyNote('No incidents reported on this shift.'),
-                  for (final alert in alerts.take(8)) ...[
-                    Panel(
-                      accent: text(alert['status']).toUpperCase() == 'ACTIVE' ? AppColors.red : null,
-                      padding: const EdgeInsets.all(13),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              Expanded(
-                                child: Text(
-                                  text(alert['alert_type']).replaceAll('_', ' '),
-                                  style: AppText.h3.copyWith(fontSize: 13),
-                                ),
-                              ),
-                              Pill(text(alert['status'], 'ACTIVE'), color: signalFor(text(alert['status']))),
-                            ],
-                          ),
-                          const SizedBox(height: 6),
-                          Text(
-                            '${text(alert['location'])} · ${text(alert['guard_name'])} · ${text(alert['created_at'])}',
-                            style: AppText.bodySmall.copyWith(fontSize: 11),
-                          ),
-                          if (text(alert['status']).toUpperCase() == 'ACTIVE') ...[
-                            const SizedBox(height: 10),
-                            AppButton(
-                              label: 'Mark resolved',
-                              icon: Icons.check_rounded,
-                              dense: true,
-                              ghost: true,
-                              onPressed: () async {
-                                try {
-                                  await Api.resolveAlert(text(alert['id']));
-                                  if (!mounted) return;
-                                  toast(context, 'Incident marked resolved');
-                                  _reload();
-                                } catch (e) {
-                                  if (!mounted) return;
-                                  toast(context, 'Could not resolve: $e', error: true);
-                                }
-                              },
-                            ),
-                          ],
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                  ],
-                  const SizedBox(height: 12),
-                  AppButton(
-                    label: 'SOS · Raise perimeter alert',
-                    icon: Icons.campaign_rounded,
-                    colors: AppColors.dangerGrad,
-                    expand: true,
-                    onPressed: _panic,
-                  ),
+                ),
+              ),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Pill(online ? 'On duty' : 'Off duty', color: online ? AppColors.emerald : AppColors.amber, dense: true),
+                  const SizedBox(height: 5),
+                  Pill(inside ? 'Geofence ok' : 'Drifted', color: inside ? AppColors.emerald : AppColors.red, dense: true),
                 ],
-              );
-            },
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              StatChip(label: 'GPS', value: '±${numOf(profile, 'distance_from_post_meters', 3).round()}m', color: AppColors.cyan, icon: Icons.my_location_rounded),
+              StatChip(label: 'Face', value: s(profile, 'face_verification_status', 'VERIFIED'), color: AppColors.emerald, icon: Icons.face_rounded),
+              StatChip(label: 'Battery', value: '${numOf(profile, 'battery_level', 90).round()}%', color: AppColors.amber, icon: Icons.battery_5_bar_rounded),
+              StatChip(label: 'Since', value: s(profile, 'shift_started_at', '—'), color: AppColors.violet, icon: Icons.schedule_rounded),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              Expanded(
+                child: GhostButton(
+                  label: online ? 'Mark off duty' : 'Mark on duty',
+                  icon: online ? Icons.logout_rounded : Icons.login_rounded,
+                  color: online ? AppColors.amber : AppColors.emerald,
+                  dense: true,
+                  expand: true,
+                  onPressed: onDutyToggle,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: GhostButton(
+                  label: 'Verify face',
+                  icon: Icons.face_retouching_natural_rounded,
+                  dense: true,
+                  expand: true,
+                  onPressed: onFaceVerify,
+                ),
+              ),
+              const SizedBox(width: 8),
+              GhostButton(
+                label: 'Drift',
+                icon: Icons.gps_off_rounded,
+                color: AppColors.red,
+                dense: true,
+                onPressed: onDrift,
+              ),
+            ],
           ),
         ],
       ),
@@ -296,63 +771,228 @@ class _GateTerminalScreenState extends State<GateTerminalScreen> {
   }
 }
 
-class _DutyCard extends StatelessWidget {
-  const _DutyCard({required this.profile, required this.cleared, required this.total});
-  final Map<String, dynamic> profile;
-  final int cleared;
-  final int total;
+class _VigilanceTimer extends StatefulWidget {
+  const _VigilanceTimer({
+    required this.dueMinutes,
+    required this.lastVerified,
+    required this.status,
+    required this.onVerify,
+  });
+
+  final int dueMinutes;
+  final String lastVerified;
+  final String status;
+  final VoidCallback onVerify;
+
+  @override
+  State<_VigilanceTimer> createState() => _VigilanceTimerState();
+}
+
+class _VigilanceTimerState extends State<_VigilanceTimer> {
+  late int _remaining = widget.dueMinutes * 60;
+  Timer? _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    _timer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted) return;
+      setState(() => _remaining = _remaining > 0 ? _remaining - 1 : 0);
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant _VigilanceTimer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.dueMinutes != widget.dueMinutes) _remaining = widget.dueMinutes * 60;
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
-    final name = text(profile['name'] ?? profile['guard_name'], 'Guard Ram Singh');
-    final badge = text(profile['badge_number'], 'SEC-0891');
-    final gate = text(profile['gate_id'], 'Gate 01');
-    final status = text(profile['duty_status'] ?? profile['status'], 'On Duty');
+    final minutes = (_remaining ~/ 60).toString().padLeft(2, '0');
+    final seconds = (_remaining % 60).toString().padLeft(2, '0');
+    final progress = widget.dueMinutes == 0 ? 0.0 : (_remaining / (widget.dueMinutes * 60)).clamp(0.0, 1.0);
+    final urgent = _remaining < 300;
 
-    return Panel(
-      accent: AppColors.amber,
-      glow: true,
+    return Glass(
+      padding: const EdgeInsets.all(14),
+      accent: urgent ? AppColors.red : AppColors.cyan,
+      child: Row(
+        children: [
+          Ring(
+            value: progress,
+            size: 66,
+            thickness: 6,
+            color: urgent ? AppColors.red : AppColors.cyan,
+            label: '$minutes:$seconds',
+            sub: 'NEXT CHECK',
+          ),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Hourly biometric vigilance check', style: AppText.h3.copyWith(fontSize: 14.5)),
+                const SizedBox(height: 3),
+                Text(
+                  'Guard must re-verify face every hour. Last verified ${widget.lastVerified}.',
+                  style: AppText.bodySmall.copyWith(fontSize: 11, height: 1.45),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          GhostButton(label: 'Verify', icon: Icons.face_rounded, dense: true, onPressed: widget.onVerify, color: urgent ? AppColors.red : AppColors.cyan),
+        ],
+      ),
+    );
+  }
+}
+
+class _RadarPainter extends CustomPainter {
+  _RadarPainter({required this.view, required this.inside});
+  final int view;
+  final bool inside;
+
+  static const _posts = <String, Offset>{
+    'Gate 01': Offset(0.18, 0.72),
+    'Gate 02': Offset(0.32, 0.86),
+    'Tower A': Offset(0.66, 0.30),
+    'Tower B': Offset(0.84, 0.52),
+    'Clubhouse': Offset(0.48, 0.18),
+  };
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = Offset(size.width * 0.32, size.height * 0.86);
+    final radius = math.min(size.width, size.height) * 0.82;
+
+    final bg = Paint()
+      ..shader = RadialGradient(
+        colors: [
+          AppColors.cyan.withValues(alpha: view == 1 ? 0.10 : 0.14),
+          AppColors.inkSoft.withValues(alpha: 0.9),
+        ],
+      ).createShader(Offset.zero & size);
+    canvas.drawRRect(RRect.fromRectAndRadius(Offset.zero & size, const Radius.circular(16)), bg);
+
+    final grid = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1
+      ..color = AppColors.cyan.withValues(alpha: 0.14);
+    for (var i = 1; i <= 4; i++) {
+      canvas.drawCircle(center, radius * i / 4, grid);
+    }
+    for (var a = 0; a < 360; a += 30) {
+      final rad = a * math.pi / 180;
+      canvas.drawLine(center, center + Offset(math.cos(rad), math.sin(rad)) * radius, grid);
+    }
+
+    // sweep
+    final sweep = Paint()
+      ..shader = SweepGradient(
+        colors: [AppColors.cyan.withValues(alpha: 0.0), AppColors.cyan.withValues(alpha: 0.20)],
+        transform: const GradientRotation(-math.pi / 3),
+      ).createShader(Rect.fromCircle(center: center, radius: radius));
+    canvas.drawCircle(center, radius, sweep);
+
+    final link = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.2
+      ..color = AppColors.cyan.withValues(alpha: 0.32);
+    final points = _posts.values.map((p) => Offset(p.dx * size.width, p.dy * size.height)).toList();
+    for (var i = 0; i < points.length; i++) {
+      for (var j = i + 1; j < points.length; j++) {
+        canvas.drawLine(points[i], points[j], link);
+      }
+    }
+
+    // posts
+    var index = 0;
+    for (final entry in _posts.entries) {
+      final pos = Offset(entry.value.dx * size.width, entry.value.dy * size.height);
+      final isGate = entry.key.startsWith('Gate');
+      final color = isGate ? AppColors.emerald : AppColors.violet;
+      canvas.drawCircle(pos, 9, Paint()..color = color.withValues(alpha: 0.18));
+      canvas.drawCircle(pos, 4, Paint()..color = color);
+
+      final label = TextPainter(
+        text: TextSpan(
+          text: entry.key.toUpperCase(),
+          style: TextStyle(
+            fontFamily: AppText.mono,
+            fontSize: 8,
+            letterSpacing: 0.6,
+            color: color.withValues(alpha: 0.95),
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      label.paint(canvas, pos + Offset(-label.width / 2, 11));
+      index++;
+    }
+
+    // guard position
+    final guardColor = inside ? AppColors.cyan : AppColors.red;
+    canvas.drawCircle(center, 20, Paint()..color = guardColor.withValues(alpha: 0.16));
+    canvas.drawCircle(center, 11, Paint()..color = guardColor.withValues(alpha: 0.35));
+    canvas.drawCircle(center, 5.5, Paint()..color = guardColor);
+    canvas.drawCircle(
+      center,
+      26,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.4
+        ..color = guardColor.withValues(alpha: 0.6),
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _RadarPainter old) => old.view != view || old.inside != inside;
+}
+
+class _AlertCard extends StatelessWidget {
+  const _AlertCard({required this.alert, required this.onResolve});
+  final dynamic alert;
+  final VoidCallback onResolve;
+
+  @override
+  Widget build(BuildContext context) {
+    final severity = s(alert, 'severity', 'MEDIUM');
+    final critical = severity.toUpperCase() == 'CRITICAL';
+    return Glass(
+      padding: const EdgeInsets.all(13),
+      accent: critical ? AppColors.red : AppColors.amber,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              Container(
-                width: 42,
-                height: 42,
-                decoration: BoxDecoration(
-                  gradient: const LinearGradient(colors: AppColors.amberGrad),
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: const Icon(Icons.badge_rounded, color: AppColors.ink, size: 21),
-              ),
-              const SizedBox(width: 12),
+              Pill(s(alert, 'alert_type', 'ALERT'), color: critical ? AppColors.red : AppColors.amber, dense: true),
+              const SizedBox(width: 8),
               Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(name, style: AppText.h3.copyWith(fontSize: 15)),
-                    Text('$badge · $gate', style: AppText.monoStyle.copyWith(fontSize: 10, color: AppColors.muted)),
-                  ],
-                ),
-              ),
-              Row(
-                children: [
-                  const LiveDot(color: AppColors.emerald),
-                  const SizedBox(width: 6),
-                  Text(status.toUpperCase(), style: AppText.kicker.copyWith(color: AppColors.emerald, fontSize: 9)),
-                ],
+                child: Text(prettyDateTime(s(alert, 'created_at')),
+                    style: AppText.monoStyle.copyWith(fontSize: 9, color: AppColors.faint), textAlign: TextAlign.right),
               ),
             ],
           ),
-          const SizedBox(height: 14),
-          Meter(value: total == 0 ? 0 : cleared / total, colors: AppColors.mintGrad),
           const SizedBox(height: 8),
+          Text(s(alert, 'description', 'Security incident reported'),
+              style: AppText.bodyStyle.copyWith(fontWeight: FontWeight.w700, color: AppColors.text, fontSize: 13)),
+          const SizedBox(height: 4),
+          Text('${s(alert, 'location', '—')} · ${s(alert, 'guard_name', 'Guard')}',
+              style: AppText.bodySmall.copyWith(fontSize: 11)),
+          const SizedBox(height: 10),
           Row(
             children: [
-              Text('SHIFT ROUND COMPLETION', style: AppText.monoStyle.copyWith(fontSize: 9, color: AppColors.faint)),
-              const Spacer(),
-              Text('${(total == 0 ? 0 : (cleared / total) * 100).round()}%', style: AppText.monoStyle.copyWith(fontSize: 10, color: AppColors.emerald)),
+              GhostButton(label: 'Mark resolved', icon: Icons.check_rounded, dense: true, color: AppColors.emerald, onPressed: onResolve),
             ],
           ),
         ],
@@ -362,53 +1002,45 @@ class _DutyCard extends StatelessWidget {
 }
 
 class _CheckpointRow extends StatelessWidget {
-  const _CheckpointRow({required this.checkpoint, required this.busy, required this.onScan});
-  final Map<String, dynamic> checkpoint;
-  final bool busy;
+  const _CheckpointRow({required this.checkpoint, required this.onScan});
+  final dynamic checkpoint;
   final VoidCallback onScan;
 
   @override
   Widget build(BuildContext context) {
-    final cleared = text(checkpoint['status']).toLowerCase() == 'cleared';
-    final accent = cleared ? AppColors.emerald : AppColors.amber;
-
-    return Panel(
-      padding: const EdgeInsets.all(13),
+    final cleared = s(checkpoint, 'status') == 'cleared';
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
       child: Row(
         children: [
           Container(
-            width: 34,
-            height: 34,
+            width: 30,
+            height: 30,
             decoration: BoxDecoration(
-              color: accent.withValues(alpha: 0.14),
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: accent.withValues(alpha: 0.4)),
+              color: (cleared ? AppColors.emerald : AppColors.amber).withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(9),
+              border: Border.all(color: (cleared ? AppColors.emerald : AppColors.amber).withValues(alpha: 0.3)),
             ),
-            child: Icon(cleared ? Icons.check_rounded : Icons.nfc_rounded, size: 17, color: accent),
+            child: Icon(cleared ? Icons.check_rounded : Icons.radio_button_unchecked_rounded,
+                size: 14, color: cleared ? AppColors.emerald : AppColors.amber),
           ),
-          const SizedBox(width: 11),
+          const SizedBox(width: 10),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('${text(checkpoint['id'])} · ${text(checkpoint['name'])}', style: AppText.h3.copyWith(fontSize: 12.5)),
-                const SizedBox(height: 3),
+                Text(s(checkpoint, 'name', 'Checkpoint'), style: AppText.bodyStyle.copyWith(fontSize: 12, color: AppColors.text)),
                 Text(
-                  cleared
-                      ? 'Cleared ${text(checkpoint['last_scanned_time'])} by ${text(checkpoint['scanned_by'])}'
-                      : '${text(checkpoint['location'])} · ${text(checkpoint['radius_meters'], '25')}m geofence',
-                  style: AppText.bodySmall.copyWith(fontSize: 10.5),
+                  cleared ? 'Cleared ${s(checkpoint, 'last_scanned_time', '')} by ${s(checkpoint, 'scanned_by', 'guard')}' : s(checkpoint, 'location', 'Pending scan'),
+                  style: AppText.bodySmall.copyWith(fontSize: 10),
                 ),
               ],
             ),
           ),
-          const SizedBox(width: 8),
-          AppButton(
-            label: cleared ? 'Re-scan' : 'Scan',
+          GhostButton(
+            label: cleared ? 'Rescan' : 'Scan',
             dense: true,
-            ghost: cleared,
-            busy: busy,
-            colors: cleared ? AppColors.mintGrad : AppColors.amberGrad,
+            color: cleared ? AppColors.cyan : AppColors.amber,
             onPressed: onScan,
           ),
         ],

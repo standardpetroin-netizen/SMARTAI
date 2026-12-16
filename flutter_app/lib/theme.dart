@@ -195,3 +195,44 @@ Color signalFor(String? value) {
   }
   return AppColors.cyan;
 }
+
+/// Gradient + shadow presets used across the terminals.
+class AppGrad {
+  static const cyan = [Color(0xFF22D3EE), Color(0xFF2563EB)];
+  static const mint = [Color(0xFF34D399), Color(0xFF059669)];
+  static const sun = [Color(0xFFFBBF24), Color(0xFFF97316)];
+  static const rose = [Color(0xFFFB7185), Color(0xFFDC2626)];
+  static const violet = [Color(0xFFA78BFA), Color(0xFF6366F1)];
+  static const slate = [Color(0xFF1E293B), Color(0xFF0B1220)];
+
+  static LinearGradient of(List<Color> colors, {double opacity = 1}) => LinearGradient(
+        colors: colors.map((c) => c.withValues(alpha: opacity)).toList(),
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+      );
+
+  /// Subtle page backdrop: ink base with two accent blooms.
+  static const page = LinearGradient(
+    begin: Alignment.topLeft,
+    end: Alignment.bottomRight,
+    colors: [Color(0xFF05070D), Color(0xFF070C16), Color(0xFF04060B)],
+    stops: [0, 0.55, 1],
+  );
+}
+
+class AppShadow {
+  static List<BoxShadow> glow(Color color, {double blur = 26, double opacity = 0.35}) => [
+        BoxShadow(color: color.withValues(alpha: opacity), blurRadius: blur, spreadRadius: -2),
+      ];
+
+  static const lift = [
+    BoxShadow(color: Color(0x66000000), blurRadius: 28, offset: Offset(0, 12)),
+  ];
+}
+
+class AppRadius {
+  static const sm = 12.0;
+  static const md = 16.0;
+  static const lg = 22.0;
+  static const xl = 28.0;
+}

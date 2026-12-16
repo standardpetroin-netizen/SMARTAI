@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 import '../services/api_service.dart';
@@ -12,317 +14,691 @@ class DroneCommandScreen extends StatefulWidget {
 }
 
 class _DroneCommandScreenState extends State<DroneCommandScreen> {
-  late Future<List<dynamic>> _data;
-  bool _dispatching = false;
-  bool _deterring = false;
+  late Future<_DroneData> _future = _load();
+  String _zone = 'North Perimeter & Shrubbery Blindspots';
+  bool _busy = false;
 
-  @override
-  void initState() {
-    super.initState();
-    _data = _load();
-  }
+  static const _zones = [
+    'North Perimeter & Shrubbery Blindspots',
+    'Basement Parking B1 / B2',
+    'Clubhouse Roof & Pool Deck',
+    'Tower C-D Terrace Array',
+    'Back Service Gate & Transformer Yard',
+  ];
 
-  Future<List<dynamic>> _load() async {
+  Future<_DroneData> _load() async {
     final results = await Future.wait([
       Api.droneTelemetry(),
       Api.dronePatrols(),
       Api.droneLogs(),
       Api.droneConnection(),
     ]);
-    return results;
+    return _DroneData(
+      telemetry: asMap(results[0]),
+      patrols: asList(results[1]),
+      logs: asList(results[2]),
+      connection: asMap(results[3]),
+    );
   }
 
-  void _reload() => setState(() => _data = _load());
-
-  Future<void> _dispatch() async {
-    setState(() => _dispatching = true);
-    try {
-      await Api.dispatchDrone();
-      if (!mounted) return;
-      toast(context, 'Rapid dispatch launched · ETA under 5 minutes');
-      _reload();
-    } catch (e) {
-      if (!mounted) return;
-      toast(context, 'Dispatch failed: $e', error: true);
-    } finally {
-      if (mounted) setState(() => _dispatching = false);
-    }
-  }
-
-  Future<void> _deter() async {
-    setState(() => _deterring = true);
-    try {
-      await Api.droneDeterrent();
-      if (!mounted) return;
-      toast(context, 'Strobe + 110dB siren armed on the airframe');
-      _reload();
-    } catch (e) {
-      if (!mounted) return;
-      toast(context, 'Deterrent failed: $e', error: true);
-    } finally {
-      if (mounted) setState(() => _deterring = false);
-    }
-  }
+  void _refresh() => setState(() => _future = _load());
 
   @override
   Widget build(BuildContext context) {
-    return AppShell(
-      kicker: 'Autonomous air sentinel',
-      title: 'Drone command\n& aerial patrol.',
-      subtitle: 'FLIR thermal detection, breach dispatch inside five minutes, strobe deterrence and geo-stamped flight logs.',
+    return TerminalScaffold(
+      kicker: 'Autonomous ATR sentinel',
+      title: 'Drone command',
+      subtitle: 'Live FLIR telemetry, breach dispatch inside five minutes, strobe deterrence and geo-stamped flight logs.',
       onBack: () => Navigator.of(context).pop(),
-      accent: AppColors.violet,
       actions: [
         IconButton(
+          onPressed: _refresh,
+          icon: const Icon(Icons.refresh_rounded, size: 20, color: AppColors.muted),
           tooltip: 'Refresh telemetry',
-          onPressed: _reload,
-          icon: const Icon(Icons.refresh_rounded, size: 19, color: AppColors.muted),
         ),
       ],
-      child: ListView(
-        padding: const EdgeInsets.fromLTRB(18, 0, 18, 30),
-        children: [
-          AsyncView<List<dynamic>>(
-            future: _data,
-            loadingLabel: 'Linking to airframe',
-            onRetry: _reload,
-            builder: (data) {
-              final telemetry = data[0] as Map<String, dynamic>;
-              final patrols = data[1] as List<Map<String, dynamic>>;
-              final logs = data[2] as List<Map<String, dynamic>>;
-              final connection = data[3] as Map<String, dynamic>;
-
-              return Column(
+      body: AsyncView<_DroneData>(
+        future: _future,
+        onRetry: _refresh,
+        builder: (context, data) => Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _TelemetryHero(telemetry: data.telemetry),
+            const SizedBox(height: 12),
+            _FlightControls(
+              busy: _busy,
+              onCommand: (action) => _flightCommand(action),
+              onDeterrent: (strobe, siren) => _deterrent(strobe: strobe, siren: siren),
+              telemetry: data.telemetry,
+            ),
+            const SizedBox(height: 18),
+            const SectionTitle(title: 'Rapid breach dispatch', kicker: 'Mission control', subtitle: 'Launch the sentinel to any blindspot in the township'),
+            Glass(
+              padding: const EdgeInsets.all(14),
+              accent: AppColors.violet,
+              child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  _TelemetryCard(telemetry: telemetry),
+                  AppSelect(label: 'Target zone', value: _zone, options: _zones, onChanged: (v) => setState(() => _zone = v)),
                   const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: AppButton(
-                          label: 'Rapid dispatch',
-                          icon: Icons.rocket_launch_rounded,
-                          busy: _dispatching,
-                          colors: AppColors.violetGrad,
-                          onPressed: _dispatch,
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: AppButton(
-                          label: 'Strobe + siren',
-                          icon: Icons.flashlight_on_rounded,
-                          busy: _deterring,
-                          ghost: true,
-                          onPressed: _deter,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 18),
-                  Text('SCHEDULED PATROLS', style: AppText.kicker.copyWith(color: AppColors.muted)),
-                  const SizedBox(height: 10),
-                  if (patrols.isEmpty) const EmptyNote('No patrol routes configured.'),
-                  for (final p in patrols) ...[
-                    Panel(
-                      padding: const EdgeInsets.all(13),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              Expanded(child: Text(text(p['patrol_name']), style: AppText.h3.copyWith(fontSize: 12.5))),
-                              Pill(text(p['status'], 'Active'), color: signalFor(text(p['status']))),
-                            ],
-                          ),
-                          const SizedBox(height: 6),
-                          Text(
-                            '${text(p['patrol_time'])} · ${text(p['frequency'])} · ${text(p['altitude_m'], '45')}m AGL',
-                            style: AppText.monoStyle.copyWith(fontSize: 10, color: AppColors.muted),
-                          ),
-                          const SizedBox(height: 6),
-                          Text(text(p['flight_path']), style: AppText.bodySmall.copyWith(fontSize: 11)),
-                          const SizedBox(height: 6),
-                          Row(
-                            children: [
-                              const Icon(Icons.sensors_rounded, size: 12, color: AppColors.violet),
-                              const SizedBox(width: 5),
-                              Expanded(
-                                child: Text(text(p['sensor_payload']), style: AppText.bodySmall.copyWith(fontSize: 10.5)),
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                  ],
-                  const SizedBox(height: 8),
-                  Text('FLIGHT AUDIT LOG', style: AppText.kicker.copyWith(color: AppColors.muted)),
-                  const SizedBox(height: 10),
-                  if (logs.isEmpty) const EmptyNote('No missions flown yet.'),
-                  for (final log in logs.take(8)) ...[
-                    Panel(
-                      padding: const EdgeInsets.all(13),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              Expanded(
-                                child: Text(
-                                  text(log['mission_id']),
-                                  style: AppText.monoStyle.copyWith(fontSize: 11, color: AppColors.violet),
-                                ),
-                              ),
-                              Pill(text(log['mission_type'], 'Patrol').replaceAll('_', ' '), color: AppColors.violet),
-                            ],
-                          ),
-                          const SizedBox(height: 7),
-                          Text(
-                            '${text(log['perimeter_zone'])} · ${text(log['start_time'])}',
-                            style: AppText.bodySmall.copyWith(fontSize: 11),
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            '${text(log['duration_seconds'], '0')}s flight · ${text(log['drone_callsign'])} · ${text(log['verification_status'], 'LOGGED').replaceAll('_', ' ')}',
-                            style: AppText.monoStyle.copyWith(fontSize: 9.5, color: AppColors.muted),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                  ],
-                  const SizedBox(height: 8),
-                  Panel(
-                    accent: AppColors.violet,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text('AIRFRAME BINDING', style: AppText.kicker.copyWith(color: AppColors.violet)),
-                        const SizedBox(height: 8),
-                        KeyValueRow(label: 'Manufacturer', value: text(connection['manufacturer'], 'Not paired')),
-                        KeyValueRow(label: 'Model', value: text(connection['modelName'], '—')),
-                        KeyValueRow(label: 'Serial', value: text(connection['serialNumber'], '—'), mono: true),
-                        KeyValueRow(label: 'Protocol', value: text(connection['connectionProtocol'], '—'), mono: true),
-                        KeyValueRow(label: 'Stream', value: text(connection['rtspVideoStreamUrl'], '—'), mono: true),
-                      ],
-                    ),
+                  AppButton(
+                    label: 'Dispatch drone to zone',
+                    icon: Icons.flight_takeoff_rounded,
+                    gradient: AppGrad.violet,
+                    expand: true,
+                    busy: _busy,
+                    onPressed: _busy ? null : () => _dispatch(),
                   ),
                 ],
-              );
+              ),
+            ),
+            const SizedBox(height: 18),
+            SectionTitle(
+              title: 'Scheduled patrols',
+              kicker: 'Nightly flight plan',
+              trailing: Pill('${data.patrols.where((p) => s(p, 'status') == 'Active').length} active', color: AppColors.emerald, dense: true),
+            ),
+            ...data.patrols.map((patrol) => Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: _PatrolCard(patrol: patrol, onToggle: () => _togglePatrol(patrol)),
+                )),
+            const SizedBox(height: 18),
+            SectionTitle(
+              title: 'Flight audit log',
+              kicker: 'Geo-stamped missions',
+              trailing: Pill('${data.logs.length} missions', dense: true, color: AppColors.violet),
+            ),
+            ...data.logs.take(6).map((log) => Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: _FlightLogCard(log: log, onReview: () => _reviewLog(log)),
+                )),
+            const SizedBox(height: 18),
+            const SectionTitle(title: 'Airframe & dock link', kicker: 'Connection'),
+            _ConnectionCard(connection: data.connection, onTest: _testConnection),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _flightCommand(String action) async {
+    setState(() => _busy = true);
+    try {
+      final result = await Api.droneFlightControl(action, zone: _zone);
+      _refresh();
+      if (mounted) toastOk(context, s(result, 'message', 'Flight command $action accepted.'));
+    } catch (err) {
+      if (mounted) toastErr(context, '$err');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _deterrent({required bool strobe, required bool siren}) async {
+    try {
+      final result = await Api.droneDeterrent(strobe: strobe, siren: siren);
+      _refresh();
+      if (mounted) toastOk(context, s(result, 'message', 'Deterrent payload updated.'));
+    } catch (err) {
+      if (mounted) toastErr(context, '$err');
+    }
+  }
+
+  Future<void> _dispatch() async {
+    setState(() => _busy = true);
+    try {
+      final result = await Api.droneDispatch(_zone, 'Manual dispatch from drone command');
+      _refresh();
+      if (mounted) {
+        await showAppSheet<void>(
+          context,
+          title: 'Sentinel launched',
+          subtitle: s(result, 'message', 'Drone en route to the selected zone.'),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              KeyValue(label: 'Mission', value: s(result, 'mission_id', s(result, 'missionId', '—'))),
+              KeyValue(label: 'Zone', value: _zone, mono: false),
+              KeyValue(label: 'Callsign', value: s(asMap(result['telemetry']), 'callsign', 'SKY-SENTINEL-01')),
+              const SizedBox(height: 14),
+              AppButton(label: 'Done', expand: true, onPressed: () => Navigator.of(context).pop()),
+            ],
+          ),
+        );
+      }
+    } catch (err) {
+      if (mounted) toastErr(context, '$err');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _togglePatrol(dynamic patrol) async {
+    final status = s(patrol, 'status', 'Active') == 'Active' ? 'Paused' : 'Active';
+    try {
+      await Api.dronePatrolStatus(s(patrol, 'id'), status);
+      _refresh();
+      if (mounted) toastOk(context, 'Patrol ${status.toLowerCase()}.');
+    } catch (err) {
+      if (mounted) toastErr(context, '$err');
+    }
+  }
+
+  Future<void> _reviewLog(dynamic log) async {
+    final remarks = TextEditingController(text: 'Reviewed and verified by RWA Committee.');
+    final ok = await showAppSheet<bool>(
+      context,
+      title: 'Review flight log',
+      subtitle: '${s(log, 'mission_id', 'Mission')} · ${s(log, 'perimeter_zone', 'Zone')}',
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          AppField(label: 'Committee remarks', controller: remarks, maxLines: 3),
+          const SizedBox(height: 16),
+          AppButton(
+            label: 'Save review',
+            icon: Icons.verified_rounded,
+            expand: true,
+            onPressed: () async {
+              try {
+                await Api.reviewFlightLog(s(log, 'id'), remarks.text.trim());
+                if (context.mounted) Navigator.of(context).pop(true);
+              } catch (err) {
+                if (context.mounted) toastErr(context, '$err');
+              }
             },
           ),
         ],
       ),
     );
+    if (ok == true && mounted) {
+      _refresh();
+      toastOk(context, 'Flight log reviewed and archived.');
+    }
+  }
+
+  Future<void> _testConnection() async {
+    try {
+      final result = await Api.droneConnectTest();
+      if (mounted) {
+        await showAppSheet<void>(
+          context,
+          title: 'Link test',
+          subtitle: s(result, 'message', 'Handshake completed.'),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              KeyValue(label: 'Status', value: s(result, 'connectionStatus', 'ONLINE')),
+              KeyValue(label: 'Latency', value: '${numOf(result, 'pingLatencyMs', 18).round()} ms'),
+              KeyValue(label: 'Signal', value: '${numOf(result, 'signalStrengthPct', 99).round()}%'),
+              const SizedBox(height: 14),
+              AppButton(label: 'Close', expand: true, onPressed: () => Navigator.of(context).pop()),
+            ],
+          ),
+        );
+      }
+    } catch (err) {
+      if (mounted) toastErr(context, '$err');
+    }
   }
 }
 
-class _TelemetryCard extends StatelessWidget {
-  const _TelemetryCard({required this.telemetry});
+class _DroneData {
+  _DroneData({required this.telemetry, required this.patrols, required this.logs, required this.connection});
+  final Map<String, dynamic> telemetry;
+  final List<dynamic> patrols;
+  final List<dynamic> logs;
+  final Map<String, dynamic> connection;
+}
+
+class _TelemetryHero extends StatelessWidget {
+  const _TelemetryHero({required this.telemetry});
   final Map<String, dynamic> telemetry;
 
   @override
   Widget build(BuildContext context) {
-    final status = text(telemetry['status'], 'DOCKED');
-    final battery = number(telemetry['batteryPct'], 0).toDouble();
-    final strobe = telemetry['strobeDeterrentActive'] == true;
-    final siren = telemetry['acousticSirenActive'] == true;
-    final sensors = (telemetry['activeSensors'] as List?)?.map((e) => e.toString()).toList() ?? const <String>[];
+    final battery = numOf(telemetry, 'batteryPct', 0);
+    final status = s(telemetry, 'status', 'DOCKED');
+    final sensors = listOf(telemetry, 'activeSensors');
 
-    return Panel(
+    return Glass(
+      padding: const EdgeInsets.all(16),
       accent: AppColors.violet,
       glow: true,
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              Container(
-                width: 42,
-                height: 42,
-                decoration: BoxDecoration(
-                  gradient: const LinearGradient(colors: AppColors.violetGrad),
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: const Icon(Icons.flight_rounded, color: AppColors.ink, size: 21),
+              Ring(
+                value: battery / 100,
+                size: 72,
+                thickness: 7,
+                color: battery > 40 ? AppColors.emerald : AppColors.amber,
+                label: '${battery.round()}%',
+                sub: 'BATTERY',
               ),
-              const SizedBox(width: 12),
+              const SizedBox(width: 14),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(text(telemetry['callsign'], 'SKY-SENTINEL-01'), style: AppText.h3.copyWith(fontSize: 15)),
-                    Text(text(telemetry['model'], 'Autonomous quadcopter'), style: AppText.bodySmall.copyWith(fontSize: 10.5)),
+                    Text(s(telemetry, 'callsign', 'SKY-SENTINEL-01'), style: AppText.h3.copyWith(fontSize: 16)),
+                    const SizedBox(height: 2),
+                    Text(s(telemetry, 'model', 'AeroGuard Autonomous Quadcopter'),
+                        style: AppText.bodySmall.copyWith(fontSize: 10.5), maxLines: 2),
+                    const SizedBox(height: 7),
+                    Row(
+                      children: [
+                        Pill(status, color: AppColors.violet, dense: true),
+                        const SizedBox(width: 6),
+                        Pill(s(telemetry, 'thermalMode', 'FLIR'), color: AppColors.cyan, dense: true),
+                      ],
+                    ),
                   ],
                 ),
               ),
-              Pill(status.replaceAll('_', ' '), color: signalFor(status)),
             ],
           ),
           const SizedBox(height: 14),
-          Row(
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
             children: [
-              Expanded(child: _Mini(label: 'Battery', value: '${battery.round()}%', accent: battery < 30 ? AppColors.red : AppColors.emerald)),
-              Expanded(child: _Mini(label: 'Altitude', value: '${number(telemetry['altitudeMeters']).toStringAsFixed(0)}m', accent: AppColors.cyan)),
-              Expanded(child: _Mini(label: 'Speed', value: '${number(telemetry['speedKmh']).toStringAsFixed(1)}', accent: AppColors.amber)),
-              Expanded(
-                child: _Mini(
-                  label: 'Deterrent',
-                  value: strobe || siren ? 'ARMED' : 'SAFE',
-                  accent: strobe || siren ? AppColors.red : AppColors.muted,
-                ),
-              ),
+              StatChip(label: 'ALT', value: '${numOf(telemetry, 'altitudeMeters').toStringAsFixed(1)} m', color: AppColors.cyan, icon: Icons.height_rounded),
+              StatChip(label: 'SPD', value: '${numOf(telemetry, 'speedKmh').toStringAsFixed(1)} km/h', color: AppColors.amber, icon: Icons.speed_rounded),
+              StatChip(label: 'ZONE', value: s(telemetry, 'currentZone', 'Dock'), color: AppColors.violet, icon: Icons.place_rounded),
             ],
           ),
           const SizedBox(height: 12),
-          Meter(value: battery / 100, colors: battery < 30 ? AppColors.dangerGrad : AppColors.violetGrad),
-          const SizedBox(height: 12),
-          Row(
-            children: [
-              const Icon(Icons.place_rounded, size: 13, color: AppColors.muted),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Text(
-                  '${text(telemetry['currentZone'], 'Docked')} · ${text(telemetry['latitude'])}°N ${text(telemetry['longitude'])}°E',
-                  style: AppText.bodySmall.copyWith(fontSize: 10.5),
-                ),
+          SizedBox(
+            height: 110,
+            child: CustomPaint(
+              painter: _FlightDeckPainter(
+                altitude: numOf(telemetry, 'altitudeMeters').toDouble(),
+                strobe: boolOf(telemetry, 'strobeDeterrentActive'),
+                siren: boolOf(telemetry, 'acousticSirenActive'),
               ),
-            ],
+              child: const SizedBox.expand(),
+            ),
           ),
-          if (sensors.isNotEmpty) ...[
-            const SizedBox(height: 12),
-            Wrap(
+          const SizedBox(height: 10),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: Wrap(
               spacing: 6,
               runSpacing: 6,
-              children: [
-                for (final s in sensors) Pill(s, color: AppColors.violet),
-              ],
+              children: sensors
+                  .map((sensor) => Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                        decoration: BoxDecoration(
+                          color: AppColors.surfaceHi,
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: AppColors.line),
+                        ),
+                        child: Text('$sensor', style: AppText.monoStyle.copyWith(fontSize: 8.5, color: AppColors.muted)),
+                      ))
+                  .toList(),
             ),
-          ],
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              const Icon(Icons.flight_land_rounded, size: 12, color: AppColors.faint),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(s(telemetry, 'dockStation', 'Autonomous weatherproof dock'),
+                    style: AppText.monoStyle.copyWith(fontSize: 9, color: AppColors.faint), maxLines: 1, overflow: TextOverflow.ellipsis),
+              ),
+            ],
+          ),
         ],
       ),
     );
   }
 }
 
-class _Mini extends StatelessWidget {
-  const _Mini({required this.label, required this.value, required this.accent});
-  final String label;
-  final String value;
-  final Color accent;
+class _FlightDeckPainter extends CustomPainter {
+  _FlightDeckPainter({required this.altitude, required this.strobe, required this.siren});
+  final double altitude;
+  final bool strobe;
+  final bool siren;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final bg = Paint()
+      ..shader = LinearGradient(
+        colors: [AppColors.inkSoft, AppColors.surface.withValues(alpha: 0.9)],
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+      ).createShader(Offset.zero & size);
+    canvas.drawRRect(RRect.fromRectAndRadius(Offset.zero & size, const Radius.circular(14)), bg);
+
+    // horizon lines
+    final grid = Paint()
+      ..color = AppColors.violet.withValues(alpha: 0.12)
+      ..strokeWidth = 1;
+    for (var i = 1; i < 5; i++) {
+      final y = size.height * i / 5;
+      canvas.drawLine(Offset(0, y), Offset(size.width, y), grid);
+    }
+    for (var i = 1; i < 8; i++) {
+      final x = size.width * i / 8;
+      canvas.drawLine(Offset(x, 0), Offset(x, size.height), grid);
+    }
+
+    // drone
+    final center = Offset(size.width * 0.5, size.height * 0.45);
+    final drone = Paint()..color = AppColors.violet;
+    canvas.drawCircle(center, 13, Paint()..color = AppColors.violet.withValues(alpha: 0.18));
+    canvas.drawCircle(center, 6, drone);
+    for (final offset in [const Offset(-16, -8), const Offset(16, -8), const Offset(-16, 8), const Offset(16, 8)]) {
+      canvas.drawLine(center, center + offset, Paint()..color = AppColors.violet.withValues(alpha: 0.7)..strokeWidth = 1.6);
+      canvas.drawCircle(center + offset, 4, Paint()..color = AppColors.cyan.withValues(alpha: 0.85));
+    }
+
+    if (strobe) {
+      canvas.drawCircle(
+        center,
+        26,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.6
+          ..color = AppColors.amber.withValues(alpha: 0.6),
+      );
+    }
+    if (siren) {
+      for (var i = 1; i <= 3; i++) {
+        canvas.drawArc(
+          Rect.fromCircle(center: center, radius: 26 + i * 12),
+          math.pi * 1.15,
+          math.pi * 0.7,
+          false,
+          Paint()
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1.2
+            ..color = AppColors.red.withValues(alpha: 0.35 / i),
+        );
+      }
+    }
+
+    final label = TextPainter(
+      text: TextSpan(
+        text: 'ALT ${altitude.toStringAsFixed(1)} M · FLIR IRONBOW · LIVE LINK',
+        style: TextStyle(
+          fontFamily: AppText.mono,
+          fontSize: 8.5,
+          letterSpacing: 1,
+          color: AppColors.muted,
+          fontWeight: FontWeight.w700,
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    label.paint(canvas, Offset(12, size.height - 18));
+  }
+
+  @override
+  bool shouldRepaint(covariant _FlightDeckPainter old) =>
+      old.altitude != altitude || old.strobe != strobe || old.siren != siren;
+}
+
+class _FlightControls extends StatelessWidget {
+  const _FlightControls({
+    required this.busy,
+    required this.onCommand,
+    required this.onDeterrent,
+    required this.telemetry,
+  });
+
+  final bool busy;
+  final ValueChanged<String> onCommand;
+  final void Function(bool strobe, bool siren) onDeterrent;
+  final Map<String, dynamic> telemetry;
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(label.toUpperCase(), style: AppText.monoStyle.copyWith(fontSize: 8.5, letterSpacing: 1, color: AppColors.faint)),
-        const SizedBox(height: 3),
-        Text(value, style: AppText.h3.copyWith(fontSize: 15, color: accent)),
-      ],
+    final strobe = boolOf(telemetry, 'strobeDeterrentActive');
+    final siren = boolOf(telemetry, 'acousticSirenActive');
+
+    return Glass(
+      padding: const EdgeInsets.all(14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('FLIGHT CONTROL', style: AppText.kicker.copyWith(color: AppColors.faint)),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              GhostButton(label: 'Takeoff patrol', icon: Icons.flight_takeoff_rounded, dense: true, color: AppColors.emerald, onPressed: busy ? null : () => onCommand('TAKEOFF')),
+              GhostButton(label: 'Return home', icon: Icons.home_rounded, dense: true, color: AppColors.cyan, onPressed: busy ? null : () => onCommand('RTH')),
+              GhostButton(label: 'Hold', icon: Icons.pause_rounded, dense: true, color: AppColors.amber, onPressed: busy ? null : () => onCommand('HOVER')),
+              GhostButton(label: 'Land', icon: Icons.flight_land_rounded, dense: true, color: AppColors.violet, onPressed: busy ? null : () => onCommand('LAND')),
+            ],
+          ),
+          const Divider(color: AppColors.lineSoft, height: 24),
+          Text('DETERRENCE PAYLOAD', style: AppText.kicker.copyWith(color: AppColors.faint)),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: _DeterrentTile(
+                  label: 'Strobe',
+                  sub: '12,000 lumen',
+                  active: strobe,
+                  accent: AppColors.amber,
+                  onTap: () => onDeterrent(!strobe, siren),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _DeterrentTile(
+                  label: 'Siren',
+                  sub: '110 dB acoustic',
+                  active: siren,
+                  accent: AppColors.red,
+                  onTap: () => onDeterrent(strobe, !siren),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _DeterrentTile extends StatelessWidget {
+  const _DeterrentTile({
+    required this.label,
+    required this.sub,
+    required this.active,
+    required this.accent,
+    required this.onTap,
+  });
+
+  final String label;
+  final String sub;
+  final bool active;
+  final Color accent;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(13),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+        decoration: BoxDecoration(
+          color: active ? accent.withValues(alpha: 0.14) : AppColors.surfaceHi,
+          borderRadius: BorderRadius.circular(13),
+          border: Border.all(color: active ? accent.withValues(alpha: 0.5) : AppColors.line),
+        ),
+        child: Row(
+          children: [
+            Icon(active ? Icons.flash_on_rounded : Icons.flash_off_rounded, size: 16, color: active ? accent : AppColors.faint),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(label, style: AppText.bodySmall.copyWith(fontSize: 12, fontWeight: FontWeight.w700, color: active ? accent : AppColors.textSoft)),
+                  Text(sub, style: AppText.monoStyle.copyWith(fontSize: 8.5, color: AppColors.faint)),
+                ],
+              ),
+            ),
+            Pill(active ? 'Armed' : 'Off', color: active ? accent : AppColors.faint, dense: true),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _PatrolCard extends StatelessWidget {
+  const _PatrolCard({required this.patrol, required this.onToggle});
+  final dynamic patrol;
+  final VoidCallback onToggle;
+
+  @override
+  Widget build(BuildContext context) {
+    final active = s(patrol, 'status', 'Active') == 'Active';
+    return Glass(
+      padding: const EdgeInsets.all(13),
+      accent: active ? AppColors.emerald : AppColors.amber,
+      radius: AppRadius.md,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(s(patrol, 'patrol_name', 'Patrol'),
+                    style: AppText.bodyStyle.copyWith(fontWeight: FontWeight.w700, color: AppColors.text, fontSize: 12.5)),
+              ),
+              Pill(s(patrol, 'status', 'Active'), color: active ? AppColors.emerald : AppColors.amber, dense: true),
+            ],
+          ),
+          const SizedBox(height: 7),
+          Text(s(patrol, 'flight_path', 'Perimeter route'), style: AppText.bodySmall.copyWith(fontSize: 10.5, height: 1.4)),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 7,
+            runSpacing: 7,
+            children: [
+              StatChip(label: 'Time', value: s(patrol, 'patrol_time', '—'), color: AppColors.cyan, icon: Icons.schedule_rounded),
+              StatChip(label: 'Alt', value: '${numOf(patrol, 'altitude_m').round()} m', color: AppColors.violet, icon: Icons.height_rounded),
+              StatChip(label: 'Next', value: s(patrol, 'next_run', '—'), color: AppColors.amber, icon: Icons.update_rounded),
+            ],
+          ),
+          const SizedBox(height: 10),
+          GhostButton(
+            label: active ? 'Pause patrol' : 'Resume patrol',
+            icon: active ? Icons.pause_rounded : Icons.play_arrow_rounded,
+            dense: true,
+            color: active ? AppColors.amber : AppColors.emerald,
+            onPressed: onToggle,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _FlightLogCard extends StatelessWidget {
+  const _FlightLogCard({required this.log, required this.onReview});
+  final dynamic log;
+  final VoidCallback onReview;
+
+  @override
+  Widget build(BuildContext context) {
+    final status = s(log, 'verification_status', 'REVIEW');
+    final threat = boolOf(log, 'threat_detected');
+    final accent = threat ? AppColors.red : AppColors.emerald;
+
+    return Glass(
+      padding: const EdgeInsets.all(13),
+      accent: accent,
+      radius: AppRadius.md,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Pill(status, color: accent, dense: true),
+              const Spacer(),
+              Text(s(log, 'mission_id', 'MISSION'), style: AppText.monoStyle.copyWith(fontSize: 9, color: AppColors.faint)),
+            ],
+          ),
+          const SizedBox(height: 7),
+          Text(s(log, 'perimeter_zone', 'Zone'), style: AppText.bodyStyle.copyWith(fontWeight: FontWeight.w700, color: AppColors.text, fontSize: 12.5)),
+          const SizedBox(height: 3),
+          Text('${s(log, 'mission_type', 'PATROL')} · ${s(log, 'trigger_source', 'Scheduled')}',
+              style: AppText.bodySmall.copyWith(fontSize: 10.5)),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 7,
+            runSpacing: 7,
+            children: [
+              StatChip(label: 'Dur', value: '${numOf(log, 'duration_seconds').round()}s', color: AppColors.cyan, icon: Icons.timer_rounded),
+              StatChip(label: 'Alt', value: '${numOf(log, 'max_altitude_meters').toStringAsFixed(0)} m', color: AppColors.violet, icon: Icons.height_rounded),
+              StatChip(label: 'Battery', value: '${numOf(log, 'battery_start_pct').round()}→${numOf(log, 'battery_end_pct').round()}%', color: AppColors.amber, icon: Icons.battery_5_bar_rounded),
+            ],
+          ),
+          const SizedBox(height: 9),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  s(log, 'rwa_remarks', 'Awaiting committee review'),
+                  style: AppText.bodySmall.copyWith(fontSize: 10.5, color: AppColors.muted),
+                  maxLines: 2,
+                ),
+              ),
+              GhostButton(label: 'Review', icon: Icons.rate_review_rounded, dense: true, color: AppColors.cyan, onPressed: onReview),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ConnectionCard extends StatelessWidget {
+  const _ConnectionCard({required this.connection, required this.onTest});
+  final Map<String, dynamic> connection;
+  final VoidCallback onTest;
+
+  @override
+  Widget build(BuildContext context) {
+    final connected = boolOf(connection, 'isConnected', true);
+    return Glass(
+      padding: const EdgeInsets.all(14),
+      accent: connected ? AppColors.emerald : AppColors.red,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text('${s(connection, 'manufacturer', 'Autel')} ${s(connection, 'modelName', 'EVO Max 4T')}',
+                    style: AppText.bodyStyle.copyWith(fontWeight: FontWeight.w700, color: AppColors.text, fontSize: 13)),
+              ),
+              Pill(s(connection, 'connectionStatus', 'ONLINE'), color: connected ? AppColors.emerald : AppColors.red, dense: true),
+            ],
+          ),
+          const SizedBox(height: 10),
+          KeyValue(label: 'Serial', value: s(connection, 'serialNumber', '—')),
+          KeyValue(label: 'Protocol', value: s(connection, 'connectionProtocol', '—')),
+          KeyValue(label: 'Firmware', value: s(connection, 'firmwareVersion', '—')),
+          KeyValue(label: 'Latency', value: '${numOf(connection, 'pingLatencyMs', 18).round()} ms · ${numOf(connection, 'signalStrengthPct', 99).round()}% signal'),
+          KeyValue(label: 'Dock', value: s(connection, 'dockStationId', '—')),
+          const SizedBox(height: 12),
+          GhostButton(label: 'Test link', icon: Icons.wifi_tethering_rounded, dense: true, color: AppColors.emerald, onPressed: onTest),
+        ],
+      ),
     );
   }
 }

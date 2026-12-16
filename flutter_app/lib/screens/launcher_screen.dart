@@ -1,9 +1,85 @@
 import 'package:flutter/material.dart';
 
-import '../main.dart';
 import '../services/api_service.dart';
 import '../theme.dart';
 import '../widgets/kit.dart';
+
+class SocietyModule {
+  const SocietyModule({
+    required this.id,
+    required this.title,
+    required this.kicker,
+    required this.blurb,
+    required this.icon,
+    required this.accent,
+    required this.gradient,
+  });
+
+  final String id;
+  final String title;
+  final String kicker;
+  final String blurb;
+  final IconData icon;
+  final Color accent;
+  final List<Color> gradient;
+}
+
+const modules = <SocietyModule>[
+  SocietyModule(
+    id: 'resident',
+    title: 'Resident App',
+    kicker: 'Owner & tenant portal',
+    blurb: 'Utility ledger, 1-tap UPI payment, visitor OTP passes, courier pre-approval, circulars, helpdesk and amenity bookings.',
+    icon: Icons.apartment_rounded,
+    accent: AppColors.cyan,
+    gradient: AppGrad.cyan,
+  ),
+  SocietyModule(
+    id: 'gate',
+    title: 'Gate Security',
+    kicker: 'Guard terminal · Gate 02',
+    blurb: 'Geofenced checkpoint rounds, biometric vigilance checks, OTP intercom, courier clearance, panic dispatch.',
+    icon: Icons.shield_rounded,
+    accent: AppColors.emerald,
+    gradient: AppGrad.mint,
+  ),
+  SocietyModule(
+    id: 'drone',
+    title: 'Drone Command',
+    kicker: 'ATR sentinel',
+    blurb: 'Live FLIR telemetry, rapid breach dispatch, strobe and siren deterrence, nightly patrols, flight audit log.',
+    icon: Icons.flight_rounded,
+    accent: AppColors.violet,
+    gradient: AppGrad.violet,
+  ),
+  SocietyModule(
+    id: 'water',
+    title: 'IoT Water Ops',
+    kicker: 'Sump · overhead · relays',
+    blurb: 'Ultrasonic tank telemetry in litres, motor relay switching, overflow failsafe and operator audit trail.',
+    icon: Icons.water_drop_rounded,
+    accent: AppColors.blue,
+    gradient: AppGrad.cyan,
+  ),
+  SocietyModule(
+    id: 'committee',
+    title: 'Society Admin',
+    kicker: 'RWA committee panel',
+    blurb: 'Collection health, flats directory, dues ledger, SLA helpdesk, notice broadcast, guard shifts, bulk billing.',
+    icon: Icons.groups_rounded,
+    accent: AppColors.amber,
+    gradient: AppGrad.sun,
+  ),
+  SocietyModule(
+    id: 'master',
+    title: 'Master Console',
+    kicker: 'Site admin · cluster',
+    blurb: 'VPS diagnostics, table inventory, ad-hoc SQL studio, full dump export and tenant registry.',
+    icon: Icons.terminal_rounded,
+    accent: AppColors.red,
+    gradient: AppGrad.rose,
+  ),
+];
 
 class LauncherScreen extends StatefulWidget {
   const LauncherScreen({super.key});
@@ -13,365 +89,330 @@ class LauncherScreen extends StatefulWidget {
 }
 
 class _LauncherScreenState extends State<LauncherScreen> {
-  late Future<List<dynamic>> _boot;
+  late Future<_LauncherData> _boot = _load();
 
-  static const modules = <SocietyModule>[
-    SocietyModule(
-      id: 'resident',
-      title: 'Resident Mobile App',
-      kicker: 'Unit A-101 · Owner portal',
-      blurb: 'Maintenance ledger, 1-tap UPI payment, helpdesk tickets, circulars and visitor OTP passes.',
-      icon: Icons.apartment_rounded,
-      accent: AppColors.cyan,
-    ),
-    SocietyModule(
-      id: 'gate',
-      title: 'Smart Gate Security',
-      kicker: 'Gate 01 · Guard terminal',
-      blurb: 'Geofenced checkpoint rounds, courier OTP clearance, panic alerts and duty handover.',
-      icon: Icons.shield_rounded,
-      accent: AppColors.amber,
-    ),
-    SocietyModule(
-      id: 'drone',
-      title: 'Autonomous Drone Command',
-      kicker: 'SKY-SENTINEL-01 · Air sentinel',
-      blurb: 'Live FLIR telemetry, rapid breach dispatch, strobe deterrence and flight audit logs.',
-      icon: Icons.flight_rounded,
-      accent: AppColors.violet,
-    ),
-    SocietyModule(
-      id: 'water',
-      title: 'Automated IoT Water Ops',
-      kicker: 'Sump + overhead · Ultrasonic',
-      blurb: 'Tank levels in litres, pump relay switching, overflow failsafe and operator audit trail.',
-      icon: Icons.water_drop_rounded,
-      accent: Color(0xFF22D3EE),
-    ),
-    SocietyModule(
-      id: 'committee',
-      title: 'Society Admin Panel',
-      kicker: 'RWA committee · Operations',
-      blurb: 'Flats roster, collection health, complaint SLAs, notice broadcasts and staff roster.',
-      icon: Icons.groups_rounded,
-      accent: AppColors.emerald,
-    ),
-    SocietyModule(
-      id: 'master',
-      title: 'Site Admin Master Console',
-      kicker: 'Multi-tenant · Super admin',
-      blurb: 'Cluster diagnostics, table row counts, SQL runner and full database dump export.',
-      icon: Icons.terminal_rounded,
-      accent: Color(0xFF60A5FA),
-    ),
-  ];
-
-  @override
-  void initState() {
-    super.initState();
-    _boot = _load();
-    // Deep links: /app/#/drone, /app/#/gate, /app/#/water, /app/#/committee,
-    // /app/#/master, /app/#/resident open that terminal directly.
-  }
-
-  Future<List<dynamic>> _load() async {
-    final results = await Future.wait([Api.health(), Api.stats()]);
-    return results;
+  Future<_LauncherData> _load() async {
+    final results = await Future.wait([
+      Api.stats(),
+      Api.society(),
+      Api.droneTelemetry(),
+      Api.tanks(),
+      Api.alerts(),
+    ]);
+    return _LauncherData(
+      stats: asMap(results[0]),
+      society: asMap(results[1]),
+      drone: asMap(results[2]),
+      tanks: asList(results[3]),
+      alerts: asList(results[4]),
+    );
   }
 
   void _open(SocietyModule module) {
-    // Named routes keep deep links working: /app/#/drone opens drone command.
     Navigator.of(context).pushNamed('/${module.id}');
   }
 
   @override
   Widget build(BuildContext context) {
-    final width = MediaQuery.of(context).size.width;
-    final wide = width >= 980;
-    final columns = wide ? 3 : (width >= 680 ? 2 : 1);
-    final gap = wide ? 16.0 : 12.0;
-    final cardWidth = (MediaQuery.of(context).size.width.clamp(0, wide ? 1180 : 720) -
-            (wide ? 56 : 36) -
-            gap * (columns - 1)) /
-        columns;
-
     return Scaffold(
       backgroundColor: AppColors.ink,
-      body: Stack(
-        children: [
-          Positioned.fill(
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: RadialGradient(
-                  center: const Alignment(-0.8, -1.1),
-                  radius: 1.5,
-                  colors: [AppColors.cyan.withValues(alpha: 0.18), AppColors.ink],
+      body: AppBackdrop(
+        child: SafeArea(
+          child: RefreshIndicator(
+            color: AppColors.cyan,
+            backgroundColor: AppColors.surfaceHi,
+            onRefresh: () async => setState(() => _boot = _load()),
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(18, 18, 18, 34),
+              children: [
+                const _BrandBar(),
+                const SizedBox(height: 26),
+                const Text('One app.\nEvery society terminal.', style: AppText.h1),
+                const SizedBox(height: 14),
+                Text(
+                  'Residents, gate security, autonomous drone command, IoT water operations, the RWA committee panel '
+                  'and the master console — a single installable app, live against the same SQL ledger as your society website.',
+                  style: AppText.bodyStyle.copyWith(height: 1.6, color: AppColors.muted),
                 ),
-              ),
-            ),
-          ),
-          SafeArea(
-            child: RefreshIndicator(
-              color: AppColors.cyan,
-              backgroundColor: AppColors.surfaceHi,
-              onRefresh: () async {
-                setState(() => _boot = _load());
-                await _boot;
-              },
-              child: ListView(
-                physics: const AlwaysScrollableScrollPhysics(),
-                padding: EdgeInsets.symmetric(horizontal: wide ? 28 : 18, vertical: 18),
-                children: [
-                  Center(
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 1180),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          _BrandBar(),
-                          const SizedBox(height: 22),
-                          Text('SMART LIVING OS · ALL TERMINALS', style: AppText.kicker),
-                          const SizedBox(height: 10),
-                          Text(
-                            'One app.\nEvery society terminal.',
-                            style: AppText.h1.copyWith(fontSize: wide ? 46 : 32),
-                          ),
-                          const SizedBox(height: 12),
-                          ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 640),
-                            child: Text(
-                              'Residents, gate security, autonomous drone command, IoT water operations, the RWA committee panel and the master console — one installable app, live against the same SQL ledger as your society website.',
-                              style: AppText.bodyStyle.copyWith(fontSize: wide ? 14.5 : 13),
-                            ),
-                          ),
-                          const SizedBox(height: 20),
-                          AsyncView<List<dynamic>>(
-                            future: _boot,
-                            onRetry: () => setState(() => _boot = _load()),
-                            builder: (data) {
-                              final health = data[0] as Map<String, dynamic>;
-                              final stats = data[1] as Map<String, dynamic>;
-                              return _LiveStrip(health: health, stats: stats);
-                            },
-                          ),
-                          const SizedBox(height: 24),
-                          Row(
-                            children: [
-                              Expanded(child: Text('CHOOSE A TERMINAL', style: AppText.kicker.copyWith(color: AppColors.muted))),
-                              Text('$columns · GRID', style: AppText.monoStyle.copyWith(fontSize: 9.5, color: AppColors.faint)),
-                            ],
-                          ),
-                          const SizedBox(height: 12),
-                          Wrap(
-                            spacing: gap,
-                            runSpacing: gap,
-                            children: [
-                              for (final module in modules)
-                                SizedBox(
-                                  width: cardWidth,
-                                  child: _ModuleCard(module: module, onTap: () => _open(module)),
-                                ),
-                            ],
-                          ),
-                          const SizedBox(height: 26),
-                          const _FooterNote(),
-                          const SizedBox(height: 30),
-                        ],
+                const SizedBox(height: 20),
+                AsyncView<_LauncherData>(
+                  future: _boot,
+                  onRetry: () => setState(() => _boot = _load()),
+                  loading: const LoadingBlock(height: 90),
+                  builder: (context, data) => _LiveStrip(data: data),
+                ),
+                const SizedBox(height: 28),
+                Row(
+                  children: [
+                    Text('CHOOSE A TERMINAL', style: AppText.kicker.copyWith(color: AppColors.faint)),
+                    const SizedBox(width: 10),
+                    const Expanded(child: Divider(color: AppColors.lineSoft, height: 1)),
+                    const SizedBox(width: 10),
+                    Text('06 LIVE', style: AppText.monoStyle.copyWith(fontSize: 9.5, color: AppColors.cyan)),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                LayoutBuilder(builder: (context, constraints) {
+                  final wide = constraints.maxWidth > 720;
+                  return Wrap(
+                    spacing: 12,
+                    runSpacing: 12,
+                    children: modules.map((module) {
+                      final width = wide ? (constraints.maxWidth - 12) / 2 : constraints.maxWidth;
+                      return SizedBox(width: width, child: _ModuleCard(module: module, onTap: () => _open(module)));
+                    }).toList(),
+                  );
+                }),
+                const SizedBox(height: 26),
+                Glass(
+                  padding: const EdgeInsets.all(15),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Icon(Icons.hub_rounded, size: 16, color: AppColors.cyan),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          'Every terminal writes to the same society ledger on smartaisociety.com. '
+                          'Guard, drone, water and committee actions are audit logged in SQL.',
+                          style: AppText.bodySmall.copyWith(fontSize: 11.5, height: 1.5),
+                        ),
                       ),
-                    ),
+                    ],
                   ),
-                ],
-              ),
+                ),
+                const SizedBox(height: 16),
+                Center(
+                  child: Text(
+                    'smartaisociety · Smart Living OS · v2.0',
+                    style: AppText.monoStyle.copyWith(fontSize: 9.5, color: AppColors.faint, letterSpacing: 1),
+                  ),
+                ),
+              ],
             ),
           ),
-        ],
+        ),
       ),
     );
   }
 }
 
+class _LauncherData {
+  _LauncherData({required this.stats, required this.society, required this.drone, required this.tanks, required this.alerts});
+  final Map<String, dynamic> stats;
+  final Map<String, dynamic> society;
+  final Map<String, dynamic> drone;
+  final List<dynamic> tanks;
+  final List<dynamic> alerts;
+
+  num get pending => numOf(asMap(stats['invoices']), 'pending_amount');
+  num get collected => numOf(asMap(stats['invoices']), 'collected_amount');
+  int get flats => numOf(stats, 'total_residents').toInt();
+  int get openTickets => numOf(asMap(stats['complaints']), 'open_count').toInt();
+  int get visitorsInside => numOf(stats, 'visitors_inside').toInt();
+  num get waterAvg => numOf(stats, 'water_avg_percentage');
+  int get activeAlerts => alerts.where((a) => s(a, 'status') == 'ACTIVE').length;
+  num get battery => numOf(drone, 'batteryPct');
+  String get droneStatus => s(drone, 'status', 'OFFLINE');
+  String get societyName => s(society, 'name', 'Palm Greens Residency RWA');
+  String get emblem => s(society, 'logo_emblem', 'PG');
+}
+
 class _BrandBar extends StatelessWidget {
+  const _BrandBar();
+
   @override
   Widget build(BuildContext context) {
     return Row(
       children: [
         Container(
-          width: 40,
-          height: 40,
+          width: 42,
+          height: 42,
           decoration: BoxDecoration(
-            gradient: const LinearGradient(colors: AppColors.cyanGrad),
-            borderRadius: BorderRadius.circular(12),
-            boxShadow: [
-              BoxShadow(color: AppColors.cyan.withValues(alpha: 0.45), blurRadius: 18, offset: const Offset(0, 6)),
+            gradient: AppGrad.of(AppGrad.cyan),
+            borderRadius: BorderRadius.circular(13),
+            boxShadow: AppShadow.glow(AppColors.cyan, blur: 22, opacity: 0.4),
+          ),
+          child: const Icon(Icons.apartment_rounded, size: 22, color: Color(0xFF04121A)),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('smartaisociety', style: AppText.h3.copyWith(fontSize: 16, letterSpacing: -0.3)),
+              Text('SMART LIVING OS', style: AppText.monoStyle.copyWith(fontSize: 8.5, letterSpacing: 2, color: AppColors.faint)),
             ],
           ),
-          child: const Icon(Icons.blur_on_rounded, color: AppColors.ink, size: 22),
         ),
-        const SizedBox(width: 11),
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('smartaisociety', style: AppText.h3.copyWith(fontSize: 15)),
-            Text('Smart Living OS', style: AppText.monoStyle.copyWith(fontSize: 9.5, letterSpacing: 1.4, color: AppColors.muted)),
-          ],
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          decoration: BoxDecoration(
+            color: AppColors.emerald.withValues(alpha: 0.12),
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(color: AppColors.emerald.withValues(alpha: 0.35)),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const PulseDot(size: 6),
+              const SizedBox(width: 6),
+              Text('LIVE', style: AppText.monoStyle.copyWith(fontSize: 9, fontWeight: FontWeight.w800, color: AppColors.emerald)),
+            ],
+          ),
         ),
-        const Spacer(),
-        const Pill('Live', color: AppColors.emerald, icon: Icons.sensors_rounded),
       ],
     );
   }
 }
 
 class _LiveStrip extends StatelessWidget {
-  const _LiveStrip({required this.health, required this.stats});
-  final Map<String, dynamic> health;
-  final Map<String, dynamic> stats;
+  const _LiveStrip({required this.data});
+  final _LauncherData data;
 
   @override
   Widget build(BuildContext context) {
-    final invoices = (stats['invoices'] as Map?)?.cast<String, dynamic>() ?? const {};
-    final complaints = (stats['complaints'] as Map?)?.cast<String, dynamic>() ?? const {};
-    final tables = (health['tables'] as Map?)?.cast<String, dynamic>() ?? const {};
-
-    final tiles = <Widget>[
-      StatTile(
-        label: 'SQL engine',
-        value: text(health['production_ready']) == 'true' ? 'Online' : 'Ready',
-        icon: Icons.storage_rounded,
-        caption: '${tables['residents_count'] ?? 0} flats · ${tables['tanks_count'] ?? 0} tanks synced',
-        accent: AppColors.emerald,
+    return Glass(
+      padding: const EdgeInsets.all(15),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 30,
+                height: 30,
+                decoration: BoxDecoration(
+                  color: AppColors.cyan.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: AppColors.cyan.withValues(alpha: 0.3)),
+                ),
+                alignment: Alignment.center,
+                child: Text(data.emblem, style: AppText.monoStyle.copyWith(fontSize: 11, fontWeight: FontWeight.w800, color: AppColors.cyan)),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(data.societyName, style: AppText.bodyStyle.copyWith(fontWeight: FontWeight.w700, color: AppColors.text, fontSize: 13)),
+                    Text('SQL LEDGER · LIVE SYNC', style: AppText.monoStyle.copyWith(fontSize: 8.5, letterSpacing: 1.2, color: AppColors.faint)),
+                  ],
+                ),
+              ),
+              if (data.activeAlerts > 0) Pill('${data.activeAlerts} alert', color: AppColors.red, dense: true),
+            ],
+          ),
+          const SizedBox(height: 14),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              StatChip(label: 'Flats', value: '${data.flats}', color: AppColors.cyan, icon: Icons.home_work_rounded),
+              StatChip(label: 'Pending', value: compactMoney(data.pending), color: AppColors.amber, icon: Icons.receipt_long_rounded),
+              StatChip(label: 'Tickets', value: '${data.openTickets} open', color: AppColors.red, icon: Icons.support_agent_rounded),
+              StatChip(label: 'Inside', value: '${data.visitorsInside}', color: AppColors.violet, icon: Icons.directions_walk_rounded),
+              StatChip(label: 'Water', value: '${data.waterAvg.round()}%', color: AppColors.blue, icon: Icons.water_drop_rounded),
+              StatChip(label: 'Drone', value: '${data.battery.round()}%', color: AppColors.emerald, icon: Icons.flight_rounded),
+            ],
+          ),
+        ],
       ),
-      StatTile(
-        label: 'Pending dues',
-        value: inr(number(invoices['pending_amount'])),
-        icon: Icons.receipt_long_rounded,
-        caption: '${invoices['pending_count'] ?? 0} open invoices',
-        accent: AppColors.amber,
-      ),
-      StatTile(
-        label: 'Open tickets',
-        value: text(complaints['open_count'], '0'),
-        icon: Icons.build_rounded,
-        caption: '${complaints['resolved_count'] ?? 0} resolved this cycle',
-        accent: AppColors.cyan,
-      ),
-      StatTile(
-        label: 'Visitors inside',
-        value: text(stats['visitors_inside'], '0'),
-        icon: Icons.door_front_door_rounded,
-        caption: 'Water avg ${text(stats['water_avg_percentage'], '0')}%',
-        accent: AppColors.violet,
-      ),
-    ];
-
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final columns = constraints.maxWidth >= 760 ? 4 : 2;
-        final gap = 10.0;
-        final w = (constraints.maxWidth - gap * (columns - 1)) / columns;
-        return Wrap(
-          spacing: gap,
-          runSpacing: gap,
-          children: [for (final t in tiles) SizedBox(width: w, child: t)],
-        );
-      },
     );
   }
 }
 
-class _ModuleCard extends StatefulWidget {
+class _ModuleCard extends StatelessWidget {
   const _ModuleCard({required this.module, required this.onTap});
   final SocietyModule module;
   final VoidCallback onTap;
 
   @override
-  State<_ModuleCard> createState() => _ModuleCardState();
-}
-
-class _ModuleCardState extends State<_ModuleCard> {
-  bool _hover = false;
-
-  @override
   Widget build(BuildContext context) {
-    final m = widget.module;
-    return MouseRegion(
-      onEnter: (_) => setState(() => _hover = true),
-      onExit: (_) => setState(() => _hover = false),
-      cursor: SystemMouseCursors.click,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 160),
-        transform: Matrix4.translationValues(0, _hover ? -3 : 0, 0),
-        child: Panel(
-          accent: _hover ? m.accent : null,
-          glow: _hover,
-          onTap: widget.onTap,
-          padding: const EdgeInsets.all(16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Container(
-                    width: 38,
-                    height: 38,
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(colors: [m.accent, m.accent.withValues(alpha: 0.55)]),
-                      borderRadius: BorderRadius.circular(11),
-                      boxShadow: [
-                        BoxShadow(color: m.accent.withValues(alpha: 0.35), blurRadius: 14, offset: const Offset(0, 5)),
-                      ],
-                    ),
-                    child: Icon(m.icon, size: 19, color: AppColors.ink),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text(
-                      m.title,
-                      style: AppText.h3.copyWith(fontSize: 14.5),
-                      maxLines: 2,
-                    ),
-                  ),
-                  Icon(Icons.arrow_outward_rounded, size: 16, color: m.accent),
-                ],
-              ),
-              const SizedBox(height: 12),
-              Text(m.kicker.toUpperCase(), style: AppText.kicker.copyWith(color: m.accent, fontSize: 9)),
-              const SizedBox(height: 8),
-              Text(m.blurb, style: AppText.bodySmall.copyWith(height: 1.5)),
-              const SizedBox(height: 14),
-              Row(
-                children: [
-                  Container(width: 6, height: 6, decoration: BoxDecoration(color: m.accent, shape: BoxShape.circle)),
-                  const SizedBox(width: 6),
-                  Text('OPEN TERMINAL', style: AppText.monoStyle.copyWith(fontSize: 9, letterSpacing: 1.2, color: AppColors.muted)),
-                ],
-              ),
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(AppRadius.lg),
+      child: Container(
+        padding: const EdgeInsets.all(16),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(AppRadius.lg),
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [
+              module.accent.withValues(alpha: 0.16),
+              AppColors.surface.withValues(alpha: 0.94),
+              AppColors.inkSoft,
             ],
+            stops: const [0, 0.55, 1],
           ),
+          border: Border.all(color: module.accent.withValues(alpha: 0.26)),
+          boxShadow: [
+            const BoxShadow(color: Color(0x66000000), blurRadius: 24, offset: Offset(0, 14)),
+            BoxShadow(color: module.accent.withValues(alpha: 0.14), blurRadius: 30, spreadRadius: -8),
+          ],
         ),
-      ),
-    );
-  }
-}
-
-class _FooterNote extends StatelessWidget {
-  const _FooterNote();
-
-  @override
-  Widget build(BuildContext context) {
-    return Panel(
-      padding: const EdgeInsets.all(14),
-      child: Row(
-        children: [
-          const Icon(Icons.lock_outline_rounded, size: 15, color: AppColors.emerald),
-          const SizedBox(width: 9),
-          Expanded(
-            child: Text(
-              'Every terminal writes to the same society ledger on smartaisociety.com. Guard, drone and water actions are audit logged.',
-              style: AppText.bodySmall.copyWith(fontSize: 11.5),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Container(
+                  width: 42,
+                  height: 42,
+                  decoration: BoxDecoration(
+                    gradient: AppGrad.of(module.gradient),
+                    borderRadius: BorderRadius.circular(13),
+                    boxShadow: AppShadow.glow(module.accent, blur: 18, opacity: 0.35),
+                  ),
+                  child: Icon(module.icon, size: 20, color: const Color(0xFF04121A)),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(module.title, style: AppText.h3.copyWith(fontSize: 16)),
+                      const SizedBox(height: 2),
+                      Text(
+                        module.kicker.toUpperCase(),
+                        style: AppText.monoStyle.copyWith(fontSize: 8.5, letterSpacing: 1.1, color: module.accent),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ],
+                  ),
+                ),
+              ],
             ),
-          ),
-        ],
+            const SizedBox(height: 12),
+            Text(module.blurb, style: AppText.bodySmall.copyWith(height: 1.5, fontSize: 11.5)),
+            const SizedBox(height: 14),
+            Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: module.accent.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(color: module.accent.withValues(alpha: 0.32)),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        'OPEN TERMINAL',
+                        style: AppText.monoStyle.copyWith(fontSize: 9, letterSpacing: 0.8, fontWeight: FontWeight.w800, color: module.accent),
+                      ),
+                      const SizedBox(width: 5),
+                      Icon(Icons.arrow_forward_rounded, size: 11, color: module.accent),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
       ),
     );
   }

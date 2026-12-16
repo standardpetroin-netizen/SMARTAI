@@ -3,6 +3,73 @@ import 'package:flutter/material.dart';
 import '../services/api_service.dart';
 import '../theme.dart';
 import '../widgets/kit.dart';
+import 'admin/dues_tab.dart';
+import 'admin/flats_tab.dart';
+import 'admin/helpdesk_tab.dart';
+import 'admin/notices_tab.dart';
+import 'admin/overview_tab.dart';
+import 'admin/security_tab.dart';
+import 'admin/shifts_tab.dart';
+import 'admin/water_tab.dart';
+
+class AdminData {
+  AdminData({
+    required this.society,
+    required this.stats,
+    required this.residents,
+    required this.invoices,
+    required this.complaints,
+    required this.notices,
+    required this.alerts,
+    required this.roster,
+    required this.verifications,
+    required this.shifts,
+    required this.checkpoints,
+    required this.staff,
+    required this.tanks,
+    required this.pumps,
+    required this.audit,
+    required this.drone,
+    required this.dronePatrols,
+    required this.droneLogs,
+    required this.visitors,
+  });
+
+  final Map<String, dynamic> society;
+  final Map<String, dynamic> stats;
+  final List<dynamic> residents;
+  final List<dynamic> invoices;
+  final List<dynamic> complaints;
+  final List<dynamic> notices;
+  final List<dynamic> alerts;
+  final List<dynamic> roster;
+  final List<dynamic> verifications;
+  final List<dynamic> shifts;
+  final List<dynamic> checkpoints;
+  final List<dynamic> staff;
+  final List<dynamic> tanks;
+  final List<dynamic> pumps;
+  final List<dynamic> audit;
+  final Map<String, dynamic> drone;
+  final List<dynamic> dronePatrols;
+  final List<dynamic> droneLogs;
+  final List<dynamic> visitors;
+
+  num get collected => numOf(asMap(stats['invoices']), 'collected_amount');
+  num get pending => numOf(asMap(stats['invoices']), 'pending_amount');
+  num get billed => collected + pending;
+  num get efficiency => billed == 0 ? 0 : collected / billed * 100;
+  int get flats => numOf(stats, 'total_residents').toInt();
+  int get owners => residents.where((r) => s(r, 'resident_type') == 'Owner').length;
+  int get tenants => residents.where((r) => s(r, 'resident_type') == 'Tenant').length;
+  int get openTickets => complaints.where((c) => s(c, 'status') == 'Open').length;
+  int get inProgress => complaints.where((c) => s(c, 'status') == 'In Progress').length;
+  int get resolved => complaints.where((c) => s(c, 'status') == 'Resolved').length;
+  num get waterAvg => numOf(stats, 'water_avg_percentage');
+  int get visitorsInside => numOf(stats, 'visitors_inside').toInt();
+  List<dynamic> get activeAlerts => alerts.where((a) => s(a, 'status') == 'ACTIVE').toList();
+  List<dynamic> get pendingInvoices => invoices.where((i) => s(i, 'status') != 'Paid').toList();
+}
 
 class SocietyAdminScreen extends StatefulWidget {
   const SocietyAdminScreen({super.key});
@@ -12,404 +79,286 @@ class SocietyAdminScreen extends StatefulWidget {
 }
 
 class _SocietyAdminScreenState extends State<SocietyAdminScreen> {
-  late Future<List<dynamic>> _data;
-  final _search = TextEditingController();
-  String _query = '';
+  static const _tabs = [
+    'Overview',
+    'Flats',
+    'Dues',
+    'Helpdesk',
+    'Notices',
+    'Security',
+    'Shifts',
+    'Water',
+    'Drone',
+  ];
 
-  @override
-  void initState() {
-    super.initState();
-    _data = _load();
-    _search.addListener(() => setState(() => _query = _search.text.trim().toLowerCase()));
-  }
+  int _tab = 0;
+  late Future<AdminData> _future = _load();
 
-  @override
-  void dispose() {
-    _search.dispose();
-    super.dispose();
-  }
-
-  Future<List<dynamic>> _load() async {
+  Future<AdminData> _load() async {
     final results = await Future.wait([
+      Api.society(),
       Api.stats(),
       Api.residents(),
       Api.invoices(),
       Api.complaints(),
+      Api.notices(),
+      Api.alerts(),
+      Api.guardRoster(),
+      Api.guardVerifications(),
+      Api.guardShifts(),
+      Api.checkpoints(),
       Api.staff(),
+      Api.tanks(),
+      Api.pumps(),
+      Api.waterAudit(),
+      Api.droneTelemetry(),
+      Api.dronePatrols(),
+      Api.droneLogs(),
+      Api.visitors(),
     ]);
-    return results;
-  }
-
-  void _reload() => setState(() => _data = _load());
-
-  Future<void> _broadcast() async {
-    final title = TextEditingController();
-    final content = TextEditingController();
-    String category = 'Maintenance';
-    String priority = 'Normal';
-
-    final sent = await showAppSheet<bool>(
-      context: context,
-      kicker: 'Notice broadcast',
-      title: 'Publish a circular',
-      child: StatefulBuilder(
-        builder: (context, setSheet) => Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            TextField(controller: title, decoration: appField('Notice title', hint: 'Borewell motor servicing')),
-            const SizedBox(height: 12),
-            TextField(
-              controller: content,
-              maxLines: 3,
-              decoration: appField('Message', hint: 'Scheduled maintenance on Sunday 10 AM to 1 PM.'),
-            ),
-            const SizedBox(height: 14),
-            Text('CATEGORY', style: AppText.kicker.copyWith(color: AppColors.muted)),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                for (final c in ['Maintenance', 'Security', 'Finance', 'Event'])
-                  GestureDetector(
-                    onTap: () => setSheet(() => category = c),
-                    child: Pill(c, color: category == c ? AppColors.emerald : AppColors.faint, solid: category == c),
-                  ),
-              ],
-            ),
-            const SizedBox(height: 14),
-            Text('PRIORITY', style: AppText.kicker.copyWith(color: AppColors.muted)),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              children: [
-                for (final p in ['Normal', 'High'])
-                  GestureDetector(
-                    onTap: () => setSheet(() => priority = p),
-                    child: Pill(
-                      p,
-                      color: p == priority ? (p == 'High' ? AppColors.amber : AppColors.emerald) : AppColors.faint,
-                      solid: p == priority,
-                    ),
-                  ),
-              ],
-            ),
-            const SizedBox(height: 20),
-            AppButton(
-              label: 'Broadcast to all flats',
-              icon: Icons.campaign_rounded,
-              expand: true,
-              onPressed: () async {
-                if (title.text.trim().isEmpty || content.text.trim().isEmpty) return;
-                await Api.postNotice(
-                  title: title.text.trim(),
-                  content: content.text.trim(),
-                  category: category,
-                  priority: priority,
-                );
-                if (context.mounted) Navigator.of(context).pop(true);
-              },
-            ),
-          ],
-        ),
-      ),
+    return AdminData(
+      society: asMap(results[0]),
+      stats: asMap(results[1]),
+      residents: asList(results[2]),
+      invoices: asList(results[3]),
+      complaints: asList(results[4]),
+      notices: asList(results[5]),
+      alerts: asList(results[6]),
+      roster: asList(results[7]),
+      verifications: asList(results[8]),
+      shifts: asList(results[9]),
+      checkpoints: asList(results[10]),
+      staff: asList(results[11]),
+      tanks: asList(results[12]),
+      pumps: asList(results[13]),
+      audit: asList(results[14]),
+      drone: asMap(results[15]),
+      dronePatrols: asList(results[16]),
+      droneLogs: asList(results[17]),
+      visitors: asList(results[18]),
     );
-
-    if (sent == true) {
-      _reload();
-      if (mounted) toast(context, 'Circular broadcast to every flat');
-    }
   }
 
-  Future<void> _setStatus(Map<String, dynamic> complaint, String status) async {
-    try {
-      await Api.setComplaintStatus(text(complaint['id']), status);
-      if (!mounted) return;
-      toast(context, 'Ticket moved to $status');
-      _reload();
-    } catch (e) {
-      if (!mounted) return;
-      toast(context, 'Update failed: $e', error: true);
-    }
-  }
+  void _refresh() => setState(() => _future = _load());
 
   @override
   Widget build(BuildContext context) {
-    return AppShell(
-      kicker: 'RWA committee · Operations',
-      title: 'Society control\nroom.',
-      subtitle: 'Collection health, flats roster, complaint SLAs and notice broadcasts for the managing committee.',
+    return TerminalScaffold(
+      kicker: 'RWA committee · ERP command',
+      title: 'Society admin panel',
+      subtitle: 'Collection health, flats directory, dues ledger, SLA helpdesk, circulars, guard shifts, water and drone operations.',
       onBack: () => Navigator.of(context).pop(),
-      accent: AppColors.emerald,
-      actions: [
-        IconButton(
-          tooltip: 'Refresh',
-          onPressed: _reload,
-          icon: const Icon(Icons.refresh_rounded, size: 19, color: AppColors.muted),
-        ),
-      ],
-      child: ListView(
-        padding: const EdgeInsets.fromLTRB(18, 0, 18, 30),
+      maxWidth: 1240,
+      headerExtra: AsyncView<AdminData>(
+        future: _future,
+        onRetry: _refresh,
+        loading: const SizedBox.shrink(),
+        builder: (context, data) => _SocietyHeader(data: data, onRefresh: _refresh, onOpenTab: (i) => setState(() => _tab = i)),
+      ),
+      body: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          AsyncView<List<dynamic>>(
-            future: _data,
-            onRetry: _reload,
-            builder: (data) {
-              final stats = data[0] as Map<String, dynamic>;
-              final residents = data[1] as List<Map<String, dynamic>>;
-              final invoices = data[2] as List<Map<String, dynamic>>;
-              final complaints = data[3] as List<Map<String, dynamic>>;
-              final staff = data[4] as List<Map<String, dynamic>>;
-
-              final inv = (stats['invoices'] as Map?)?.cast<String, dynamic>() ?? const {};
-              final comp = (stats['complaints'] as Map?)?.cast<String, dynamic>() ?? const {};
-              final collected = number(inv['collected_amount']);
-              final pending = number(inv['pending_amount']);
-              final total = collected + pending;
-              final ratio = total == 0 ? 0.0 : collected / total;
-
-              final filtered = _query.isEmpty
-                  ? residents
-                  : residents
-                      .where((r) =>
-                          '${text(r['unit'])} ${text(r['owner_name'])} ${text(r['phone'])}'
-                              .toLowerCase()
-                              .contains(_query))
-                      .toList();
-
-              final openTickets = complaints.where((c) => text(c['status']).toLowerCase() != 'resolved').toList();
-
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Panel(
-                    accent: AppColors.emerald,
-                    glow: true,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            Expanded(
-                              child: Text('COLLECTION HEALTH', style: AppText.kicker.copyWith(color: AppColors.emerald)),
-                            ),
-                            Pill('${inv['paid_count'] ?? 0} paid · ${inv['pending_count'] ?? 0} due', color: AppColors.amber),
-                          ],
-                        ),
-                        const SizedBox(height: 12),
-                        Row(
-                          crossAxisAlignment: CrossAxisAlignment.end,
-                          children: [
-                            Text(inr(collected), style: AppText.metric.copyWith(fontSize: 28, color: AppColors.emerald)),
-                            const SizedBox(width: 8),
-                            Padding(
-                              padding: const EdgeInsets.only(bottom: 4),
-                              child: Text('of ${inr(total)} billed', style: AppText.bodySmall.copyWith(fontSize: 11)),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 10),
-                        Meter(value: ratio, colors: AppColors.mintGrad),
-                        const SizedBox(height: 8),
-                        Text(
-                          '${(ratio * 100).toStringAsFixed(0)}% collected · ${inr(pending)} outstanding',
-                          style: AppText.monoStyle.copyWith(fontSize: 10, color: AppColors.muted),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: StatTile(
-                          label: 'Flats',
-                          value: '${residents.length}',
-                          accent: AppColors.cyan,
-                          icon: Icons.apartment_rounded,
-                          caption: '${residents.where((r) => text(r['resident_type']) == 'Owner').length} owners',
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: StatTile(
-                          label: 'Open tickets',
-                          value: '${comp['open_count'] ?? openTickets.length}',
-                          accent: AppColors.amber,
-                          icon: Icons.build_rounded,
-                          caption: '${comp['resolved_count'] ?? 0} resolved',
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: StatTile(
-                          label: 'Visitors in',
-                          value: '${stats['visitors_inside'] ?? 0}',
-                          accent: AppColors.violet,
-                          icon: Icons.door_front_door_rounded,
-                          caption: 'Live at gate',
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 14),
-                  AppButton(
-                    label: 'Broadcast a circular',
-                    icon: Icons.campaign_rounded,
-                    expand: true,
-                    colors: AppColors.mintGrad,
-                    onPressed: _broadcast,
-                  ),
-                  const SizedBox(height: 18),
-                  Text('FLATS ROSTER · ${filtered.length}', style: AppText.kicker.copyWith(color: AppColors.muted)),
-                  const SizedBox(height: 10),
-                  TextField(
-                    controller: _search,
-                    decoration: appField('Search flat, owner or phone', icon: Icons.search_rounded),
-                  ),
-                  const SizedBox(height: 10),
-                  if (filtered.isEmpty) const EmptyNote('No flats match that search.'),
-                  for (final r in filtered.take(30)) ...[
-                    Panel(
-                      padding: const EdgeInsets.all(12),
-                      child: Row(
-                        children: [
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
-                            decoration: BoxDecoration(
-                              color: AppColors.cyan.withValues(alpha: 0.12),
-                              borderRadius: BorderRadius.circular(9),
-                              border: Border.all(color: AppColors.cyan.withValues(alpha: 0.3)),
-                            ),
-                            child: Text(
-                              text(r['unit']),
-                              style: AppText.monoStyle.copyWith(fontSize: 11, color: AppColors.cyan, fontWeight: FontWeight.w600),
-                            ),
-                          ),
-                          const SizedBox(width: 11),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(text(r['owner_name']), style: AppText.h3.copyWith(fontSize: 12.5)),
-                                const SizedBox(height: 2),
-                                Text(
-                                  '${text(r['block'])} · ${text(r['resident_type'])} · ${text(r['parking_slot'])}',
-                                  style: AppText.bodySmall.copyWith(fontSize: 10.5),
-                                ),
-                              ],
-                            ),
-                          ),
-                          Text(text(r['phone']), style: AppText.monoStyle.copyWith(fontSize: 9.5, color: AppColors.muted)),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 7),
-                  ],
-                  const SizedBox(height: 12),
-                  Text('COMPLAINT SLA QUEUE', style: AppText.kicker.copyWith(color: AppColors.muted)),
-                  const SizedBox(height: 10),
-                  if (openTickets.isEmpty) const EmptyNote('No open tickets. Everything is clear.'),
-                  for (final c in openTickets.take(10)) ...[
-                    Panel(
-                      padding: const EdgeInsets.all(12),
-                      accent: text(c['priority']).toLowerCase() == 'high' ? AppColors.red : null,
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              Expanded(child: Text(text(c['title']), style: AppText.h3.copyWith(fontSize: 12.5))),
-                              Pill(text(c['status'], 'Open'), color: signalFor(text(c['status']))),
-                            ],
-                          ),
-                          const SizedBox(height: 5),
-                          Text(
-                            '${text(c['unit'])} · ${text(c['category'])} · ${text(c['priority'])}',
-                            style: AppText.bodySmall.copyWith(fontSize: 10.5),
-                          ),
-                          const SizedBox(height: 9),
-                          Row(
-                            children: [
-                              AppButton(
-                                label: 'In progress',
-                                dense: true,
-                                ghost: true,
-                                onPressed: () => _setStatus(c, 'In Progress'),
-                              ),
-                              const SizedBox(width: 8),
-                              AppButton(
-                                label: 'Resolve',
-                                dense: true,
-                                colors: AppColors.mintGrad,
-                                onPressed: () => _setStatus(c, 'Resolved'),
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                  ],
-                  const SizedBox(height: 12),
-                  Text('STAFF & VENDORS', style: AppText.kicker.copyWith(color: AppColors.muted)),
-                  const SizedBox(height: 10),
-                  if (staff.isEmpty) const EmptyNote('No staff records yet.'),
-                  for (final s in staff.take(8)) ...[
-                    Panel(
-                      padding: const EdgeInsets.all(12),
-                      child: Row(
-                        children: [
-                          const Icon(Icons.engineering_rounded, size: 16, color: AppColors.emerald),
-                          const SizedBox(width: 9),
-                          Expanded(
-                            child: Text(
-                              '${text(s['name'])} · ${text(s['designation'] ?? s['role'], 'Staff')}',
-                              style: AppText.bodySmall.copyWith(fontSize: 11.5, color: AppColors.text),
-                            ),
-                          ),
-                          Pill(text(s['status'], 'Active'), color: signalFor(text(s['status']))),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 7),
-                  ],
-                  const SizedBox(height: 12),
-                  Panel(
-                    padding: const EdgeInsets.all(13),
-                    child: Row(
-                      children: [
-                        const Icon(Icons.receipt_long_rounded, size: 16, color: AppColors.amber),
-                        const SizedBox(width: 9),
-                        Expanded(
-                          child: Text('${invoices.length} invoices in the SQL ledger', style: AppText.bodySmall.copyWith(fontSize: 11.5)),
-                        ),
-                        AppButton(
-                          label: 'Bulk generate',
-                          dense: true,
-                          ghost: true,
-                          onPressed: () async {
-                            try {
-                              await Api.bulkGenerateInvoices();
-                              if (!mounted) return;
-                              toast(context, 'Quarterly invoices generated');
-                              _reload();
-                            } catch (e) {
-                              if (!mounted) return;
-                              toast(context, 'Generation failed: $e', error: true);
-                            }
-                          },
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              );
+          _AdminTabs(index: _tab, onChanged: (i) => setState(() => _tab = i)),
+          const SizedBox(height: 16),
+          AsyncView<AdminData>(
+            future: _future,
+            onRetry: _refresh,
+            builder: (context, data) {
+              switch (_tab) {
+                case 1:
+                  return FlatsTab(data: data, onChanged: _refresh);
+                case 2:
+                  return DuesTab(data: data, onChanged: _refresh);
+                case 3:
+                  return HelpdeskTab(data: data, onChanged: _refresh);
+                case 4:
+                  return NoticesTab(data: data, onChanged: _refresh);
+                case 5:
+                  return SecurityTab(data: data, onChanged: _refresh);
+                case 6:
+                  return ShiftsTab(data: data, onChanged: _refresh);
+                case 7:
+                  return WaterTab(data: data, onChanged: _refresh);
+                case 8:
+                  return _DroneTab(data: data, onChanged: _refresh);
+                default:
+                  return OverviewTab(data: data, onChanged: _refresh, onOpenTab: (i) => setState(() => _tab = i));
+              }
             },
           ),
         ],
       ),
+    );
+  }
+}
+
+class _SocietyHeader extends StatelessWidget {
+  const _SocietyHeader({required this.data, required this.onRefresh, required this.onOpenTab});
+
+  final AdminData data;
+  final VoidCallback onRefresh;
+  final ValueChanged<int> onOpenTab;
+
+  @override
+  Widget build(BuildContext context) {
+    final society = data.society;
+    return Glass(
+      padding: const EdgeInsets.all(15),
+      child: Column(
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 46,
+                height: 46,
+                decoration: BoxDecoration(
+                  gradient: AppGrad.of(AppGrad.sun),
+                  borderRadius: BorderRadius.circular(14),
+                  boxShadow: AppShadow.glow(AppColors.amber, blur: 18, opacity: 0.35),
+                ),
+                alignment: Alignment.center,
+                child: Text(
+                  s(society, 'logo_emblem', 'PG'),
+                  style: AppText.monoStyle.copyWith(fontSize: 14, fontWeight: FontWeight.w800, color: const Color(0xFF04121A)),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(s(society, 'name', 'Palm Greens Residency RWA'),
+                        style: AppText.bodyStyle.copyWith(fontWeight: FontWeight.w800, color: AppColors.text, fontSize: 13.5),
+                        maxLines: 1, overflow: TextOverflow.ellipsis),
+                    const SizedBox(height: 2),
+                    Text(
+                      '${s(society, 'registration_number', 'BLR/RWA')} · ${s(society, 'city', 'Bengaluru')}',
+                      style: AppText.monoStyle.copyWith(fontSize: 9, color: AppColors.faint),
+                      maxLines: 1, overflow: TextOverflow.ellipsis,
+                    ),
+                    const SizedBox(height: 3),
+                    Text('${s(society, 'admin_name', 'Committee')} · ${s(society, 'admin_role', 'President')}',
+                        style: AppText.bodySmall.copyWith(fontSize: 10.5), maxLines: 1, overflow: TextOverflow.ellipsis),
+                  ],
+                ),
+              ),
+              Pill('ERP live', color: AppColors.emerald, dense: true),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              GhostButton(label: 'Sync SQL', icon: Icons.sync_rounded, dense: true, onPressed: onRefresh),
+              GhostButton(label: 'Enrol flat', icon: Icons.add_home_rounded, dense: true, color: AppColors.emerald, onPressed: () => onOpenTab(1)),
+              GhostButton(label: 'Run invoices', icon: Icons.receipt_long_rounded, dense: true, color: AppColors.amber, onPressed: () => onOpenTab(2)),
+              GhostButton(label: 'Circular', icon: Icons.campaign_rounded, dense: true, color: AppColors.violet, onPressed: () => onOpenTab(4)),
+              GhostButton(label: 'Roster', icon: Icons.badge_rounded, dense: true, color: AppColors.cyan, onPressed: () => onOpenTab(6)),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _AdminTabs extends StatelessWidget {
+  const _AdminTabs({required this.index, required this.onChanged});
+  final int index;
+  final ValueChanged<int> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      height: 36,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        itemCount: _SocietyAdminScreenState._tabs.length,
+        separatorBuilder: (_, __) => const SizedBox(width: 7),
+        itemBuilder: (context, i) {
+          final active = i == index;
+          return GestureDetector(
+            onTap: () => onChanged(i),
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 180),
+              padding: const EdgeInsets.symmetric(horizontal: 13),
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                gradient: active ? AppGrad.of(AppGrad.sun, opacity: 0.18) : null,
+                color: active ? null : AppColors.surface.withValues(alpha: 0.7),
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(color: active ? AppColors.amber.withValues(alpha: 0.55) : AppColors.line),
+              ),
+              child: Text(
+                _SocietyAdminScreenState._tabs[i],
+                style: AppText.bodySmall.copyWith(
+                  fontSize: 12,
+                  fontWeight: active ? FontWeight.w800 : FontWeight.w500,
+                  color: active ? AppColors.amber : AppColors.muted,
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _DroneTab extends StatelessWidget {
+  const _DroneTab({required this.data, required this.onChanged});
+  final AdminData data;
+  final VoidCallback onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final telemetry = data.drone;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        MetricGrid(
+          columns: 2,
+          children: [
+            Metric(label: 'Callsign', value: s(telemetry, 'callsign', '—'), sub: s(telemetry, 'model', 'AeroGuard'), accent: AppColors.violet, icon: Icons.flight_rounded),
+            Metric(label: 'Battery', value: '${numOf(telemetry, 'batteryPct').round()}%', sub: 'Sentinel endurance', accent: AppColors.emerald, icon: Icons.battery_5_bar_rounded),
+            Metric(label: 'Status', value: s(telemetry, 'status', 'DOCKED').replaceAll('_', ' '), sub: s(telemetry, 'currentZone', 'Dock'), accent: AppColors.cyan, icon: Icons.sensors_rounded),
+            Metric(label: 'Patrols', value: '${data.dronePatrols.where((p) => s(p, 'status') == 'Active').length} active', sub: '${data.droneLogs.length} flight logs', accent: AppColors.amber, icon: Icons.event_note_rounded),
+          ],
+        ),
+        const SizedBox(height: 16),
+        ActionCard(
+          icon: Icons.flight_takeoff_rounded,
+          title: 'Open drone command terminal',
+          subtitle: 'Rapid dispatch, deterrent payload, patrol planner and flight review',
+          accent: AppColors.violet,
+          onTap: () => Navigator.of(context).pushNamed('/drone'),
+        ),
+        const SizedBox(height: 16),
+        SectionTitle(title: 'Recent missions', kicker: 'Flight audit'),
+        ...data.droneLogs.take(4).map((log) => Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Glass(
+                padding: const EdgeInsets.all(12),
+                radius: AppRadius.md,
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(s(log, 'perimeter_zone', 'Zone'), style: AppText.bodyStyle.copyWith(fontSize: 12, fontWeight: FontWeight.w700, color: AppColors.text)),
+                          Text('${s(log, 'mission_id', '—')} · ${prettyDateTime(s(log, 'start_time'))}',
+                              style: AppText.monoStyle.copyWith(fontSize: 9, color: AppColors.faint)),
+                        ],
+                      ),
+                    ),
+                    Pill(s(log, 'verification_status', 'REVIEW'), dense: true),
+                  ],
+                ),
+              ),
+            )),
+      ],
     );
   }
 }

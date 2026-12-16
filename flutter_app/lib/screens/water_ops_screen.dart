@@ -12,179 +12,247 @@ class WaterOpsScreen extends StatefulWidget {
 }
 
 class _WaterOpsScreenState extends State<WaterOpsScreen> {
-  late Future<List<dynamic>> _data;
-  String? _toggling;
+  late Future<WaterData> _future = _load();
 
-  @override
-  void initState() {
-    super.initState();
-    _data = _load();
+  Future<WaterData> _load() async {
+    final results = await Future.wait([Api.tanks(), Api.pumps(), Api.waterAudit()]);
+    return WaterData(tanks: asList(results[0]), pumps: asList(results[1]), audit: asList(results[2]));
   }
 
-  Future<List<dynamic>> _load() async {
-    final results = await Future.wait([Api.waterTanks(), Api.waterPumps()]);
-    return results;
-  }
-
-  void _reload() => setState(() => _data = _load());
-
-  Future<void> _toggle(Map<String, dynamic> pump) async {
-    final id = text(pump['id']);
-    setState(() => _toggling = id);
-    try {
-      await Api.togglePump(id);
-      if (!mounted) return;
-      toast(context, '${text(pump['name'])} relay switched');
-      _reload();
-    } catch (e) {
-      if (!mounted) return;
-      toast(context, 'Relay switch failed: $e', error: true);
-    } finally {
-      if (mounted) setState(() => _toggling = null);
-    }
-  }
+  void _refresh() => setState(() => _future = _load());
 
   @override
   Widget build(BuildContext context) {
-    return AppShell(
-      kicker: 'IoT water operations',
-      title: 'Reservoirs,\npumps & failsafes.',
-      subtitle: 'Ultrasonic level sensing on every sump and overhead tank, with manual relay control and an operator audit trail.',
+    return TerminalScaffold(
+      kicker: 'IoT water telemetry · MQTT',
+      title: 'Water ops',
+      subtitle: 'Ultrasonic tank levels in litres, motor relay switching, overflow failsafe and operator audit trail.',
       onBack: () => Navigator.of(context).pop(),
-      accent: const Color(0xFF22D3EE),
       actions: [
         IconButton(
-          tooltip: 'Refresh',
-          onPressed: _reload,
-          icon: const Icon(Icons.refresh_rounded, size: 19, color: AppColors.muted),
+          onPressed: _refresh,
+          icon: const Icon(Icons.refresh_rounded, size: 20, color: AppColors.muted),
+          tooltip: 'Poll sensors',
         ),
       ],
-      child: ListView(
-        padding: const EdgeInsets.fromLTRB(18, 0, 18, 30),
+      body: AsyncView<WaterData>(
+        future: _future,
+        onRetry: _refresh,
+        builder: (context, data) => WaterOpsBody(data: data, onChanged: _refresh),
+      ),
+    );
+  }
+}
+
+class WaterData {
+  WaterData({required this.tanks, required this.pumps, required this.audit});
+  final List<dynamic> tanks;
+  final List<dynamic> pumps;
+  final List<dynamic> audit;
+
+  num get stored => tanks.fold<num>(0, (sum, t) => sum + numOf(t, 'current_litres'));
+  num get capacity => tanks.fold<num>(0, (sum, t) => sum + numOf(t, 'capacity_litres'));
+  num get avgLevel => tanks.isEmpty
+      ? 0
+      : tanks.fold<num>(0, (sum, t) => sum + numOf(t, 'level_percentage')) / tanks.length;
+  int get running => pumps.where((p) => s(p, 'state') == 'RUNNING').length;
+  dynamic get overflowing {
+    for (final t in tanks) {
+      if (numOf(t, 'level_percentage') >= 95) return t;
+    }
+    return null;
+  }
+}
+
+/// Reused by the committee panel's water tab.
+class WaterOpsBody extends StatelessWidget {
+  const WaterOpsBody({super.key, required this.data, required this.onChanged});
+
+  final dynamic data;
+  final VoidCallback onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final d = data as WaterData;
+    final tankList = d.tanks;
+    final pumpList = d.pumps;
+    final overflow = d.overflowing;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (overflow != null) ...[
+          AlertStrip(
+            title: 'High-priority siren fired',
+            message: '${s(overflow, 'name', 'Overhead tank')} is full (${numOf(overflow, 'level_percentage').round()}%) — turn off the motor.',
+            detail: 'Overhead tank reached the critical overflow limit. Disengage the booster pump to avoid terrace flooding. '
+                'The IoT relay auto-trips within 180 seconds.',
+            severity: 'CRITICAL',
+            icon: Icons.notifications_active_rounded,
+            actions: [
+              AppButton(
+                label: 'Acknowledge & turn off motor',
+                icon: Icons.power_settings_new_rounded,
+                gradient: AppGrad.rose,
+                dense: true,
+                onPressed: () => _stopFeedingPump(context, overflow, pumpList),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+        ],
+        MetricGrid(
+          columns: 2,
+          children: [
+            Metric(
+              label: 'Stored water',
+              value: litres(d.stored),
+              sub: 'of ${litres(d.capacity)} installed capacity',
+              accent: AppColors.blue,
+              icon: Icons.water_drop_rounded,
+            ),
+            Metric(
+              label: 'Average level',
+              value: '${d.avgLevel.round()}%',
+              sub: '${tankList.length} reservoirs monitored',
+              accent: AppColors.cyan,
+              icon: Icons.speed_rounded,
+            ),
+            Metric(
+              label: 'Pumps running',
+              value: '${d.running}/${pumpList.length}',
+              sub: 'Relay + VFD controlled',
+              accent: AppColors.emerald,
+              icon: Icons.settings_input_component_rounded,
+            ),
+            Metric(
+              label: 'Sensor health',
+              value: 'Optimal',
+              sub: 'MQTT ping under 1s interval',
+              accent: AppColors.violet,
+              icon: Icons.sensors_rounded,
+            ),
+          ],
+        ),
+        const SizedBox(height: 20),
+        const SectionTitle(title: 'Live tank telemetry', kicker: 'Storage reservoirs', subtitle: 'Litres, sensor type and health per reservoir'),
+        ...tankList.map((t) => Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: _TankCard(tank: t),
+            )),
+        const SizedBox(height: 20),
+        const SectionTitle(title: 'Motor pump controls', kicker: 'Heavy duty relay switchboard', subtitle: 'Optocoupled relays with manual verification'),
+        ...pumpList.map((p) => Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: _PumpCard(pump: p, tanks: tankList, onToggle: () => _toggle(context, p)),
+            )),
+        const SizedBox(height: 20),
+        SectionTitle(
+          title: 'Pump operational audit history',
+          kicker: 'Compliance trail',
+          trailing: Pill('${d.audit.length} events', dense: true, color: AppColors.violet),
+        ),
+        if (d.audit.isEmpty)
+          const EmptyBlock(message: 'No relay event recorded yet.')
+        else
+          ...d.audit.map((log) => Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: _AuditRow(log: log),
+              )),
+      ],
+    );
+  }
+
+  Future<void> _toggle(BuildContext context, dynamic pump) async {
+    try {
+      final result = await Api.togglePump(s(pump, 'id'));
+      onChanged();
+      if (context.mounted) toastOk(context, s(result, 'message', 'Pump relay switched.'));
+    } catch (err) {
+      if (context.mounted) toastErr(context, '$err');
+    }
+  }
+
+  Future<void> _stopFeedingPump(BuildContext context, dynamic tank, List<dynamic> pumps) async {
+    final tankId = s(tank, 'id');
+    final target = pumps.where((p) => s(p, 'target_tank_id') == tankId && s(p, 'state') == 'RUNNING').toList();
+    if (target.isEmpty) {
+      toastWarn(context, 'No pump is feeding this tank right now. Failsafe stays armed.');
+      return;
+    }
+    try {
+      await Api.togglePump(s(target.first, 'id'));
+      onChanged();
+      if (context.mounted) toastOk(context, 'Motor stopped. Overflow averted and logged.');
+    } catch (err) {
+      if (context.mounted) toastErr(context, '$err');
+    }
+  }
+}
+
+class _TankCard extends StatelessWidget {
+  const _TankCard({required this.tank});
+  final dynamic tank;
+
+  @override
+  Widget build(BuildContext context) {
+    final level = numOf(tank, 'level_percentage');
+    final ratio = level / 100;
+    final critical = level >= 95;
+    final accent = critical ? AppColors.red : (level >= 80 ? AppColors.amber : AppColors.cyan);
+
+    return Glass(
+      padding: const EdgeInsets.all(14),
+      accent: accent,
+      radius: AppRadius.md,
+      child: Column(
         children: [
-          AsyncView<List<dynamic>>(
-            future: _data,
-            loadingLabel: 'Reading ultrasonic sensors',
-            onRetry: _reload,
-            builder: (data) {
-              final tanks = data[0] as List<Map<String, dynamic>>;
-              final pumps = data[1] as List<Map<String, dynamic>>;
-
-              final totalLitres = tanks.fold<num>(0, (s, t) => s + number(t['current_litres']));
-              final totalCapacity = tanks.fold<num>(0, (s, t) => s + number(t['capacity_litres']));
-              final avg = totalCapacity == 0 ? 0 : (totalLitres / totalCapacity) * 100;
-              final running = pumps.where((p) => text(p['state']).toUpperCase() == 'RUNNING').length;
-
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: StatTile(
-                          label: 'Stored water',
-                          value: '${(totalLitres / 1000).toStringAsFixed(1)}k',
-                          unit: 'L',
-                          accent: avg < 35 ? AppColors.red : AppColors.emerald,
-                          icon: Icons.water_drop_rounded,
-                          caption: '${avg.toStringAsFixed(0)}% of ${(totalCapacity / 1000).toStringAsFixed(0)}k L',
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: StatTile(
-                          label: 'Pumps running',
-                          value: '$running/${pumps.length}',
-                          accent: running > 0 ? AppColors.cyan : AppColors.muted,
-                          icon: Icons.settings_input_component_rounded,
-                          caption: 'Relay + VFD controlled',
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 16),
-                  Text('TANK LEVELS', style: AppText.kicker.copyWith(color: AppColors.muted)),
-                  const SizedBox(height: 10),
-                  if (tanks.isEmpty) const EmptyNote('No tanks provisioned.'),
-                  for (final tank in tanks) ...[
-                    _TankCard(tank: tank),
-                    const SizedBox(height: 10),
-                  ],
-                  const SizedBox(height: 8),
-                  Text('PUMP RELAY CONTROL', style: AppText.kicker.copyWith(color: AppColors.muted)),
-                  const SizedBox(height: 10),
-                  for (final pump in pumps) ...[
-                    Panel(
-                      padding: const EdgeInsets.all(13),
-                      accent: text(pump['state']).toUpperCase() == 'RUNNING' ? AppColors.emerald : null,
-                      child: Row(
-                        children: [
-                          Container(
-                            width: 34,
-                            height: 34,
-                            decoration: BoxDecoration(
-                              color: (text(pump['state']).toUpperCase() == 'RUNNING' ? AppColors.emerald : AppColors.faint)
-                                  .withValues(alpha: 0.15),
-                              borderRadius: BorderRadius.circular(10),
-                            ),
-                            child: Icon(
-                              Icons.settings_input_component_rounded,
-                              size: 17,
-                              color: text(pump['state']).toUpperCase() == 'RUNNING' ? AppColors.emerald : AppColors.muted,
-                            ),
-                          ),
-                          const SizedBox(width: 11),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(text(pump['name']), style: AppText.h3.copyWith(fontSize: 12.5)),
-                                const SizedBox(height: 3),
-                                Text(
-                                  '${text(pump['flow_rate_lpm'], '0')} L/min · ${text(pump['power_kw'], '0')} kW · ${text(pump['voltage_v'], '415')}V',
-                                  style: AppText.monoStyle.copyWith(fontSize: 9.5, color: AppColors.muted),
-                                ),
-                                const SizedBox(height: 3),
-                                Text(
-                                  '${text(pump['source_tank_id'])} → ${text(pump['target_tank_id'])} · ${text(pump['last_state_changed'], 'just now')}',
-                                  style: AppText.bodySmall.copyWith(fontSize: 10.5),
-                                ),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          AppButton(
-                            label: text(pump['state']).toUpperCase() == 'RUNNING' ? 'Stop' : 'Start',
-                            dense: true,
-                            busy: _toggling == text(pump['id']),
-                            ghost: text(pump['state']).toUpperCase() == 'RUNNING',
-                            colors: AppColors.mintGrad,
-                            onPressed: () => _toggle(pump),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                  ],
-                  const SizedBox(height: 8),
-                  Panel(
-                    padding: const EdgeInsets.all(14),
-                    child: Row(
+          Row(
+            children: [
+              Ring(value: ratio, size: 62, thickness: 6, color: accent, label: '${level.round()}%'),
+              const SizedBox(width: 13),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
                       children: [
-                        const Icon(Icons.shield_moon_rounded, size: 16, color: AppColors.emerald),
-                        const SizedBox(width: 9),
                         Expanded(
-                          child: Text(
-                            'Overflow failsafe armed: pumps trip automatically after a 3 minute dry run or 100% tank level. Every switch is audit logged.',
-                            style: AppText.bodySmall.copyWith(fontSize: 11),
-                          ),
+                          child: Text(s(tank, 'name', 'Reservoir'),
+                              style: AppText.bodyStyle.copyWith(fontWeight: FontWeight.w700, color: AppColors.text, fontSize: 13)),
                         ),
+                        Pill(s(tank, 'status', 'normal'), color: accent, dense: true),
                       ],
                     ),
-                  ),
-                ],
-              );
-            },
+                    const SizedBox(height: 3),
+                    Text(
+                      '${litres(numOf(tank, 'current_litres'))} / ${litres(numOf(tank, 'capacity_litres'))}',
+                      style: AppText.monoStyle.copyWith(fontSize: 11.5, color: accent, fontWeight: FontWeight.w700),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(s(tank, 'location', '—'), style: AppText.bodySmall.copyWith(fontSize: 10.5)),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 11),
+          LevelBar(value: ratio, color: accent),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '${s(tank, 'sensor_type', 'Ultrasonic')} · ${s(tank, 'sensor_health', 'Optimal')}',
+                  style: AppText.monoStyle.copyWith(fontSize: 9.5, color: AppColors.faint),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Text('PING ${s(tank, 'last_sensor_ping', 'Just now')}',
+                  style: AppText.monoStyle.copyWith(fontSize: 9.5, color: AppColors.muted)),
+            ],
           ),
         ],
       ),
@@ -192,47 +260,149 @@ class _WaterOpsScreenState extends State<WaterOpsScreen> {
   }
 }
 
-class _TankCard extends StatelessWidget {
-  const _TankCard({required this.tank});
-  final Map<String, dynamic> tank;
+class _PumpCard extends StatelessWidget {
+  const _PumpCard({required this.pump, required this.tanks, required this.onToggle});
+
+  final dynamic pump;
+  final List<dynamic> tanks;
+  final VoidCallback onToggle;
+
+  String _tankName(String id) {
+    for (final t in tanks) {
+      if (s(t, 'id') == id) return s(t, 'name', id);
+    }
+    return id;
+  }
 
   @override
   Widget build(BuildContext context) {
-    final pct = number(tank['level_percentage']).toDouble();
-    final accent = pct < 35 ? AppColors.red : (pct < 60 ? AppColors.amber : AppColors.emerald);
+    final state = s(pump, 'state', 'IDLE');
+    final running = state == 'RUNNING';
+    final accent = running ? AppColors.emerald : (state == 'AUTO_TRIPPED' ? AppColors.red : AppColors.amber);
 
-    return Panel(
+    return Glass(
+      padding: const EdgeInsets.all(14),
       accent: accent,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
+              Container(
+                width: 38,
+                height: 38,
+                decoration: BoxDecoration(
+                  color: accent.withValues(alpha: 0.13),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: accent.withValues(alpha: 0.32)),
+                ),
+                child: Icon(running ? Icons.sync_rounded : Icons.power_settings_new_rounded, size: 18, color: accent),
+              ),
+              const SizedBox(width: 11),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(text(tank['name']), style: AppText.h3.copyWith(fontSize: 13.5)),
-                    const SizedBox(height: 3),
-                    Text(text(tank['location']), style: AppText.bodySmall.copyWith(fontSize: 11)),
+                    Text(s(pump, 'name', 'Pump'), style: AppText.bodyStyle.copyWith(fontWeight: FontWeight.w700, color: AppColors.text, fontSize: 13)),
+                    Text(s(pump, 'type', 'Centrifugal'), style: AppText.bodySmall.copyWith(fontSize: 10.5)),
                   ],
                 ),
               ),
-              Text('${pct.toStringAsFixed(0)}%', style: AppText.metric.copyWith(fontSize: 22, color: accent)),
+              Pill(state, color: accent, dense: true),
+            ],
+          ),
+          const SizedBox(height: 11),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              StatChip(label: 'Flow', value: '${numOf(pump, 'flow_rate_lpm').round()} LPM', color: AppColors.cyan, icon: Icons.water_rounded),
+              StatChip(label: 'Power', value: '${numOf(pump, 'power_kw')} kW', color: AppColors.amber, icon: Icons.bolt_rounded),
+              StatChip(label: 'Voltage', value: '${numOf(pump, 'voltage_v').round()} V', color: AppColors.violet, icon: Icons.electric_meter_rounded),
             ],
           ),
           const SizedBox(height: 10),
-          Meter(value: pct / 100, colors: pct < 35 ? AppColors.dangerGrad : AppColors.mintGrad),
-          const SizedBox(height: 8),
           Row(
             children: [
-              Text(
-                '${number(tank['current_litres']).toStringAsFixed(0)} / ${number(tank['capacity_litres']).toStringAsFixed(0)} L',
-                style: AppText.monoStyle.copyWith(fontSize: 10, color: AppColors.muted),
+              const Icon(Icons.route_rounded, size: 13, color: AppColors.faint),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  '${_tankName(s(pump, 'source_tank_id'))} → ${_tankName(s(pump, 'target_tank_id'))}',
+                  style: AppText.monoStyle.copyWith(fontSize: 9.5, color: AppColors.muted),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
               ),
-              const Spacer(),
-              Pill('${text(tank['sensor_health'], 'Optimal')} sensor', color: signalFor(text(tank['sensor_health']))),
+              Text('CHANGED ${s(pump, 'last_state_changed', '—')}',
+                  style: AppText.monoStyle.copyWith(fontSize: 9, color: AppColors.faint)),
             ],
+          ),
+          const SizedBox(height: 12),
+          AppButton(
+            label: running ? 'Turn off pump' : 'Turn on pump',
+            icon: running ? Icons.stop_rounded : Icons.play_arrow_rounded,
+            gradient: running ? AppGrad.rose : AppGrad.mint,
+            expand: true,
+            dense: true,
+            onPressed: onToggle,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _AuditRow extends StatelessWidget {
+  const _AuditRow({required this.log});
+  final dynamic log;
+
+  @override
+  Widget build(BuildContext context) {
+    final action = s(log, 'action', 'PUMP_EVENT');
+    final accent = action.contains('AUTO')
+        ? AppColors.red
+        : action == 'PUMP_ON'
+            ? AppColors.emerald
+            : AppColors.amber;
+    return Glass(
+      padding: const EdgeInsets.all(12),
+      radius: AppRadius.md,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            width: 8,
+            height: 8,
+            margin: const EdgeInsets.only(top: 5),
+            decoration: BoxDecoration(color: accent, shape: BoxShape.circle, boxShadow: AppShadow.glow(accent, blur: 10, opacity: 0.6)),
+          ),
+          const SizedBox(width: 11),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Pill(action, color: accent, dense: true),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(prettyDateTime(s(log, 'timestamp')),
+                          textAlign: TextAlign.right,
+                          style: AppText.monoStyle.copyWith(fontSize: 9, color: AppColors.faint)),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Text('${s(log, 'pump_name', 'Pump')} · ${s(log, 'tank_name', 'Tank')}',
+                    style: AppText.bodyStyle.copyWith(fontSize: 12, fontWeight: FontWeight.w700, color: AppColors.text)),
+                const SizedBox(height: 2),
+                Text(
+                  'Level ${numOf(log, 'level_percentage').round()}% · ${s(log, 'operator', 'Operator')} · ${s(log, 'trigger_type', 'Manual')}',
+                  style: AppText.bodySmall.copyWith(fontSize: 10.5),
+                ),
+              ],
+            ),
           ),
         ],
       ),
