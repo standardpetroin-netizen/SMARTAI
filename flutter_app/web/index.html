@@ -44,6 +44,25 @@
 
   <title>smartaisociety · Smart Living OS</title>
   <link rel="manifest" href="manifest.json">
+  <script>
+    // The app is updated often, and older builds shipped a caching service
+    // worker. Drop any registered worker and its caches so a fresh bundle is
+    // always what the colony terminals run.
+    (function () {
+      try {
+        if ('serviceWorker' in navigator) {
+          navigator.serviceWorker.getRegistrations().then(function (regs) {
+            regs.forEach(function (reg) { reg.unregister(); });
+          });
+        }
+        if (window.caches && caches.keys) {
+          caches.keys().then(function (keys) {
+            keys.forEach(function (key) { caches.delete(key); });
+          });
+        }
+      } catch (e) { /* ignore */ }
+    })();
+  </script>
 </head>
 <body>
   <style>

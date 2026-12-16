@@ -35,7 +35,18 @@ class ApiException implements Exception {
 class Api {
   static const _timeout = Duration(seconds: 20);
 
+  static Future<void>? _sessionLoad;
+
+  /// A screen can render before the splash finishes restoring the saved colony.
+  /// Every request waits for that restore once, so no call can ever fall back to
+  /// another colony's ledger.
+  static Future<void> _ensureSession() {
+    if (ColonySession.colony.value != null) return Future<void>.value();
+    return _sessionLoad ??= ColonySession.restore().whenComplete(() => _sessionLoad = null);
+  }
+
   static Future<dynamic> _send(String method, String path, {Object? body}) async {
+    await _ensureSession();
     final colonyId = ColonySession.colony.value?.id;
     final scoped = colonyId != null && colonyId.isNotEmpty;
 
