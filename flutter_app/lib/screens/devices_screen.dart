@@ -12,7 +12,10 @@ import '../widgets/kit.dart';
 /// relays, biometric attendance terminals, CCTV cameras and NVRs, inspection
 /// drones, gate barriers, energy meters and the IoT gateways that bridge them.
 class DevicesScreen extends StatefulWidget {
-  const DevicesScreen({super.key});
+  const DevicesScreen({super.key, this.autoAdd = false});
+
+  /// Opened from the "add a device" link, so the company picker is ready.
+  final bool autoAdd;
 
   @override
   State<DevicesScreen> createState() => _DevicesScreenState();
@@ -22,6 +25,7 @@ class _DevicesScreenState extends State<DevicesScreen> {
   late Future<_Fabric> _data = _load();
   String _filter = 'all';
   String? _busyId;
+
   Timer? _pulse;
 
   @override
@@ -30,6 +34,11 @@ class _DevicesScreenState extends State<DevicesScreen> {
     _pulse = Timer.periodic(const Duration(seconds: 20), (_) {
       if (mounted) setState(() => _data = _load());
     });
+    if (widget.autoAdd && ColonySession.isAdmin) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _openCatalog();
+      });
+    }
   }
 
   @override
@@ -185,7 +194,7 @@ class _DevicesScreenState extends State<DevicesScreen> {
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (_) => const _ConnectSheet(),
+      builder: (_) => _ConnectSheet(initialCategory: _filter == 'all' ? null : _filter),
     );
     if (connected == true) _refresh();
   }
@@ -235,6 +244,31 @@ class _DevicesScreenState extends State<DevicesScreen> {
                 const SizedBox(height: 12),
               ],
               _summaryRow(fabric),
+              if (fabric.devices.isEmpty && ColonySession.isAdmin) ...[
+                const SizedBox(height: 14),
+                Glass(
+                  accent: AppColors.cyan,
+                  padding: const EdgeInsets.all(15),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('SET UP THIS COLONY', style: AppText.kicker.copyWith(fontSize: 9.5, color: AppColors.cyan)),
+                      const SizedBox(height: 6),
+                      Text(
+                        'No hardware connected yet. Pick the company that installed your water controller, biometrics, cameras, drone or gate, then type the model number and IP. Every colony keeps its own stack.',
+                        style: AppText.bodySmall.copyWith(fontSize: 11.5, height: 1.55, color: AppColors.textSoft),
+                      ),
+                      const SizedBox(height: 12),
+                      AppButton(
+                        label: 'Choose a company and add the first device',
+                        icon: Icons.add_link_rounded,
+                        expand: true,
+                        onPressed: _openCatalog,
+                      ),
+                    ],
+                  ),
+                ),
+              ],
               const SizedBox(height: 16),
               SectionTitle(
                 kicker: 'live fabric',
@@ -557,80 +591,177 @@ class _DeviceCard extends StatelessWidget {
  * Connect sheet — the India-available catalog
  * ------------------------------------------------------------------ */
 
+
+/// Adding hardware is the same job in every colony: pick the category, pick
+/// the company that installed it, then type only what is unique to that unit
+/// (model number, serial, IP). The transport, protocol and ingest token come
+/// from the category, so no two colonies need the same setup sheet.
 class _ConnectSheet extends StatefulWidget {
-  const _ConnectSheet();
+  const _ConnectSheet({this.initialCategory});
+
+  final String? initialCategory;
 
   @override
   State<_ConnectSheet> createState() => _ConnectSheetState();
 }
 
 class _ConnectSheetState extends State<_ConnectSheet> {
+  static const _categories = <String, List<Object>>{
+    'water': ['Water tank & pump', Icons.water_drop_rounded],
+    'biometric': ['Biometric & face', Icons.fingerprint_rounded],
+    'cctv': ['CCTV & recorder', Icons.videocam_rounded],
+    'drone': ['Drone', Icons.flight_rounded],
+    'access': ['Gate & access', Icons.sensor_door_rounded],
+    'energy': ['Energy meter', Icons.bolt_rounded],
+    'gateway': ['Gateway / bridge', Icons.router_rounded],
+  };
+
+  static const _protocols = [
+    'Modbus TCP',
+    'MQTT',
+    'RTSP',
+    'HTTP / ISAPI',
+    'ONVIF',
+    'MAVLink UDP',
+    'Inbound push',
+  ];
+
   String _category = 'water';
-  late Future<Map<String, dynamic>> _catalog = Api.iotCatalog(category: _category);
-  Map<String, dynamic>? _selected;
-  final _name = TextEditingController();
-  final _location = TextEditingController();
-  final Map<String, TextEditingController> _fields = {};
+  String _brand = '';
+  Map<String, dynamic>? _entry;
+  bool _custom = false;
+  bool _loading = true;
+  String? _loadError;
+  List<Map<String, dynamic>> _catalog = const [];
   bool _saving = false;
+
+  final _name = TextEditingController();
+  final _model = TextEditingController();
+  final _serial = TextEditingController();
+  final _host = TextEditingController();
+  final _port = TextEditingController();
+  final _location = TextEditingController();
+  final _brandText = TextEditingController();
+  String _protocol = 'Modbus TCP';
+
+  @override
+  void initState() {
+    super.initState();
+    _category = widget.initialCategory ?? 'water';
+    _loadCatalog();
+  }
 
   @override
   void dispose() {
-    _name.dispose();
-    _location.dispose();
-    for (final controller in _fields.values) {
-      controller.dispose();
+    for (final c in [_name, _model, _serial, _host, _port, _location, _brandText]) {
+      c.dispose();
     }
     super.dispose();
   }
 
-  void _reload() {
+  Future<void> _loadCatalog() async {
     setState(() {
-      _selected = null;
-      _catalog = Api.iotCatalog(category: _category);
+      _loading = true;
+      _loadError = null;
+    });
+    try {
+      final data = await Api.iotCatalog();
+      final items = ((data['items'] as List?) ?? const [])
+          .map((item) => item as Map<String, dynamic>)
+          .toList();
+      if (!mounted) return;
+      setState(() {
+        _catalog = items;
+        _loading = false;
+      });
+    } catch (err) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _loadError = '$err';
+      });
+    }
+  }
+
+  List<Map<String, dynamic>> get _inCategory =>
+      _catalog.where((item) => '${item['category']}' == _category).toList();
+
+  List<String> get _brands {
+    final seen = <String>[];
+    for (final item in _inCategory) {
+      final brand = '${item['brand']}';
+      if (!seen.contains(brand)) seen.add(brand);
+    }
+    return seen;
+  }
+
+  List<Map<String, dynamic>> _modelsOf(String brand) =>
+      _inCategory.where((item) => '${item['brand']}' == brand).toList();
+
+  void _pickBrand(String brand) {
+    final models = _modelsOf(brand);
+    setState(() {
+      _brand = brand;
+      _custom = false;
+      if (models.length == 1) {
+        _pickEntry(models.first);
+      } else {
+        _entry = null;
+      }
     });
   }
 
-  void _pick(Map<String, dynamic> entry) {
+  void _pickEntry(Map<String, dynamic> entry) {
     setState(() {
-      _selected = entry;
-      _fields.clear();
-      final fields = ((entry['fields'] as List?) ?? const []).map((f) => f as Map<String, dynamic>);
-      for (final field in fields) {
-        _fields['${field['key']}'] = TextEditingController();
-      }
+      _entry = entry;
+      _custom = false;
+      _model.text = '${entry['model']}';
       _name.text = '${entry['brand']} ${entry['model']}';
+      _port.text = entry['defaultPort'] == null ? '' : '${entry['defaultPort']}';
+      _serial.clear();
+      _host.clear();
+      _location.clear();
     });
   }
+
+  void _startCustom() {
+    setState(() {
+      _custom = true;
+      _entry = null;
+      _brand = '';
+      _brandText.clear();
+      _model.clear();
+      _name.clear();
+      _serial.clear();
+      _host.clear();
+      _port.clear();
+      _location.clear();
+      _protocol = _protocols.first;
+    });
+  }
+
+  bool get _onDetails => _custom || _entry != null;
 
   Future<void> _connect() async {
-    final entry = _selected;
-    if (entry == null) return;
-    final fields = ((entry['fields'] as List?) ?? const []).map((f) => f as Map<String, dynamic>).toList();
-    final missing = fields
-        .where((f) => f['required'] == true && (_fields['${f['key']}']?.text.trim().isEmpty ?? true))
-        .map((f) => '${f['label']}')
-        .toList();
-    if (missing.isNotEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Needed: ${missing.join(', ')}', style: AppText.bodyStyle.copyWith(fontSize: 12)),
-          backgroundColor: AppColors.surfaceHi,
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
+    final brand = _custom ? _brandText.text.trim() : '${_entry!['brand']}';
+    final model = _model.text.trim();
+    if (brand.isEmpty || model.isEmpty) {
+      _toast('Brand aur model number zaroori hai.');
       return;
     }
-
     setState(() => _saving = true);
     final body = <String, dynamic>{
-      'catalog_id': entry['catalogId'],
-      'name': _name.text.trim().isEmpty ? '${entry['brand']} ${entry['model']}' : _name.text.trim(),
+      'category': _category,
+      'brand': brand,
+      'model': model,
+      'name': _name.text.trim().isEmpty ? '$brand $model' : _name.text.trim(),
+      'serial_number': _serial.text.trim().isEmpty ? null : _serial.text.trim(),
+      'host': _host.text.trim().isEmpty ? null : _host.text.trim(),
+      'port': _port.text.trim().isEmpty ? null : int.tryParse(_port.text.trim()),
       'location': _location.text.trim().isEmpty ? null : _location.text.trim(),
+      if (_custom) 'protocol': _protocol,
     };
-    for (final field in fields) {
-      final value = _fields['${field['key']}']?.text.trim();
-      if (value != null && value.isNotEmpty) body['${field['key']}'] = value;
-    }
+    if (!_custom) body['catalog_id'] = _entry!['catalogId'];
     try {
       await Api.connectDevice(body);
       if (!mounted) return;
@@ -638,19 +769,28 @@ class _ConnectSheetState extends State<_ConnectSheet> {
     } catch (err) {
       if (!mounted) return;
       setState(() => _saving = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text('Could not connect: $err', style: AppText.bodyStyle.copyWith(fontSize: 12)),
-          backgroundColor: AppColors.surfaceHi,
-          behavior: SnackBarBehavior.floating,
-        ),
-      );
+      _toast('Could not connect: $err');
     }
+  }
+
+  void _toast(String message) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message, style: AppText.bodyStyle.copyWith(fontSize: 12)),
+        backgroundColor: AppColors.surfaceHi,
+        behavior: SnackBarBehavior.floating,
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
-    final height = MediaQuery.of(context).size.height * 0.9;
+    final height = MediaQuery.of(context).size.height * 0.92;
+    final color = _categoryColor(_category);
+    final title = _onDetails
+        ? (_custom ? '${_brandText.text.trim().isEmpty ? 'New brand' : _brandText.text.trim()}' : '$_brand')
+        : (_brand.isEmpty ? 'Pick the company' : _brand);
+
     return Container(
       height: height,
       decoration: const BoxDecoration(
@@ -666,18 +806,20 @@ class _ConnectSheetState extends State<_ConnectSheet> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Padding(
-                padding: const EdgeInsets.fromLTRB(18, 16, 18, 8),
+                padding: const EdgeInsets.fromLTRB(18, 16, 18, 6),
                 child: Row(
                   children: [
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text('CONNECT HARDWARE', style: AppText.kicker.copyWith(color: AppColors.faint)),
+                          Text('ADD A DEVICE', style: AppText.kicker.copyWith(color: AppColors.faint)),
                           const SizedBox(height: 4),
+                          Text(title, style: AppText.h3.copyWith(fontSize: 17)),
+                          const SizedBox(height: 3),
                           Text(
-                            _selected == null ? 'Pick a model sold in India' : '${_selected!['brand']} ${_selected!['model']}',
-                            style: AppText.h3.copyWith(fontSize: 17),
+                            '${_categories[_category]!.first} · ${_brands.length + 1} company options',
+                            style: AppText.bodySmall.copyWith(fontSize: 10.5, color: AppColors.faint),
                           ),
                         ],
                       ),
@@ -689,147 +831,310 @@ class _ConnectSheetState extends State<_ConnectSheet> {
                   ],
                 ),
               ),
-              if (_selected == null) ...[
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 18),
-                  child: ChipSelector(
-                    options: const ['water', 'biometric', 'cctv', 'drone', 'access', 'energy', 'gateway'],
-                    selected: _category,
-                    onSelect: (value) {
-                      _category = value;
-                      _reload();
-                    },
-                  ),
-                ),
-                const SizedBox(height: 10),
-                Expanded(
-                  child: FutureBuilder<Map<String, dynamic>>(
-                    future: _catalog,
-                    builder: (context, snapshot) {
-                      if (snapshot.connectionState == ConnectionState.waiting) {
-                        return const LoadingBlock();
-                      }
-                      if (snapshot.hasError) return ErrorBlock(message: '${snapshot.error}');
-                      final items = ((snapshot.data?['items'] as List?) ?? const [])
-                          .map((item) => item as Map<String, dynamic>)
-                          .toList();
-                      return ListView.separated(
-                        padding: const EdgeInsets.fromLTRB(18, 0, 18, 24),
-                        itemCount: items.length,
-                        separatorBuilder: (_, __) => const SizedBox(height: 10),
-                        itemBuilder: (context, index) {
-                          final entry = items[index];
-                          return Glass(
-                            onTap: () => _pick(entry),
-                            accent: _categoryColor(_category),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
-                                  children: [
-                                    Expanded(
-                                      child: Text(
-                                        '${entry['brand']} · ${entry['model']}',
-                                        style: AppText.h3.copyWith(fontSize: 13.5),
-                                      ),
-                                    ),
-                                    Pill('${entry['priceInr']}', color: AppColors.emerald, dense: true),
-                                  ],
-                                ),
-                                const SizedBox(height: 6),
-                                Text(
-                                  '${entry['whatItDoes']}',
-                                  style: AppText.bodyStyle.copyWith(fontSize: 11.5, color: AppColors.muted),
-                                ),
-                                const SizedBox(height: 8),
-                                Wrap(
-                                  spacing: 6,
-                                  runSpacing: 6,
-                                  children: [
-                                    Pill('${entry['protocol']}', color: _categoryColor(_category), dense: true),
-                                    Pill('${entry['transport']}'.toUpperCase(), color: AppColors.muted, dense: true),
-                                  ],
-                                ),
-                                const SizedBox(height: 8),
-                                Text(
-                                  '${entry['integration']}',
-                                  style: AppText.bodyStyle.copyWith(fontSize: 11, color: AppColors.faint),
-                                ),
-                              ],
-                            ),
-                          );
-                        },
-                      );
-                    },
-                  ),
-                ),
-              ] else
-                Expanded(
-                  child: ListView(
-                    padding: const EdgeInsets.fromLTRB(18, 4, 18, 24),
-                    children: [
-                      Glass(
-                        accent: _categoryColor(_category),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text('${_selected!['integration']}', style: AppText.bodyStyle.copyWith(fontSize: 12)),
-                            const SizedBox(height: 8),
-                            Text(
-                              'Available: ${_selected!['availability']}',
-                              style: AppText.bodyStyle.copyWith(fontSize: 11, color: AppColors.faint),
-                            ),
-                            if (_selected!['notes'] != null) ...[
-                              const SizedBox(height: 6),
-                              Text('${_selected!['notes']}', style: AppText.bodyStyle.copyWith(fontSize: 11, color: AppColors.faint)),
-                            ],
-                          ],
-                        ),
-                      ),
-                      const SizedBox(height: 14),
-                      AppField(label: 'Device name', controller: _name),
-                      const SizedBox(height: 12),
-                      AppField(label: 'Location in colony', controller: _location, hint: 'Pump room A, Gate 01 cabin'),
-                      ...((( _selected!['fields'] as List?) ?? const []).map((f) => f as Map<String, dynamic>)).map((field) {
-                        final controller = _fields['${field['key']}'];
-                        if (controller == null) return const SizedBox.shrink();
-                        return Padding(
-                          padding: const EdgeInsets.only(top: 12),
-                          child: AppField(
-                            label: '${field['label']}${field['required'] == true ? ' *' : ''}',
-                            controller: controller,
-                            hint: field['placeholder'] == null ? null : '${field['placeholder']}',
-                            mono: '${field['key']}'.contains('host') || '${field['key']}'.contains('port'),
-                          ),
-                        );
-                      }),
-                      const SizedBox(height: 18),
-                      Row(
-                        children: [
-                          GhostButton(
-                            label: 'Back',
-                            icon: Icons.arrow_back_rounded,
-                            onPressed: () => setState(() => _selected = null),
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: AppButton(
-                              label: _saving ? 'Connecting…' : 'Connect device',
-                              icon: Icons.link_rounded,
-                              busy: _saving,
-                              expand: true,
-                              onPressed: _saving ? null : _connect,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
+              if (_loading)
+                const Expanded(child: LoadingBlock())
+              else if (_loadError != null)
+                Expanded(child: ErrorBlock(message: _loadError!))
+              else if (_onDetails)
+                Expanded(child: _details(color))
+              else if (_brand.isEmpty)
+                Expanded(child: _categoryAndBrands(color))
+              else
+                Expanded(child: _models(color)),
             ],
           ),
         ),
       ),
+    );
+  }
+
+  /// Step 1 + 2: the category, then the four or five companies we stock for it.
+  Widget _categoryAndBrands(Color color) {
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(18, 4, 18, 24),
+      children: [
+        Text('WHAT ARE YOU ADDING?', style: AppText.kicker.copyWith(fontSize: 9, color: AppColors.faint)),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: _categories.entries.map((entry) {
+            final active = entry.key == _category;
+            final c = _categoryColor(entry.key);
+            return GestureDetector(
+              onTap: () => setState(() {
+                _category = entry.key;
+                _brand = '';
+                _entry = null;
+                _custom = false;
+              }),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                decoration: BoxDecoration(
+                  color: active ? c.withValues(alpha: 0.16) : AppColors.surface,
+                  borderRadius: BorderRadius.circular(AppRadius.sm),
+                  border: Border.all(color: active ? c.withValues(alpha: 0.6) : const Color(0x18FFFFFF)),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(entry.value[1] as IconData, size: 13, color: active ? c : AppColors.muted),
+                    const SizedBox(width: 6),
+                    Text(
+                      entry.value[0] as String,
+                      style: AppText.bodySmall.copyWith(
+                        fontSize: 11.5,
+                        color: active ? AppColors.text : AppColors.muted,
+                        fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          }).toList(),
+        ),
+        const SizedBox(height: 18),
+        Text('WHICH COMPANY INSTALLED IT?', style: AppText.kicker.copyWith(fontSize: 9, color: AppColors.faint)),
+        const SizedBox(height: 4),
+        Text(
+          'Every colony runs its own stack. Pick the brand you have on site; the model number and serial you type next are the only unique bits.',
+          style: AppText.bodySmall.copyWith(fontSize: 11, color: AppColors.muted, height: 1.5),
+        ),
+        const SizedBox(height: 12),
+        ..._brands.map((brand) {
+          final models = _modelsOf(brand);
+          return Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: Glass(
+              onTap: () => _pickBrand(brand),
+              accent: color,
+              padding: const EdgeInsets.all(13),
+              child: Row(
+                children: [
+                  Container(
+                    width: 34,
+                    height: 34,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: color.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Text(
+                      brand.substring(0, 1).toUpperCase(),
+                      style: AppText.h3.copyWith(fontSize: 15, color: color),
+                    ),
+                  ),
+                  const SizedBox(width: 11),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(brand, style: AppText.h3.copyWith(fontSize: 13)),
+                        const SizedBox(height: 2),
+                        Text(
+                          models.length == 1 ? '${models.first['model']}' : '${models.length} models available',
+                          style: AppText.bodySmall.copyWith(fontSize: 10.5, color: AppColors.faint),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const Icon(Icons.chevron_right_rounded, size: 18, color: AppColors.faint),
+                ],
+              ),
+            ),
+          );
+        }),
+        Glass(
+          onTap: _startCustom,
+          accent: AppColors.amber,
+          padding: const EdgeInsets.all(13),
+          child: Row(
+            children: [
+              const Icon(Icons.add_circle_outline_rounded, size: 18, color: AppColors.amber),
+              const SizedBox(width: 11),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Other company', style: AppText.h3.copyWith(fontSize: 13)),
+                    const SizedBox(height: 2),
+                    Text(
+                      'Not in the list? Type the brand, model number and IP yourself.',
+                      style: AppText.bodySmall.copyWith(fontSize: 10.5, color: AppColors.faint),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// Step 3: which model of that brand is on site.
+  Widget _models(Color color) {
+    final models = _modelsOf(_brand);
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(18, 4, 18, 24),
+      children: [
+        Row(
+          children: [
+            GhostButton(
+              label: 'Back',
+              icon: Icons.arrow_back_rounded,
+              dense: true,
+              onPressed: () => setState(() => _brand = ''),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                'Which $_brand model is installed?',
+                style: AppText.h3.copyWith(fontSize: 13),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 14),
+        ...models.map((entry) => Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: Glass(
+                onTap: () => _pickEntry(entry),
+                accent: color,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text('${entry['model']}', style: AppText.h3.copyWith(fontSize: 13)),
+                        ),
+                        Pill('${entry['priceInr']}', color: AppColors.emerald, dense: true),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      '${entry['whatItDoes']}',
+                      style: AppText.bodyStyle.copyWith(fontSize: 11.5, color: AppColors.muted),
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        Pill('${entry['protocol']}', color: color, dense: true),
+                        Pill('${entry['transport']}'.toUpperCase(), color: AppColors.muted, dense: true),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            )),
+        if (_brand == 'Other')
+          const SizedBox.shrink(),
+      ],
+    );
+  }
+
+  /// Step 4: only the unique details for this one unit.
+  Widget _details(Color color) {
+    final entry = _entry;
+    final requiredHost = !_custom && entry != null && '${entry['transport']}' != 'inbound';
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(18, 4, 18, 24),
+      children: [
+        Row(
+          children: [
+            GhostButton(
+              label: 'Back',
+              icon: Icons.arrow_back_rounded,
+              dense: true,
+              onPressed: () => setState(() {
+                _entry = null;
+                _custom = false;
+                if (_brands.length == 1) _brand = '';
+              }),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                _custom ? 'New company device' : '${entry!['model']}',
+                style: AppText.h3.copyWith(fontSize: 13),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        if (!_custom)
+          Glass(
+            accent: color,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('${entry!['integration']}', style: AppText.bodyStyle.copyWith(fontSize: 11.5)),
+                const SizedBox(height: 6),
+                Text(
+                  'Available: ${entry['availability']}',
+                  style: AppText.bodyStyle.copyWith(fontSize: 10.5, color: AppColors.faint),
+                ),
+              ],
+            ),
+          ),
+        const SizedBox(height: 14),
+        if (_custom) ...[
+          AppField(label: 'Company / brand *', controller: _brandText),
+          const SizedBox(height: 12),
+        ],
+        AppField(label: 'Model number *', controller: _model, mono: true, hint: 'WLC-4 / DS-2CD2143G2-I'),
+        const SizedBox(height: 12),
+        AppField(label: 'Device name', controller: _name, hint: 'Pump room controller'),
+        const SizedBox(height: 12),
+        AppField(label: 'Serial number', controller: _serial, mono: true, hint: 'As printed on the unit'),
+        const SizedBox(height: 12),
+        if (_custom) ...[
+          Text('PROTOCOL', style: AppText.kicker.copyWith(fontSize: 9, color: AppColors.faint)),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: _protocols
+                .map((protocol) => GestureDetector(
+                      onTap: () => setState(() => _protocol = protocol),
+                      child: Pill(
+                        protocol,
+                        color: protocol == _protocol ? color : AppColors.muted,
+                        dense: true,
+                      ),
+                    ))
+                .toList(),
+          ),
+          const SizedBox(height: 12),
+        ],
+        AppField(
+          label: requiredHost ? 'IP address / host *' : 'IP address / host',
+          controller: _host,
+          mono: true,
+          hint: '192.168.1.50',
+        ),
+        const SizedBox(height: 12),
+        AppField(label: 'Port', controller: _port, mono: true, hint: '502 / 554 / 80'),
+        const SizedBox(height: 12),
+        AppField(label: 'Location in colony', controller: _location, hint: 'Pump room A, Gate 01 cabin'),
+        const SizedBox(height: 18),
+        AppButton(
+          label: _saving ? 'Connecting…' : 'Connect this device',
+          icon: Icons.link_rounded,
+          busy: _saving,
+          expand: true,
+          onPressed: _saving ? null : _connect,
+        ),
+        const SizedBox(height: 10),
+        Text(
+          'The protocol adapter and ingest token are generated from the category, so this colony can run any brand alongside another colony running a different one.',
+          style: AppText.bodySmall.copyWith(fontSize: 10.5, color: AppColors.faint, height: 1.5),
+        ),
+      ],
     );
   }
 }

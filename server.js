@@ -2590,11 +2590,72 @@ async function getDevice(societyId, id) {
   const rows = await querySql(`SELECT * FROM iot_devices WHERE society_id = ? AND id = ?`, [societyId, id]);
   return rows[0] || null;
 }
+function defaultProtocolFor(category) {
+  switch (category) {
+    case "water":
+      return "Modbus TCP";
+    case "biometric":
+    case "access":
+      return "HTTP / ISAPI";
+    case "cctv":
+      return "RTSP";
+    case "drone":
+      return "MAVLink UDP";
+    case "energy":
+      return "Modbus TCP";
+    default:
+      return "MQTT";
+  }
+}
+function transportForProtocol(protocol) {
+  const p = protocol.toLowerCase();
+  if (p.includes("rtsp")) return "rtsp";
+  if (p.includes("modbus tcp") || p.includes("tcp")) return "tcp";
+  if (p.includes("mavlink") || p.includes("udp")) return "udp";
+  if (p.includes("mqtt")) return "mqtt";
+  if (p.includes("inbound") || p.includes("push")) return "inbound";
+  return "http";
+}
+function defaultPortFor(protocol) {
+  const p = protocol.toLowerCase();
+  if (p.includes("rtsp")) return 554;
+  if (p.includes("modbus")) return 502;
+  if (p.includes("mqtt")) return 1883;
+  if (p.includes("mavlink")) return 14550;
+  if (p.includes("https")) return 443;
+  if (p.includes("http")) return 80;
+  return null;
+}
 async function createDevice(societyId, input) {
   const catalogId = String(input.catalog_id || input.catalogId || "");
-  const entry = DEVICE_CATALOG.find((item) => item.catalogId === catalogId);
-  if (!entry) throw new Error("Unknown catalog device");
-  const name = String(input.name || `${entry.brand} ${entry.model}`).slice(0, 120);
+  let entry = DEVICE_CATALOG.find((item) => item.catalogId === catalogId);
+  if (!entry) {
+    const category = String(input.category || "").trim();
+    const brand = String(input.brand || "").trim();
+    const model = String(input.model || "").trim();
+    const known = DEVICE_CATALOG.map((item) => item.category);
+    if (!category || !brand || !model) {
+      throw new Error("Pick a category, brand and model number, or choose a model from the catalog");
+    }
+    if (!known.includes(category)) throw new Error(`Unknown device category: ${category}`);
+    const protocol = String(input.protocol || defaultProtocolFor(category));
+    entry = {
+      catalogId: `custom-${category}-${brand.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${Date.now().toString(36)}`,
+      category,
+      brand,
+      model,
+      protocol,
+      transport: transportForProtocol(protocol),
+      defaultPort: input.port ? Number(input.port) : defaultPortFor(protocol),
+      availability: "Added by this colony",
+      priceInr: "\u2014",
+      whatItDoes: `Colony-managed ${categoryLabel(category).toLowerCase()} device.`,
+      integration: protocol,
+      fields: []
+    };
+  }
+  const modelNumber = input.model ? String(input.model).trim().slice(0, 160) || entry.model : entry.model;
+  const name = String(input.name || `${entry.brand} ${modelNumber}`).slice(0, 120);
   const host = input.host ? String(input.host) : null;
   const port = input.port ? Number(input.port) : entry.defaultPort;
   if (entry.transport !== "inbound" && !host && !input.endpoint_url) {
@@ -2615,7 +2676,7 @@ async function createDevice(societyId, input) {
       name,
       entry.category,
       entry.brand,
-      entry.model,
+      modelNumber,
       entry.catalogId,
       entry.protocol,
       entry.transport,

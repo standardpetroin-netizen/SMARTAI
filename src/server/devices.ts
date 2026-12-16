@@ -698,15 +698,85 @@ export async function getDevice(societyId: string, id: string) {
  * Writes
  * ------------------------------------------------------------------ */
 
+function defaultProtocolFor(category: DeviceCategory): string {
+  switch (category) {
+    case 'water':
+      return 'Modbus TCP';
+    case 'biometric':
+    case 'access':
+      return 'HTTP / ISAPI';
+    case 'cctv':
+      return 'RTSP';
+    case 'drone':
+      return 'MAVLink UDP';
+    case 'energy':
+      return 'Modbus TCP';
+    default:
+      return 'MQTT';
+  }
+}
+
+function transportForProtocol(protocol: string): CatalogEntry['transport'] {
+  const p = protocol.toLowerCase();
+  if (p.includes('rtsp')) return 'rtsp';
+  if (p.includes('modbus tcp') || p.includes('tcp')) return 'tcp';
+  if (p.includes('mavlink') || p.includes('udp')) return 'udp';
+  if (p.includes('mqtt')) return 'mqtt';
+  if (p.includes('inbound') || p.includes('push')) return 'inbound';
+  return 'http';
+}
+
+function defaultPortFor(protocol: string): number | null {
+  const p = protocol.toLowerCase();
+  if (p.includes('rtsp')) return 554;
+  if (p.includes('modbus')) return 502;
+  if (p.includes('mqtt')) return 1883;
+  if (p.includes('mavlink')) return 14550;
+  if (p.includes('https')) return 443;
+  if (p.includes('http')) return 80;
+  return null;
+}
+
 export async function createDevice(
   societyId: string,
   input: Record<string, unknown>
 ): Promise<Record<string, unknown>> {
   const catalogId = String(input.catalog_id || input.catalogId || '');
-  const entry = DEVICE_CATALOG.find((item) => item.catalogId === catalogId);
-  if (!entry) throw new Error('Unknown catalog device');
+  let entry = DEVICE_CATALOG.find((item) => item.catalogId === catalogId) as CatalogEntry | undefined;
 
-  const name = String(input.name || `${entry.brand} ${entry.model}`).slice(0, 120);
+  // Every colony brings its own hardware. A brand/model we have never seen is
+  // still a first-class device: the colony types the unique bits (model number,
+  // serial, IP) and we drive it over the protocol that category speaks.
+  if (!entry) {
+    const category = String(input.category || '').trim() as DeviceCategory;
+    const brand = String(input.brand || '').trim();
+    const model = String(input.model || '').trim();
+    const known = DEVICE_CATALOG.map((item) => item.category);
+    if (!category || !brand || !model) {
+      throw new Error('Pick a category, brand and model number, or choose a model from the catalog');
+    }
+    if (!known.includes(category)) throw new Error(`Unknown device category: ${category}`);
+    const protocol = String(input.protocol || defaultProtocolFor(category));
+    entry = {
+      catalogId: `custom-${category}-${brand.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${Date.now().toString(36)}`,
+      category,
+      brand,
+      model,
+      protocol,
+      transport: transportForProtocol(protocol),
+      defaultPort: input.port ? Number(input.port) : defaultPortFor(protocol),
+      availability: 'Added by this colony',
+      priceInr: '—',
+      whatItDoes: `Colony-managed ${categoryLabel(category).toLowerCase()} device.`,
+      integration: protocol,
+      fields: [],
+    };
+  }
+
+  // The colony types the model number printed on the unit; that is the unique
+  // bit, so it wins over the catalog label when both are present.
+  const modelNumber = input.model ? String(input.model).trim().slice(0, 160) || entry.model : entry.model;
+  const name = String(input.name || `${entry.brand} ${modelNumber}`).slice(0, 120);
   const host = input.host ? String(input.host) : null;
   const port = input.port ? Number(input.port) : entry.defaultPort;
 
@@ -730,7 +800,7 @@ export async function createDevice(
       name,
       entry.category,
       entry.brand,
-      entry.model,
+      modelNumber,
       entry.catalogId,
       entry.protocol,
       entry.transport,

@@ -37,8 +37,9 @@ class _SmartAiSocietyAppState extends State<SmartAiSocietyApp> {
     super.initState();
     final hash = Uri.base.fragment;
     if (hash.isNotEmpty) {
-      final route = '/${hash.replaceAll('#', '').replaceAll('/', '')}';
-      const allowed = {'/resident', '/gate', '/drone', '/water', '/committee', '/master', '/cctv', '/devices'};
+      final cleaned = hash.replaceAll('#', '').trim();
+      final route = cleaned.startsWith('/') ? cleaned : '/$cleaned';
+      const allowed = {'/resident', '/gate', '/drone', '/water', '/committee', '/master', '/cctv', '/devices', '/devices/add'};
       if (allowed.contains(route)) _deepLink = route;
     }
   }
@@ -84,6 +85,7 @@ class _SmartAiSocietyAppState extends State<SmartAiSocietyApp> {
         '/master': (_) => const SiteAdminScreen(),
         '/cctv': (_) => const CctvScreen(),
         '/devices': (_) => const DevicesScreen(),
+        '/devices/add': (_) => const DevicesScreen(autoAdd: true),
       },
     );
   }
