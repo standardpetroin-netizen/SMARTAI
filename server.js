@@ -1813,6 +1813,12 @@ var APP_DIR = typeof __dirname !== "undefined" ? __dirname : process.cwd();
 var app = (0, import_express.default)();
 var PORT = process.env.PORT || 3e3;
 app.use(import_express.default.json());
+app.use("/api", (req, res, next) => {
+  res.set("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0");
+  res.set("Pragma", "no-cache");
+  res.set("Vary", "x-colony-id, x-colony-token");
+  next();
+});
 function societyOf(req) {
   const query = req.query || {};
   const body = req.body && typeof req.body === "object" ? req.body : {};
@@ -2475,8 +2481,8 @@ app.get("/api/residents", async (req, res) => {
 app.get("/api/invoices", async (req, res) => {
   try {
     const { unit, status } = req.query;
-    let sql = `SELECT * FROM utility_invoices WHERE 1=1`;
-    const params = [];
+    let sql = `SELECT * FROM utility_invoices WHERE society_id = ?`;
+    const params = [societyOf(req)];
     if (unit) {
       sql += ` AND unit = ?`;
       params.push(String(unit));
@@ -2520,8 +2526,8 @@ app.post("/api/invoices/pay", async (req, res) => {
 app.get("/api/deliveries", async (req, res) => {
   try {
     const { unit } = req.query;
-    let sql = `SELECT * FROM deliveries WHERE 1=1`;
-    const params = [];
+    let sql = `SELECT * FROM deliveries WHERE society_id = ?`;
+    const params = [societyOf(req)];
     if (unit) {
       sql += ` AND unit = ?`;
       params.push(String(unit));
@@ -2567,9 +2573,12 @@ app.put("/api/deliveries/:id/admit", async (req, res) => {
     res.status(500).json({ error: String(err) });
   }
 });
-app.get("/api/visitors", async (_req, res) => {
+app.get("/api/visitors", async (req, res) => {
   try {
-    const visitors = await querySql(`SELECT * FROM premises_visitors ORDER BY entry_time DESC`);
+    const visitors = await querySql(
+      `SELECT * FROM premises_visitors WHERE society_id = ? ORDER BY entry_time DESC`,
+      [societyOf(req)]
+    );
     res.json(visitors);
   } catch (err) {
     res.status(500).json({ error: String(err) });
@@ -2596,9 +2605,12 @@ app.post("/api/visitors/admit", async (req, res) => {
     res.status(500).json({ error: String(err) });
   }
 });
-app.get("/api/guard/checkpoints", async (_req, res) => {
+app.get("/api/guard/checkpoints", async (req, res) => {
   try {
-    const checkpoints = await querySql(`SELECT * FROM guard_checkpoints ORDER BY id ASC`);
+    const checkpoints = await querySql(
+      `SELECT * FROM guard_checkpoints WHERE society_id = ? ORDER BY id ASC`,
+      [societyOf(req)]
+    );
     res.json(checkpoints);
   } catch (err) {
     res.status(500).json({ error: String(err) });
@@ -2687,13 +2699,9 @@ app.post("/api/water/pumps/toggle", async (req, res) => {
 });
 app.get("/api/complaints", async (req, res) => {
   try {
-    const { society_id, unit, status } = req.query;
-    let sql = `SELECT * FROM complaints WHERE 1=1`;
-    const params = [];
-    if (society_id) {
-      sql += ` AND society_id = ?`;
-      params.push(String(society_id));
-    }
+    const { unit, status } = req.query;
+    let sql = `SELECT * FROM complaints WHERE society_id = ?`;
+    const params = [societyOf(req)];
     if (unit) {
       sql += ` AND unit = ?`;
       params.push(String(unit));
@@ -2749,13 +2757,8 @@ app.put("/api/complaints/:id/status", async (req, res) => {
 });
 app.get("/api/notices", async (req, res) => {
   try {
-    const { society_id } = req.query;
-    let sql = `SELECT * FROM society_notices WHERE 1=1`;
-    const params = [];
-    if (society_id) {
-      sql += ` AND society_id = ?`;
-      params.push(String(society_id));
-    }
+    let sql = `SELECT * FROM society_notices WHERE society_id = ?`;
+    const params = [societyOf(req)];
     sql += ` ORDER BY created_at DESC`;
     const notices = await querySql(sql, params);
     res.json(notices);
@@ -2798,13 +2801,9 @@ app.delete("/api/notices/:id", async (req, res) => {
 });
 app.get("/api/facility-bookings", async (req, res) => {
   try {
-    const { society_id, unit } = req.query;
-    let sql = `SELECT * FROM facility_bookings WHERE 1=1`;
-    const params = [];
-    if (society_id) {
-      sql += ` AND society_id = ?`;
-      params.push(String(society_id));
-    }
+    const { unit } = req.query;
+    let sql = `SELECT * FROM facility_bookings WHERE society_id = ?`;
+    const params = [societyOf(req)];
     if (unit) {
       sql += ` AND unit = ?`;
       params.push(String(unit));

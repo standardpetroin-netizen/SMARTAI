@@ -35,6 +35,15 @@ const PORT = process.env.PORT || 3000;
 
 app.use(express.json());
 
+// The colony ledger is live data: never let a browser or proxy serve a cached
+// copy of an API response, and always vary on the colony header.
+app.use('/api', (req: Request, res: Response, next) => {
+  res.set('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+  res.set('Pragma', 'no-cache');
+  res.set('Vary', 'x-colony-id, x-colony-token');
+  next();
+});
+
 /**
  * Active colony for this request. The app sends x-colony-id after a colony is
  * unlocked; explicit society_id (query or body) always wins.
@@ -761,8 +770,8 @@ app.get('/api/residents', async (req: Request, res: Response) => {
 app.get('/api/invoices', async (req: Request, res: Response) => {
   try {
     const { unit, status } = req.query;
-    let sql = `SELECT * FROM utility_invoices WHERE 1=1`;
-    const params: (string | number | null)[] = [];
+    let sql = `SELECT * FROM utility_invoices WHERE society_id = ?`;
+    const params: (string | number | null)[] = [societyOf(req)];
 
     if (unit) {
       sql += ` AND unit = ?`;
@@ -816,8 +825,8 @@ app.post('/api/invoices/pay', async (req: Request, res: Response) => {
 app.get('/api/deliveries', async (req: Request, res: Response) => {
   try {
     const { unit } = req.query;
-    let sql = `SELECT * FROM deliveries WHERE 1=1`;
-    const params: (string | number | null)[] = [];
+    let sql = `SELECT * FROM deliveries WHERE society_id = ?`;
+    const params: (string | number | null)[] = [societyOf(req)];
 
     if (unit) {
       sql += ` AND unit = ?`;
@@ -871,9 +880,12 @@ app.put('/api/deliveries/:id/admit', async (req: Request, res: Response) => {
   }
 });
 
-app.get('/api/visitors', async (_req: Request, res: Response) => {
+app.get('/api/visitors', async (req: Request, res: Response) => {
   try {
-    const visitors = await querySql(`SELECT * FROM premises_visitors ORDER BY entry_time DESC`);
+    const visitors = await querySql(
+      `SELECT * FROM premises_visitors WHERE society_id = ? ORDER BY entry_time DESC`,
+      [societyOf(req)]
+    );
     res.json(visitors);
   } catch (err: unknown) {
     res.status(500).json({ error: String(err) });
@@ -908,9 +920,12 @@ app.post('/api/visitors/admit', async (req: Request, res: Response) => {
 /* =========================================================================
    6. Guard Checkpoints & Patrol Round APIs
    ========================================================================= */
-app.get('/api/guard/checkpoints', async (_req: Request, res: Response) => {
+app.get('/api/guard/checkpoints', async (req: Request, res: Response) => {
   try {
-    const checkpoints = await querySql(`SELECT * FROM guard_checkpoints ORDER BY id ASC`);
+    const checkpoints = await querySql(
+      `SELECT * FROM guard_checkpoints WHERE society_id = ? ORDER BY id ASC`,
+      [societyOf(req)]
+    );
     res.json(checkpoints);
   } catch (err: unknown) {
     res.status(500).json({ error: String(err) });
@@ -1023,14 +1038,10 @@ app.post('/api/water/pumps/toggle', async (req: Request, res: Response) => {
    ========================================================================= */
 app.get('/api/complaints', async (req: Request, res: Response) => {
   try {
-    const { society_id, unit, status } = req.query;
-    let sql = `SELECT * FROM complaints WHERE 1=1`;
-    const params: (string | number | null)[] = [];
+    const { unit, status } = req.query;
+    let sql = `SELECT * FROM complaints WHERE society_id = ?`;
+    const params: (string | number | null)[] = [societyOf(req)];
 
-    if (society_id) {
-      sql += ` AND society_id = ?`;
-      params.push(String(society_id));
-    }
     if (unit) {
       sql += ` AND unit = ?`;
       params.push(String(unit));
@@ -1097,14 +1108,8 @@ app.put('/api/complaints/:id/status', async (req: Request, res: Response) => {
    ========================================================================= */
 app.get('/api/notices', async (req: Request, res: Response) => {
   try {
-    const { society_id } = req.query;
-    let sql = `SELECT * FROM society_notices WHERE 1=1`;
-    const params: (string | number | null)[] = [];
-
-    if (society_id) {
-      sql += ` AND society_id = ?`;
-      params.push(String(society_id));
-    }
+    let sql = `SELECT * FROM society_notices WHERE society_id = ?`;
+    const params: (string | number | null)[] = [societyOf(req)];
 
     sql += ` ORDER BY created_at DESC`;
     const notices = await querySql(sql, params);
@@ -1157,14 +1162,10 @@ app.delete('/api/notices/:id', async (req: Request, res: Response) => {
    ========================================================================= */
 app.get('/api/facility-bookings', async (req: Request, res: Response) => {
   try {
-    const { society_id, unit } = req.query;
-    let sql = `SELECT * FROM facility_bookings WHERE 1=1`;
-    const params: (string | number | null)[] = [];
+    const { unit } = req.query;
+    let sql = `SELECT * FROM facility_bookings WHERE society_id = ?`;
+    const params: (string | number | null)[] = [societyOf(req)];
 
-    if (society_id) {
-      sql += ` AND society_id = ?`;
-      params.push(String(society_id));
-    }
     if (unit) {
       sql += ` AND unit = ?`;
       params.push(String(unit));
