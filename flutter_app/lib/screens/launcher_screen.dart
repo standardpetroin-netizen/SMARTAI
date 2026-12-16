@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../services/api_service.dart';
 import '../services/session.dart';
+import '../l10n/l10n.dart';
 import '../theme.dart';
 import '../widgets/kit.dart';
 import 'main_helpers.dart';
@@ -31,72 +32,72 @@ class SocietyModule {
 const modules = <SocietyModule>[
   SocietyModule(
     id: 'resident',
-    title: 'Resident App',
+    title: 'mod.resident',
     kicker: 'Owner & tenant portal',
-    blurb: 'Utility ledger, 1-tap UPI payment, visitor OTP passes, courier pre-approval, circulars, helpdesk and amenity bookings.',
+    blurb: 'mod.resident.blurb',
     icon: Icons.apartment_rounded,
     accent: AppColors.cyan,
     gradient: AppGrad.cyan,
   ),
   SocietyModule(
     id: 'gate',
-    title: 'Gate Security',
+    title: 'mod.gate',
     kicker: 'Guard terminal · Gate 02',
-    blurb: 'Geofenced checkpoint rounds, biometric vigilance checks, OTP intercom, courier clearance, panic dispatch.',
+    blurb: 'mod.gate.blurb',
     icon: Icons.shield_rounded,
     accent: AppColors.emerald,
     gradient: AppGrad.mint,
   ),
   SocietyModule(
     id: 'drone',
-    title: 'Drone Command',
+    title: 'mod.drone',
     kicker: 'ATR sentinel',
-    blurb: 'Live FLIR telemetry, rapid breach dispatch, strobe and siren deterrence, nightly patrols, flight audit log.',
+    blurb: 'mod.drone.blurb',
     icon: Icons.flight_rounded,
     accent: AppColors.violet,
     gradient: AppGrad.violet,
   ),
   SocietyModule(
     id: 'water',
-    title: 'IoT Water Ops',
+    title: 'mod.water',
     kicker: 'Sump · overhead · relays',
-    blurb: 'Ultrasonic tank telemetry in litres, motor relay switching, overflow failsafe and operator audit trail.',
+    blurb: 'mod.water.blurb',
     icon: Icons.water_drop_rounded,
     accent: AppColors.blue,
     gradient: AppGrad.cyan,
   ),
   SocietyModule(
     id: 'cctv',
-    title: 'CCTV & Live Footage',
+    title: 'mod.cctv',
     kicker: 'COLONY EYES',
-    blurb: 'Every mapped camera of the colony on one live wall, with recorded status, zone filters and fullscreen patrol view.',
+    blurb: 'mod.cctv.blurb',
     icon: Icons.videocam_rounded,
     accent: AppColors.violet,
     gradient: AppGrad.violet,
   ),
   SocietyModule(
     id: 'devices',
-    title: 'Device Fabric',
+    title: 'mod.devices',
     kicker: 'IoT · biometric · CCTV · drone',
-    blurb: 'Connect the hardware Indian societies actually buy: tank controllers, pump relays, eSSL and ZKTeco biometrics, Hikvision and CP Plus cameras, DJI and ideaForge drones, gate barriers and Modbus gateways.',
+    blurb: 'mod.devices.blurb',
     icon: Icons.sensors_rounded,
     accent: AppColors.emerald,
     gradient: AppGrad.mint,
   ),
   SocietyModule(
     id: 'committee',
-    title: 'Society Admin',
+    title: 'mod.committee',
     kicker: 'RWA committee panel',
-    blurb: 'Collection health, flats directory, dues ledger, SLA helpdesk, notice broadcast, guard shifts, bulk billing.',
+    blurb: 'mod.committee.blurb',
     icon: Icons.groups_rounded,
     accent: AppColors.amber,
     gradient: AppGrad.sun,
   ),
   SocietyModule(
     id: 'master',
-    title: 'Master Console',
+    title: 'mod.master',
     kicker: 'Site admin · cluster',
-    blurb: 'VPS diagnostics, table inventory, ad-hoc SQL studio, full dump export and tenant registry.',
+    blurb: 'mod.master.blurb',
     icon: Icons.terminal_rounded,
     accent: AppColors.red,
     gradient: AppGrad.rose,
@@ -165,11 +166,10 @@ class _LauncherScreenState extends State<LauncherScreen> {
               children: [
                 const _BrandBar(),
                 const SizedBox(height: 26),
-                const Text('One app.\nEvery society terminal.', style: AppText.h1),
+                Text('home.hero'.tr, style: AppText.h1),
                 const SizedBox(height: 14),
                 Text(
-                  'Residents, gate security, autonomous drone command, IoT water operations, the RWA committee panel '
-                  'and the master console — a single installable app, live against the same SQL ledger as your society website.',
+                  'home.intro'.tr,
                   style: AppText.bodyStyle.copyWith(height: 1.6, color: AppColors.muted),
                 ),
                 const SizedBox(height: 20),
@@ -184,7 +184,7 @@ class _LauncherScreenState extends State<LauncherScreen> {
                 const SizedBox(height: 26),
                 Row(
                   children: [
-                    Text('CHOOSE A TERMINAL', style: AppText.kicker.copyWith(color: AppColors.faint)),
+                    Text('home.choose'.tr, style: AppText.kicker.copyWith(color: AppColors.faint)),
                     const SizedBox(width: 10),
                     const Expanded(child: Divider(color: AppColors.lineSoft, height: 1)),
                     const SizedBox(width: 10),
@@ -214,7 +214,7 @@ class _LauncherScreenState extends State<LauncherScreen> {
                       Expanded(
                         child: Text(
                           'Every terminal writes to the same society ledger on smartaisociety.com. '
-                          'Guard, drone, water and committee actions are audit logged in SQL.',
+                          'Guard, drone, water and committee actions are audit logged.',
                           style: AppText.bodySmall.copyWith(fontSize: 11.5, height: 1.5),
                         ),
                       ),
@@ -267,7 +267,11 @@ class _BrandBar extends StatelessWidget {
   Widget build(BuildContext context) {
     return Row(
       children: [
-        const SmartMark(size: 42, radius: 13),
+        ColonyLogo(
+          emblem: ColonySession.colony.value?.emblem ?? 'SC',
+          url: ColonySession.colony.value?.logoUrl ?? '',
+          size: 42,
+        ),
         const SizedBox(width: 12),
         Expanded(
           child: Column(
@@ -292,6 +296,23 @@ class _BrandBar extends StatelessWidget {
               const SizedBox(width: 6),
               Text('LIVE', style: AppText.monoStyle.copyWith(fontSize: 9, fontWeight: FontWeight.w800, color: AppColors.emerald)),
             ],
+          ),
+        ),
+        const SizedBox(width: 8),
+        Tooltip(
+          message: 'c.change_language'.tr,
+          child: GestureDetector(
+            onTap: () => L10n.openPicker(context),
+            child: Container(
+              width: 36,
+              height: 36,
+              decoration: BoxDecoration(
+                color: AppColors.surfaceHi,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: AppColors.line),
+              ),
+              child: const Icon(Icons.language_rounded, size: 17, color: AppColors.textSoft),
+            ),
           ),
         ),
       ],
@@ -329,7 +350,7 @@ class _LiveStrip extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(data.societyName, style: AppText.bodyStyle.copyWith(fontWeight: FontWeight.w700, color: AppColors.text, fontSize: 13)),
-                    Text('SQL LEDGER · LIVE SYNC', style: AppText.monoStyle.copyWith(fontSize: 8.5, letterSpacing: 1.2, color: AppColors.faint)),
+                    Text('LIVE LEDGER · SYNCED', style: AppText.monoStyle.copyWith(fontSize: 8.5, letterSpacing: 1.2, color: AppColors.faint)),
                   ],
                 ),
               ),
@@ -341,12 +362,12 @@ class _LiveStrip extends StatelessWidget {
             spacing: 8,
             runSpacing: 8,
             children: [
-              StatChip(label: 'Flats', value: '${data.flats}', color: AppColors.cyan, icon: Icons.home_work_rounded),
-              StatChip(label: 'Pending', value: compactMoney(data.pending), color: AppColors.amber, icon: Icons.receipt_long_rounded),
-              StatChip(label: 'Tickets', value: '${data.openTickets} open', color: AppColors.red, icon: Icons.support_agent_rounded),
-              StatChip(label: 'Inside', value: '${data.visitorsInside}', color: AppColors.violet, icon: Icons.directions_walk_rounded),
-              StatChip(label: 'Water', value: '${data.waterAvg.round()}%', color: AppColors.blue, icon: Icons.water_drop_rounded),
-              StatChip(label: 'Drone', value: '${data.battery.round()}%', color: AppColors.emerald, icon: Icons.flight_rounded),
+              StatChip(label: 'home.flats'.tr, value: '${data.flats}', color: AppColors.cyan, icon: Icons.home_work_rounded),
+              StatChip(label: 'home.pending'.tr, value: compactMoney(data.pending), color: AppColors.amber, icon: Icons.receipt_long_rounded),
+              StatChip(label: 'home.tickets'.tr, value: '${data.openTickets} open', color: AppColors.red, icon: Icons.support_agent_rounded),
+              StatChip(label: 'home.inside'.tr, value: '${data.visitorsInside}', color: AppColors.violet, icon: Icons.directions_walk_rounded),
+              StatChip(label: 'home.water'.tr, value: '${data.waterAvg.round()}%', color: AppColors.blue, icon: Icons.water_drop_rounded),
+              StatChip(label: 'home.drone'.tr, value: '${data.battery.round()}%', color: AppColors.emerald, icon: Icons.flight_rounded),
             ],
           ),
         ],
@@ -405,7 +426,7 @@ class _ModuleCard extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(module.title, style: AppText.h3.copyWith(fontSize: 16)),
+                      Text(module.title.tr, style: AppText.h3.copyWith(fontSize: 16)),
                       const SizedBox(height: 2),
                       Text(
                         module.kicker.toUpperCase(),
@@ -419,7 +440,7 @@ class _ModuleCard extends StatelessWidget {
               ],
             ),
             const SizedBox(height: 12),
-            Text(module.blurb, style: AppText.bodySmall.copyWith(height: 1.5, fontSize: 11.5)),
+            Text(module.blurb.tr, style: AppText.bodySmall.copyWith(height: 1.5, fontSize: 11.5)),
             const SizedBox(height: 14),
             Row(
               children: [

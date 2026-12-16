@@ -61,7 +61,7 @@ class OverviewTab extends StatelessWidget {
             Metric(
               label: 'Flats & directory',
               value: '${data.flats} flats',
-              sub: '${data.owners} owners · ${data.tenants} tenants · SQL registry',
+              sub: '${data.owners} owners · ${data.tenants} tenants · registry',
               accent: AppColors.cyan,
               icon: Icons.home_work_rounded,
             ),
@@ -334,7 +334,7 @@ class OverviewTab extends StatelessWidget {
         backgroundColor: AppColors.surfaceHi,
         title: Text('Generate invoices for $period?', style: AppText.h3.copyWith(fontSize: 16)),
         content: Text(
-          'One maintenance invoice per flat is written to the SQL ledger for $period. Existing invoices for the period are skipped.',
+          'One maintenance invoice per flat is written to the ledger for $period. Existing invoices for the period are skipped.',
           style: AppText.bodySmall.copyWith(height: 1.5),
         ),
         actions: [

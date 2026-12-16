@@ -373,17 +373,34 @@ export const PrioritySubscriptionModal: React.FC<PrioritySubscriptionModalProps>
                 </div>
 
                 <div className="flex flex-col sm:flex-row gap-2 justify-center pt-1">
-                  <a
-                    href={`/api/export-sql`}
-                    download="smartaisociety_receipt.sql"
-                    onClick={() =>
-                      showToast('Receipt downloaded', `Receipt saved for ${orderReceiptId}.`, 'success')
-                    }
+                  <button
+                    onClick={() => {
+                      // Receipt is generated in the browser: no database dump involved.
+                      const lines = [
+                        'smartaisociety - payment receipt',
+                        `Receipt: ${orderReceiptId}`,
+                        `Society: ${societyName}`,
+                        `Resident users: ${userCount.toLocaleString('en-IN')}`,
+                        `Installation (one-time): ${inr(INSTALLATION_FEE)}`,
+                        `First month: ${inr(monthly)}`,
+                        `Monthly from next cycle: ${inr(monthly)}`,
+                        `Total paid: ${inr(payableNow)}`,
+                        `Date: ${new Date().toLocaleString('en-IN')}`,
+                      ];
+                      const blob = new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' });
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement('a');
+                      a.href = url;
+                      a.download = `smartaisociety_receipt_${orderReceiptId}.txt`;
+                      a.click();
+                      URL.revokeObjectURL(url);
+                      showToast('Receipt downloaded', `Receipt saved for ${orderReceiptId}.`, 'success');
+                    }}
                     className="px-4 py-2.5 bg-white border border-slate-300 hover:bg-slate-50 rounded-xl text-xs font-bold text-slate-700 flex items-center justify-center gap-1.5 cursor-pointer shadow-xs"
                   >
                     <Receipt className="w-3.5 h-3.5 text-slate-500" />
                     <span>Download receipt</span>
-                  </a>
+                  </button>
 
                   <button
                     onClick={() => {

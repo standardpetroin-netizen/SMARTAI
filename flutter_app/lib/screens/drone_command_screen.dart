@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../services/api_service.dart';
 import '../services/session.dart';
+import '../l10n/l10n.dart';
 import '../theme.dart';
 import '../widgets/kit.dart';
 import '../widgets/live_feed.dart';
@@ -54,9 +55,9 @@ class _DroneCommandScreenState extends State<DroneCommandScreen> {
   @override
   Widget build(BuildContext context) {
     return TerminalScaffold(
-      kicker: 'Autonomous ATR sentinel',
-      title: 'Drone command',
-      subtitle: 'Live FLIR telemetry, breach dispatch inside five minutes, strobe deterrence and geo-stamped flight logs.',
+      kicker: 'term.drone.kicker'.tr,
+      title: 'term.drone.title'.tr,
+      subtitle: 'term.drone.subtitle'.tr,
       onBack: () => Navigator.of(context).pop(),
       actions: [
         IconButton(

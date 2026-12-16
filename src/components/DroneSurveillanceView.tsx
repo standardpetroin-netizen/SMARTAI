@@ -1460,7 +1460,7 @@ export const DroneSurveillanceView: React.FC = () => {
                   type="submit"
                   className="flex-1 py-2.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-xl transition-all shadow-md shadow-blue-600/30 cursor-pointer"
                 >
-                  Save & Connect Drone in SQL
+                  Save & Connect Drone
                 </button>
               </div>
             </form>
@@ -1553,7 +1553,7 @@ export const DroneSurveillanceView: React.FC = () => {
                   type="submit"
                   className="flex-1 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl transition-all shadow-md shadow-emerald-600/20 cursor-pointer"
                 >
-                  Certify in SQL
+                  Certify
                 </button>
               </div>
             </form>
@@ -1650,7 +1650,7 @@ export const DroneSurveillanceView: React.FC = () => {
                   type="submit"
                   className="flex-1 py-2.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-xl transition-all shadow-md shadow-blue-600/20 cursor-pointer"
                 >
-                  Save Schedule in SQL
+                  Save Schedule
                 </button>
               </div>
             </form>

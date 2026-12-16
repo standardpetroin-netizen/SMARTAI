@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 
 import '../services/api_service.dart';
 import '../services/session.dart';
+import '../l10n/l10n.dart';
 import '../theme.dart';
 import '../widgets/kit.dart';
 import 'cctv_screen.dart';
@@ -51,9 +52,9 @@ class _GateTerminalScreenState extends State<GateTerminalScreen> {
   @override
   Widget build(BuildContext context) {
     return TerminalScaffold(
-      kicker: 'Guard terminal · Gate 02',
-      title: 'Smart gate security',
-      subtitle: 'Geofenced checkpoint rounds, biometric vigilance, visitor OTP intercom and one-tap emergency dispatch.',
+      kicker: 'term.gate.kicker'.tr,
+      title: 'term.gate.title'.tr,
+      subtitle: 'term.gate.subtitle'.tr,
       onBack: () => Navigator.of(context).pop(),
       actions: [
         IconButton(

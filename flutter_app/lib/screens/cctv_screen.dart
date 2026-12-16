@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../services/api_service.dart';
 import '../services/session.dart';
+import '../l10n/l10n.dart';
 import '../theme.dart';
 import '../widgets/kit.dart';
 import '../widgets/live_feed.dart';
@@ -180,8 +181,8 @@ class _CctvScreenState extends State<CctvScreen> {
 
     if (widget.embedded) return body;
     return TerminalScaffold(
-      kicker: 'COLONY CCTV · LIVE WALL',
-      title: 'CCTV & live footage',
+      kicker: 'term.cctv.kicker'.tr,
+      title: 'term.cctv.title'.tr,
       subtitle: 'Every mapped camera of ${colony?.name ?? 'this colony'} streaming in one wall.',
       child: body,
     );

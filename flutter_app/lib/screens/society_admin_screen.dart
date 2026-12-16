@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 
 import '../services/api_service.dart';
+import '../l10n/l10n.dart';
 import '../theme.dart';
 import '../widgets/kit.dart';
+import 'admin/branding_tab.dart';
 import 'admin/drone_tab.dart';
 import 'admin/dues_tab.dart';
 import 'admin/flats_tab.dart';
@@ -92,6 +94,7 @@ class _SocietyAdminScreenState extends State<SocietyAdminScreen> {
     'Water',
     'CCTV',
     'Drone',
+    'brand.title',
   ];
 
   int _tab = 0;
@@ -144,12 +147,14 @@ class _SocietyAdminScreenState extends State<SocietyAdminScreen> {
 
   void _refresh() => setState(() => _future = _load());
 
+  Future<void> _refreshAsync() async => _refresh();
+
   @override
   Widget build(BuildContext context) {
     return TerminalScaffold(
-      kicker: 'RWA committee · ERP command',
-      title: 'Society admin panel',
-      subtitle: 'Collection health, flats directory, dues ledger, SLA helpdesk, circulars, guard shifts, water and drone operations.',
+      kicker: 'term.committee.kicker'.tr,
+      title: 'term.committee.title'.tr,
+      subtitle: 'term.committee.subtitle'.tr,
       onBack: () => Navigator.of(context).pop(),
       maxWidth: 1240,
       headerExtra: AsyncView<AdminData>(
@@ -186,6 +191,8 @@ class _SocietyAdminScreenState extends State<SocietyAdminScreen> {
                   return const CctvScreen(embedded: true, canManage: true);
                 case 9:
                   return DroneAdminTab(data: data, onChanged: _refresh);
+                case 10:
+                  return BrandingTab(society: data.society, onChanged: _refreshAsync);
                 default:
                   return OverviewTab(data: data, onChanged: _refresh, onOpenTab: (i) => setState(() => _tab = i));
               }
@@ -213,19 +220,11 @@ class _SocietyHeader extends StatelessWidget {
         children: [
           Row(
             children: [
-              Container(
-                width: 46,
-                height: 46,
-                decoration: BoxDecoration(
-                  gradient: AppGrad.of(AppGrad.sun),
-                  borderRadius: BorderRadius.circular(14),
-                  boxShadow: AppShadow.glow(AppColors.amber, blur: 18, opacity: 0.35),
-                ),
-                alignment: Alignment.center,
-                child: Text(
-                  s(society, 'logo_emblem', 'PG'),
-                  style: AppText.monoStyle.copyWith(fontSize: 14, fontWeight: FontWeight.w800, color: const Color(0xFF04121A)),
-                ),
+              ColonyLogo(
+                emblem: s(society, 'logo_emblem', 'PG'),
+                url: s(society, 'logo_url', ''),
+                size: 46,
+                accent: AppColors.amber,
               ),
               const SizedBox(width: 12),
               Expanded(
@@ -255,11 +254,12 @@ class _SocietyHeader extends StatelessWidget {
             spacing: 8,
             runSpacing: 8,
             children: [
-              GhostButton(label: 'Sync SQL', icon: Icons.sync_rounded, dense: true, onPressed: onRefresh),
+              GhostButton(label: 'Sync', icon: Icons.sync_rounded, dense: true, onPressed: onRefresh),
               GhostButton(label: 'Enrol flat', icon: Icons.add_home_rounded, dense: true, color: AppColors.emerald, onPressed: () => onOpenTab(1)),
               GhostButton(label: 'Run invoices', icon: Icons.receipt_long_rounded, dense: true, color: AppColors.amber, onPressed: () => onOpenTab(2)),
               GhostButton(label: 'Circular', icon: Icons.campaign_rounded, dense: true, color: AppColors.violet, onPressed: () => onOpenTab(4)),
               GhostButton(label: 'Roster', icon: Icons.badge_rounded, dense: true, color: AppColors.cyan, onPressed: () => onOpenTab(6)),
+              GhostButton(label: 'brand.title'.tr, icon: Icons.image_rounded, dense: true, color: AppColors.violet, onPressed: () => onOpenTab(10)),
             ],
           ),
         ],
@@ -296,7 +296,7 @@ class _AdminTabs extends StatelessWidget {
                 border: Border.all(color: active ? AppColors.amber.withValues(alpha: 0.55) : AppColors.line),
               ),
               child: Text(
-                _SocietyAdminScreenState._tabs[i],
+                _SocietyAdminScreenState._tabs[i].tr,
                 style: AppText.bodySmall.copyWith(
                   fontSize: 12,
                   fontWeight: active ? FontWeight.w800 : FontWeight.w500,

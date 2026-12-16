@@ -1,4 +1,3 @@
-// Self-destructing worker: a stale bundle once showed another colony's data.
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (event) => {
   event.waitUntil((async () => {

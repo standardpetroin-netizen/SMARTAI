@@ -6,6 +6,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../services/api_service.dart';
 import '../services/session.dart';
+import '../l10n/l10n.dart';
 import '../theme.dart';
 import '../widgets/kit.dart';
 
@@ -218,19 +219,19 @@ class _DevicesScreenState extends State<DevicesScreen> {
   @override
   Widget build(BuildContext context) {
     return TerminalScaffold(
-      title: 'Device Fabric',
-      kicker: 'IoT · biometric · CCTV · drone',
-      subtitle: 'Every physical unit in the colony on one connection layer, over the protocol it actually speaks.',
+      title: 'dev.title'.tr,
+      kicker: 'term.devices.kicker'.tr,
+      subtitle: 'dev.subtitle'.tr,
       onBack: () => Navigator.pushReplacementNamed(context, '/home'),
       actions: [
         GhostButton(
-          label: 'Guide',
+          label: 'dev.guide'.tr,
           icon: Icons.menu_book_rounded,
           onPressed: _openGuide,
         ),
-        GhostButton(label: 'Refresh', icon: Icons.refresh_rounded, onPressed: _refresh),
+        GhostButton(label: 'c.refresh'.tr, icon: Icons.refresh_rounded, onPressed: _refresh),
         if (ColonySession.isAdmin)
-          AppButton(label: 'Connect device', icon: Icons.add_link_rounded, onPressed: _openCatalog),
+          AppButton(label: 'dev.connect'.tr, icon: Icons.add_link_rounded, onPressed: _openCatalog),
       ],
       child: AsyncView<_Fabric>(
         future: _data,
@@ -467,6 +468,13 @@ IconData _categoryIcon(String category) => switch (category) {
       _ => Icons.memory_rounded,
     };
 
+/// Device statuses come from the API in English; the table has them translated.
+String _statusLabel(String status) {
+  final key = 'dev.status.${status.toLowerCase()}';
+  final out = key.tr;
+  return out == key ? status : out;
+}
+
 class _DeviceCard extends StatelessWidget {
   const _DeviceCard({
     required this.device,
@@ -572,7 +580,7 @@ class _DeviceCard extends StatelessWidget {
               Column(
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
-                  Pill(status, color: status == 'ONLINE' ? AppColors.emerald : (status == 'DEGRADED' ? AppColors.amber : AppColors.red), dense: true),
+                  Pill(_statusLabel(status), color: status == 'ONLINE' ? AppColors.emerald : (status == 'DEGRADED' ? AppColors.amber : AppColors.red), dense: true),
                   const SizedBox(height: 6),
                   if (simulated) Pill('SIMULATED', color: AppColors.violet, dense: true),
                 ],
@@ -676,14 +684,15 @@ class _ConnectSheet extends StatefulWidget {
 }
 
 class _ConnectSheetState extends State<_ConnectSheet> {
+  /// Label is a translation key; the picker renders it in the chosen language.
   static const _categories = <String, List<Object>>{
-    'water': ['Water tank & pump', Icons.water_drop_rounded],
-    'biometric': ['Biometric & face', Icons.fingerprint_rounded],
-    'cctv': ['CCTV & recorder', Icons.videocam_rounded],
-    'drone': ['Drone', Icons.flight_rounded],
-    'access': ['Gate & access', Icons.sensor_door_rounded],
-    'energy': ['Energy meter', Icons.bolt_rounded],
-    'gateway': ['Gateway / bridge', Icons.router_rounded],
+    'water': ['cat.water', Icons.water_drop_rounded],
+    'biometric': ['cat.biometric', Icons.fingerprint_rounded],
+    'cctv': ['cat.cctv', Icons.videocam_rounded],
+    'drone': ['cat.drone', Icons.flight_rounded],
+    'access': ['cat.access', Icons.sensor_door_rounded],
+    'energy': ['cat.energy', Icons.bolt_rounded],
+    'gateway': ['cat.gateway', Icons.router_rounded],
   };
 
   static const _protocols = [
@@ -935,7 +944,7 @@ class _ConnectSheetState extends State<_ConnectSheet> {
                           Text(title, style: AppText.h3.copyWith(fontSize: 17)),
                           const SizedBox(height: 3),
                           Text(
-                            '${_categories[_category]!.first} · ${_brands.length + 1} company options',
+                            '${(_categories[_category]!.first as String).tr} · ${_brands.length + 1} company options',
                             style: AppText.bodySmall.copyWith(fontSize: 10.5, color: AppColors.faint),
                           ),
                         ],
@@ -972,7 +981,7 @@ class _ConnectSheetState extends State<_ConnectSheet> {
     return ListView(
       padding: const EdgeInsets.fromLTRB(18, 4, 18, 24),
       children: [
-        Text('WHAT ARE YOU ADDING?', style: AppText.kicker.copyWith(fontSize: 9, color: AppColors.faint)),
+        Text('dev.add.category'.tr, style: AppText.kicker.copyWith(fontSize: 9, color: AppColors.faint)),
         const SizedBox(height: 8),
         Wrap(
           spacing: 8,
@@ -1000,7 +1009,7 @@ class _ConnectSheetState extends State<_ConnectSheet> {
                     Icon(entry.value[1] as IconData, size: 13, color: active ? c : AppColors.muted),
                     const SizedBox(width: 6),
                     Text(
-                      entry.value[0] as String,
+                      (entry.value[0] as String).tr,
                       style: AppText.bodySmall.copyWith(
                         fontSize: 11.5,
                         color: active ? AppColors.text : AppColors.muted,
@@ -1014,7 +1023,7 @@ class _ConnectSheetState extends State<_ConnectSheet> {
           }).toList(),
         ),
         const SizedBox(height: 18),
-        Text('WHICH COMPANY INSTALLED IT?', style: AppText.kicker.copyWith(fontSize: 9, color: AppColors.faint)),
+        Text('dev.add.company'.tr, style: AppText.kicker.copyWith(fontSize: 9, color: AppColors.faint)),
         const SizedBox(height: 4),
         Text(
           'Every colony runs its own stack. Pick the brand you have on site; the model number and serial you type next are the only unique bits.',

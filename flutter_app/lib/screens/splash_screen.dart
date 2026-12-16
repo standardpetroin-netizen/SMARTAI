@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import '../l10n/l10n.dart';
 import '../services/api_service.dart';
 import '../services/session.dart';
 import '../theme.dart';
@@ -31,7 +32,7 @@ class _SplashScreenState extends State<SplashScreen> with TickerProviderStateMix
     duration: const Duration(milliseconds: 5200),
   )..repeat();
 
-  String _status = 'Starting secure terminals';
+  String _status = 'splash.starting'.tr;
 
   @override
   void initState() {
@@ -43,7 +44,7 @@ class _SplashScreenState extends State<SplashScreen> with TickerProviderStateMix
     await ColonySession.restore();
     final saved = ColonySession.colony.value;
     if (saved != null) {
-      setState(() => _status = 'Opening ${saved.name}');
+      setState(() => _status = L10n.t('splash.opening', vars: {'name': saved.name}));
       try {
         final profile = await Api.colonyProfile();
         final society = profile['society'];
@@ -130,7 +131,9 @@ class _SplashScreenState extends State<SplashScreen> with TickerProviderStateMix
                       ),
                       child: child,
                     ),
-                    child: const SmartMark(size: 92, radius: 26),
+                    child: colony != null && colony.logoUrl.isNotEmpty
+                        ? ColonyLogo(emblem: colony.emblem, url: colony.logoUrl, size: 92)
+                        : const SmartMark(size: 92, radius: 26),
                   ),
                   const SizedBox(height: 22),
                   const Text(
@@ -172,14 +175,14 @@ class _SplashScreenState extends State<SplashScreen> with TickerProviderStateMix
               child: Column(
                 children: [
                   Text(
-                    colony != null ? colony.code : 'One app · every society terminal',
+                    colony != null ? colony.code : 'splash.one_app'.tr,
                     style: AppText.monoStyle.copyWith(fontSize: 10.5, letterSpacing: 1.4, color: AppColors.muted),
                   ),
                   const SizedBox(height: 6),
                   Text(
                     colony != null
-                        ? (ColonySession.isAdmin ? 'Admin control unlocked' : 'Resident view · controls stay with the admin')
-                        : 'Colony code required',
+                        ? (ColonySession.isAdmin ? 'splash.admin_unlocked'.tr : 'splash.resident_view'.tr)
+                        : 'splash.code_required'.tr,
                     style: AppText.bodySmall.copyWith(fontSize: 11),
                   ),
                 ],

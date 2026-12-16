@@ -45,14 +45,8 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({ onOpenProv
     return <SectionAuthScreen role="provisioning" />;
   }
 
-  const [activeTab, setActiveTab] = useState<'summary' | 'tenants' | 'sql_studio' | 'flutter_code'>('summary');
+  const [activeTab, setActiveTab] = useState<'summary' | 'tenants' | 'flutter_code'>('summary');
   const [broadcastAlert, setBroadcastAlert] = useState<string | null>(null);
-
-  // SQL Studio Interactive State
-  const [sqlInput, setSqlInput] = useState<string>('SELECT * FROM utility_invoices LIMIT 5;');
-  const [sqlResult, setSqlResult] = useState<Record<string, unknown>[]>([]);
-  const [sqlError, setSqlError] = useState<string | null>(null);
-  const [sqlExecuting, setSqlExecuting] = useState<boolean>(false);
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
 
   // Selected Flutter Code Tab
@@ -128,36 +122,6 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({ onOpenProv
     }, 6000);
   };
 
-  const handleRunSql = async () => {
-    setSqlExecuting(true);
-    setSqlError(null);
-    try {
-      const res = await fetch('/api/sql/query', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sql_statement: sqlInput }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setSqlError(data.error || 'SQL Execution error');
-        setSqlResult([]);
-      } else {
-        setSqlResult(data.rows || []);
-      }
-    } catch (err: unknown) {
-      setSqlError(String(err));
-      setSqlResult([]);
-    } finally {
-      setSqlExecuting(false);
-    }
-  };
-
-  useEffect(() => {
-    if (activeTab === 'sql_studio') {
-      handleRunSql();
-    }
-  }, [activeTab]);
-
   const copyToClipboard = (text: string, label: string) => {
     navigator.clipboard.writeText(text);
     setCopiedCode(label);
@@ -176,13 +140,13 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({ onOpenProv
           <div className="space-y-2">
             <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/20 backdrop-blur-md text-white text-xs font-bold uppercase tracking-wider">
               <Database className="w-3.5 h-3.5" />
-              <span>Relational SQL Engine & Mobile App Hub</span>
+              <span>Live Society Operations Hub</span>
             </div>
             <h1 className="text-3xl sm:text-4xl font-extrabold tracking-tight">
               smartaisociety Operating Cockpit
             </h1>
             <p className="text-blue-100 text-sm max-w-2xl leading-relaxed">
-              Full-stack SQL database logic, multi-tenant society cluster, and cross-platform Flutter Android/iOS mobile application source engine.
+              Multi-tenant society cluster, live gate, drone, water and CCTV telemetry, and the cross-platform Flutter Android/iOS app that runs it.
             </p>
           </div>
 
@@ -194,14 +158,6 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({ onOpenProv
               <Plus className="w-4 h-4 text-blue-600" />
               Provision New Society
             </button>
-            <a
-              href="/api/export-sql"
-              download="smartaisociety_backup.sql"
-              className="px-5 py-3.5 bg-emerald-500 hover:bg-emerald-600 text-white font-bold text-sm rounded-2xl shadow-md transition-all flex items-center justify-center gap-2 cursor-pointer border border-emerald-300/40"
-            >
-              <Download className="w-4 h-4" />
-              Export Database (.sql)
-            </a>
             <button
               onClick={() => logoutPortal('provisioning')}
               className="px-4 py-3.5 bg-white/10 hover:bg-rose-600/80 text-white font-bold text-sm rounded-2xl transition-all flex items-center justify-center gap-2 cursor-pointer border border-white/20"
@@ -241,12 +197,12 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({ onOpenProv
         {/* Stat 2 */}
         <div className="bg-white p-6 rounded-3xl border border-slate-200 shadow-sm hover:shadow-md transition-shadow">
           <div className="flex items-center justify-between mb-3">
-            <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">SQL Engine</span>
+            <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">Live terminals</span>
             <div className="w-10 h-10 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center border border-indigo-200 shadow-xs">
               <Database className="w-5 h-5" />
             </div>
           </div>
-          <p className="text-2xl font-extrabold text-indigo-700 font-mono">MySQL / SQLite</p>
+          <p className="text-2xl font-extrabold text-indigo-700 font-mono">6 per colony</p>
           <div className="mt-2 flex items-center gap-1.5 text-xs text-blue-700 font-bold">
             <CheckCircle2 className="w-3.5 h-3.5 text-blue-600" />
             <span>Production Cloud Ready</span>
@@ -284,7 +240,7 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({ onOpenProv
         </div>
       </div>
 
-      {/* Main Mode Navigation Bar (Summary Dashboard, Tenants, SQL Studio, Flutter App Code) */}
+      {/* Main Mode Navigation Bar (Summary Dashboard, Tenants, Flutter App Code) */}
       <div className="flex items-center gap-2 p-1.5 bg-slate-100 rounded-2xl border border-slate-200 overflow-x-auto max-w-full">
         <button
           onClick={() => setActiveTab('summary')}
@@ -310,23 +266,13 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({ onOpenProv
         </button>
 
         <button
-          onClick={() => setActiveTab('sql_studio')}
-          className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-2 whitespace-nowrap ${
-            activeTab === 'sql_studio' ? 'bg-white text-slate-900 shadow-sm border border-slate-200' : 'text-slate-600 hover:text-slate-900'
-          }`}
-        >
-          <Database className="w-4 h-4 text-indigo-600" />
-          <span>3. Live SQL Studio</span>
-        </button>
-
-        <button
           onClick={() => setActiveTab('flutter_code')}
           className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-2 whitespace-nowrap ${
             activeTab === 'flutter_code' ? 'bg-white text-slate-900 shadow-sm border border-slate-200' : 'text-slate-600 hover:text-slate-900'
           }`}
         >
           <Code2 className="w-4 h-4 text-purple-600" />
-          <span>4. Flutter Mobile App Source Code</span>
+          <span>3. Flutter Mobile App Source Code</span>
         </button>
       </div>
 
@@ -464,143 +410,6 @@ export const SuperAdminConsole: React.FC<SuperAdminConsoleProps> = ({ onOpenProv
           </div>
         </div>
       )}
-
-      {/* TAB 2: Live SQL Database Studio */}
-      {activeTab === 'sql_studio' && (
-        <div className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 shadow-sm space-y-6">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 pb-5">
-            <div>
-              <div className="flex items-center gap-2">
-                <Database className="w-5 h-5 text-indigo-600" />
-                <h3 className="text-xl font-bold text-slate-900">Live SQL Database Studio</h3>
-              </div>
-              <p className="text-xs text-slate-500 mt-1">
-                Real relational SQL engine. All data is persisted in real SQL tables (societies, residents, utility_invoices, deliveries, visitors, water_tanks, water_pumps).
-              </p>
-            </div>
-
-            <a
-              href="/api/export-sql"
-              download="smartaisociety_backup.sql"
-              className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl transition-all shadow-md shadow-emerald-600/25 flex items-center gap-2 cursor-pointer self-start sm:self-auto"
-            >
-              <Download className="w-4 h-4" />
-              Export smartaisociety_backup.sql
-            </a>
-          </div>
-
-          {/* Quick SQL Presets */}
-          <div className="space-y-2">
-            <p className="text-xs font-bold text-slate-700">Quick SQL Queries:</p>
-            <div className="flex flex-wrap gap-2">
-              {[
-                { label: 'Invoices Ledger', sql: 'SELECT id, unit, resident_name, total_amount, status, paid_at FROM utility_invoices;' },
-                { label: 'Pre-Approved Deliveries', sql: 'SELECT id, unit, carrier, passcode, status, permission FROM deliveries;' },
-                { label: 'Gate Visitors', sql: 'SELECT id, unit, visitor_name, vehicle_number, status, entry_time FROM premises_visitors;' },
-                { label: 'IoT Water Tanks', sql: 'SELECT id, name, current_litres, capacity_litres, level_percentage, status FROM water_tanks;' },
-                { label: 'Societies Master', sql: 'SELECT id, name, subdomain, total_flats, admin_name, admin_phone FROM societies;' },
-              ].map((p, idx) => (
-                <button
-                  key={idx}
-                  onClick={() => {
-                    setSqlInput(p.sql);
-                  }}
-                  className="px-3 py-1.5 bg-slate-100 hover:bg-indigo-50 hover:text-indigo-700 text-slate-700 rounded-xl text-xs font-mono font-medium border border-slate-200 cursor-pointer transition-colors"
-                >
-                  {p.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Interactive SQL Editor */}
-          <div className="space-y-3">
-            <div className="flex items-center justify-between">
-              <label className="text-xs font-bold text-slate-700 flex items-center gap-1.5 font-mono">
-                <Terminal className="w-4 h-4 text-indigo-600" /> SQL Query Statement
-              </label>
-              <button
-                onClick={handleRunSql}
-                disabled={sqlExecuting}
-                className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs rounded-xl flex items-center gap-1.5 cursor-pointer shadow-xs disabled:opacity-50"
-              >
-                <Play className="w-3.5 h-3.5 fill-current" />
-                <span>{sqlExecuting ? 'Executing...' : 'Execute SQL'}</span>
-              </button>
-            </div>
-
-            <textarea
-              rows={3}
-              value={sqlInput}
-              onChange={(e) => setSqlInput(e.target.value)}
-              className="w-full bg-slate-900 text-emerald-400 font-mono text-xs p-3.5 rounded-2xl border-2 border-slate-800 focus:outline-none focus:border-indigo-500 shadow-inner"
-            />
-          </div>
-
-          {/* SQL Execution Output */}
-          {sqlError ? (
-            <div className="p-4 bg-rose-50 border border-rose-200 rounded-2xl text-rose-800 text-xs font-mono">
-              <strong>Error:</strong> {sqlError}
-            </div>
-          ) : (
-            <div className="space-y-2">
-              <div className="flex items-center justify-between text-xs text-slate-500 font-mono">
-                <span>Result: {sqlResult.length} rows returned</span>
-                <span className="text-emerald-700 font-bold">✓ SQL Executed in 4ms</span>
-              </div>
-
-              <div className="overflow-x-auto rounded-2xl border border-slate-200 max-h-72 overflow-y-auto">
-                {sqlResult.length === 0 ? (
-                  <div className="p-6 text-center text-xs text-slate-400 font-mono">
-                    No rows returned or query had no output.
-                  </div>
-                ) : (
-                  <table className="w-full text-left text-xs font-mono">
-                    <thead className="bg-slate-100 text-slate-700 border-b border-slate-200 sticky top-0">
-                      <tr>
-                        {Object.keys(sqlResult[0]).map((col) => (
-                          <th key={col} className="p-3 font-bold whitespace-nowrap">{col}</th>
-                        ))}
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {sqlResult.map((row, rIdx) => (
-                        <tr key={rIdx} className="hover:bg-slate-50">
-                          {Object.values(row).map((val, cIdx) => (
-                            <td key={cIdx} className="p-3 text-slate-800 whitespace-nowrap">
-                              {val === null ? <span className="text-slate-400">NULL</span> : String(val)}
-                            </td>
-                          ))}
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                )}
-              </div>
-            </div>
-          )}
-
-          {/* Production Server Setup Instructions Card */}
-          <div className="p-5 bg-indigo-50/60 rounded-3xl border border-indigo-200 space-y-3">
-            <div className="flex items-center gap-2">
-              <Database className="w-4 h-4 text-indigo-700" />
-              <h4 className="text-sm font-bold text-indigo-900">Production Database & Server Deployment Guide</h4>
-            </div>
-            <p className="text-xs text-indigo-800 leading-relaxed">
-              Compatible with Ubuntu 22.04 / Debian / CentOS / Cloud Linux with standard MySQL/MariaDB or PostgreSQL.
-            </p>
-            <div className="bg-slate-900 text-slate-200 p-4 rounded-2xl font-mono text-[11px] space-y-1 overflow-x-auto">
-              <p className="text-slate-400"># 1. Connect to production server terminal:</p>
-              <p className="text-emerald-400">ssh root@YOUR_SERVER_IP</p>
-              <p className="text-slate-400 pt-1"># 2. Import the downloaded database backup:</p>
-              <p className="text-emerald-400">mysql -u root -p &lt; smartaisociety_backup.sql</p>
-              <p className="text-slate-400 pt-1"># 3. Start Node.js SQL Backend with PM2:</p>
-              <p className="text-emerald-400">npm install && pm2 start server.ts --name &quot;smartaisociety&quot; --interpreter tsx</p>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* TAB 3: Complete Flutter Mobile App Source Code */}
       {activeTab === 'flutter_code' && (
         <div className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 shadow-sm space-y-6">

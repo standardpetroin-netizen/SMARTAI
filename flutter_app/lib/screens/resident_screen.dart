@@ -4,6 +4,7 @@ import 'package:intl/intl.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import '../services/api_service.dart';
+import '../l10n/l10n.dart';
 import '../theme.dart';
 import '../widgets/kit.dart';
 
@@ -60,9 +61,9 @@ class _ResidentScreenState extends State<ResidentScreen> {
   @override
   Widget build(BuildContext context) {
     return TerminalScaffold(
-      kicker: 'Resident portal · live',
-      title: 'Unit $_unit',
-      subtitle: 'Maintenance dues, visitor OTP passes, courier clearances, circulars, helpdesk tickets and amenity bookings.',
+      kicker: 'term.resident.kicker'.tr,
+      title: L10n.t('term.resident.title', vars: {'unit': _unit}),
+      subtitle: 'term.resident.subtitle'.tr,
       onBack: () => Navigator.of(context).pop(),
       actions: [
         IconButton(
@@ -466,7 +467,7 @@ class _BillsTab extends StatelessWidget {
                   icon: Icons.receipt_long_rounded,
                   expand: true,
                   color: AppColors.emerald,
-                  onPressed: () => toastOk(context, 'Receipt ${s(current, 'receipt_hash', '')} is recorded in the SQL ledger.'),
+                  onPressed: () => toastOk(context, 'Receipt ${s(current, 'receipt_hash', '')} is recorded in the ledger.'),
                 ),
             ],
           ),
@@ -505,7 +506,7 @@ class _BillsTab extends StatelessWidget {
     final method = await showAppSheet<String>(
       context,
       title: 'Settle society invoices',
-      subtitle: 'Choose a payment rail. The receipt hash is written back to the SQL ledger instantly.',
+      subtitle: 'Choose a payment rail. The receipt hash is written back to the ledger instantly.',
       child: Column(
         children: [
           _MethodTile(
@@ -1355,7 +1356,7 @@ class _AmenitiesTab extends StatelessWidget {
     final ok = await showAppSheet<bool>(
       context,
       title: 'Book society amenity',
-      subtitle: 'Slots are confirmed against the shared SQL booking ledger.',
+      subtitle: 'Slots are confirmed against the shared booking ledger.',
       child: StatefulBuilder(builder: (context, setSheet) {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,

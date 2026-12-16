@@ -31,7 +31,7 @@ class ApiException implements Exception {
   String toString() => message;
 }
 
-/// Thin, typed-ish client for the smartaisociety SQL ledger API.
+/// Thin, typed-ish client for the smartaisociety colony API.
 class Api {
   static const _timeout = Duration(seconds: 20);
 
@@ -123,7 +123,11 @@ class Api {
     return list.isEmpty ? <String, dynamic>{} : asMap(list.first);
   }
 
+  /// The active colony's own society record (scoped by the unlocked colony).
   static Future<List<dynamic>> societies() async => asList(await get('/api/societies'));
+
+  /// The full tenant registry, only for the master console.
+  static Future<List<dynamic>> allSocieties() async => asList(await get('/api/societies?all=1'));
 
   static Future<List<dynamic>> residents() async => asList(await get('/api/residents'));
   static Future<List<dynamic>> invoices() async => asList(await get('/api/invoices'));
@@ -206,12 +210,8 @@ class Api {
   static Future<Map<String, dynamic>> admitVisitor(Map<String, dynamic> body) async =>
       asMap(await post('/api/visitors/admit', body));
 
-  static Future<Map<String, dynamic>> markVisitorExit(String visitorId) async {
-    await post('/api/sql/query', {
-      'query': "UPDATE premises_visitors SET status = 'Exited', exit_time = datetime('now') WHERE id = '$visitorId'",
-    });
-    return {'success': true};
-  }
+  static Future<Map<String, dynamic>> markVisitorExit(String visitorId) async =>
+      asMap(await post('/api/visitors/$visitorId/exit', {}));
 
   // ----------------------------------------------------------------- deliveries
   static Future<Map<String, dynamic>> preApproveCourier(Map<String, dynamic> body) async =>
@@ -227,12 +227,7 @@ class Api {
   static Future<Map<String, dynamic>> togglePump(String pumpId) async =>
       asMap(await post('/api/water/pumps/toggle', {'pump_id': pumpId}));
 
-  static Future<List<dynamic>> waterAudit() async {
-    final rows = await post('/api/sql/query', {
-      'query': 'SELECT * FROM water_audit_logs ORDER BY timestamp DESC LIMIT 20',
-    });
-    return asList(asMap(rows)['rows']);
-  }
+  static Future<List<dynamic>> waterAudit() async => asList(await get('/api/water/audit'));
 
   // ------------------------------------------------------------------ residents
   static Future<Map<String, dynamic>> addResident(Map<String, dynamic> body) async =>
@@ -296,13 +291,6 @@ class Api {
 
   // -------------------------------------------------------------- master console
   static Future<Map<String, dynamic>> vpsMetrics() async => asMap(await get('/api/vps/system-metrics'));
-  static Future<List<dynamic>> sqlTables() async => asList(await get('/api/sql/tables'));
-
-  static Future<Map<String, dynamic>> sql(String statement) async =>
-      asMap(await post('/api/sql/query', {'query': statement, 'sql_statement': statement}));
-
-  static String get exportSqlUrl => ApiConfig.uri('/api/export-sql').toString();
-
   /* ------------------------- colony onboarding ------------------------- */
 
   static Future<List<dynamic>> colonies() async => asList(await get('/api/colonies'));
@@ -342,6 +330,26 @@ class Api {
   static Future<Map<String, dynamic>> colonyLive() async => asMap(await get('/api/colony/live'));
 
   static Future<void> resetDemoColony() async => post('/api/colony/demo/reset', {});
+
+  /// Colony branding: the society's own logo, emblem, tagline and colours.
+  static Future<Map<String, dynamic>> saveColonyBranding({
+    String? logo,
+    String? emblem,
+    String? tagline,
+    String? primaryColor,
+    String? secondaryColor,
+  }) async {
+    final body = <String, dynamic>{};
+    if (logo != null) body['logo'] = logo;
+    if (emblem != null) body['emblem'] = emblem;
+    if (tagline != null) body['tagline'] = tagline;
+    if (primaryColor != null) body['primary_color'] = primaryColor;
+    if (secondaryColor != null) body['secondary_color'] = secondaryColor;
+    return asMap(await put('/api/colony/branding', body));
+  }
+
+  static Future<Map<String, dynamic>> clearColonyLogo() async =>
+      asMap(await delete('/api/colony/logo'));
 
   /* --------------------------- device fabric --------------------------- */
 

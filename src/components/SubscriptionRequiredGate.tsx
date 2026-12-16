@@ -74,7 +74,7 @@ export const SubscriptionRequiredGate: React.FC<SubscriptionRequiredGateProps> =
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-slate-700">
             <div className="flex items-center gap-2">
               <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-              <span>Full Flats Directory in SQL</span>
+              <span>Full Flats Directory</span>
             </div>
             <div className="flex items-center gap-2">
               <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />

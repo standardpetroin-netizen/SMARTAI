@@ -1,13 +1,17 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
+
+import '../l10n/l10n.dart';
 import 'package:intl/intl.dart';
 
 import '../theme.dart';
 
 /* ===========================================================================
-   Value helpers - the API returns raw SQL rows, so everything is defensive.
+   Value helpers - the API returns raw records, so everything is defensive.
    =========================================================================== */
 
 String s(dynamic row, String key, [String fallback = '']) {
@@ -260,7 +264,7 @@ class _TerminalHeader extends StatelessWidget {
         Row(
           children: [
             if (onBack != null) ...[
-              _CircleButton(icon: Icons.arrow_back_rounded, onTap: onBack!, tooltip: 'Back'),
+              _CircleButton(icon: Icons.arrow_back_rounded, onTap: onBack!, tooltip: 'c.back'.tr),
               const SizedBox(width: 12),
             ],
             Expanded(
@@ -274,6 +278,12 @@ class _TerminalHeader extends StatelessWidget {
               ),
             ),
             ...actions,
+            const SizedBox(width: 8),
+            _CircleButton(
+              icon: Icons.language_rounded,
+              onTap: () => L10n.openPicker(context),
+              tooltip: 'c.change_language'.tr,
+            ),
           ],
         ),
         if (subtitle != null) ...[
@@ -1630,6 +1640,73 @@ class EmblemBadge extends StatelessWidget {
           letterSpacing: -0.5,
           color: color,
         ),
+      ),
+    );
+  }
+}
+
+/// The colony's own logo, wherever the app brands itself. Falls back to the
+/// short emblem letters when no logo has been uploaded, and to the emblem again
+/// if the uploaded image cannot be decoded.
+class ColonyLogo extends StatelessWidget {
+  const ColonyLogo({
+    super.key,
+    required this.emblem,
+    this.url = '',
+    this.size = 40,
+    this.accent,
+    this.rounded = false,
+  });
+
+  final String emblem;
+  final String url;
+  final double size;
+  final Color? accent;
+
+  /// Fully rounded (a circle) instead of the default squircle.
+  final bool rounded;
+
+  static ImageProvider? providerFor(String url) {
+    final raw = url.trim();
+    if (raw.isEmpty) return null;
+    if (raw.startsWith('data:image/')) {
+      final comma = raw.indexOf(',');
+      if (comma < 0) return null;
+      try {
+        return MemoryImage(base64Decode(raw.substring(comma + 1).replaceAll(RegExp(r'\s'), '')));
+      } catch (_) {
+        return null;
+      }
+    }
+    if (raw.startsWith('http://') || raw.startsWith('https://')) return NetworkImage(raw);
+    return null;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final color = accent ?? AppColors.cyan;
+    final radius = rounded ? size : size * 0.3;
+    final image = providerFor(url);
+
+    if (image == null) {
+      return EmblemBadge(text: emblem, size: size, accent: accent);
+    }
+
+    return Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        color: AppColors.surfaceHi,
+        borderRadius: BorderRadius.circular(radius),
+        border: Border.all(color: color.withValues(alpha: 0.34)),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Image(
+        image: image,
+        width: size,
+        height: size,
+        fit: BoxFit.cover,
+        errorBuilder: (context, _, __) => EmblemBadge(text: emblem, size: size, accent: accent),
       ),
     );
   }

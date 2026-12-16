@@ -36,8 +36,25 @@ class AppText {
   static const body = 'PlusJakartaSans';
   static const mono = 'JetBrainsMono';
 
+  /// Devanagari, Arabic, Tamil, Telugu, Kannada, Malayalam, Bengali, Gujarati,
+  /// Gurmukhi and Odia all ship with the app, so a language switch never shows
+  /// empty boxes and never waits on a font download.
+  static const scriptFallback = <String>[
+    'NotoDevanagari',
+    'NotoArabic',
+    'NotoTamil',
+    'NotoTelugu',
+    'NotoKannada',
+    'NotoMalayalam',
+    'NotoBengali',
+    'NotoGujarati',
+    'NotoGurmukhi',
+    'NotoOriya',
+  ];
+
   static const h1 = TextStyle(
     fontFamily: display,
+    fontFamilyFallback: scriptFallback,
     fontSize: 34,
     height: 1.05,
     fontWeight: FontWeight.w700,
@@ -46,6 +63,7 @@ class AppText {
   );
   static const h2 = TextStyle(
     fontFamily: display,
+    fontFamilyFallback: scriptFallback,
     fontSize: 22,
     height: 1.15,
     fontWeight: FontWeight.w700,
@@ -54,6 +72,7 @@ class AppText {
   );
   static const h3 = TextStyle(
     fontFamily: display,
+    fontFamilyFallback: scriptFallback,
     fontSize: 16,
     height: 1.25,
     fontWeight: FontWeight.w600,
@@ -62,18 +81,21 @@ class AppText {
   );
   static const bodyStyle = TextStyle(
     fontFamily: body,
+    fontFamilyFallback: scriptFallback,
     fontSize: 13.5,
     height: 1.5,
     color: AppColors.textSoft,
   );
   static const bodySmall = TextStyle(
     fontFamily: body,
+    fontFamilyFallback: scriptFallback,
     fontSize: 12,
     height: 1.45,
     color: AppColors.muted,
   );
   static const monoStyle = TextStyle(
     fontFamily: mono,
+    fontFamilyFallback: scriptFallback,
     fontSize: 11.5,
     height: 1.4,
     letterSpacing: 0.2,
@@ -81,6 +103,7 @@ class AppText {
   );
   static const kicker = TextStyle(
     fontFamily: mono,
+    fontFamilyFallback: scriptFallback,
     fontSize: 10,
     height: 1.2,
     letterSpacing: 1.8,
@@ -89,6 +112,7 @@ class AppText {
   );
   static const metric = TextStyle(
     fontFamily: display,
+    fontFamilyFallback: scriptFallback,
     fontSize: 26,
     height: 1.05,
     fontWeight: FontWeight.w700,
@@ -112,12 +136,14 @@ ThemeData buildAppTheme() {
       onSurface: AppColors.text,
     ),
     fontFamily: AppText.body,
+    fontFamilyFallback: AppText.scriptFallback,
     splashFactory: InkSparkle.splashFactory,
   );
 
   return base.copyWith(
     textTheme: base.textTheme.apply(
       fontFamily: AppText.body,
+      fontFamilyFallback: AppText.scriptFallback,
       bodyColor: AppColors.textSoft,
       displayColor: AppColors.text,
     ),

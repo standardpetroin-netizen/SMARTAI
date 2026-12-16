@@ -4,7 +4,6 @@ import {
   Code2, 
   Copy, 
   Check, 
-  Download, 
   ExternalLink, 
   Play, 
   QrCode, 
@@ -580,14 +579,9 @@ class _NoticesScreenState extends State<NoticesScreen> {
         </div>
 
         <div className="flex items-center gap-3">
-          <a
-            href="/api/export-sql"
-            download="smartaisociety_backup.sql"
-            className="px-4 py-2.5 bg-white/10 hover:bg-white/20 text-white text-xs font-bold rounded-xl transition-colors flex items-center gap-2 cursor-pointer border border-white/10"
-          >
-            <Download className="w-4 h-4" />
-            <span>Download SQL Dump</span>
-          </a>
+          <span className="px-4 py-2.5 bg-white/10 text-white text-xs font-bold rounded-xl border border-white/10">
+            App connects to the live colony API
+          </span>
         </div>
       </div>
 

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../l10n/l10n.dart';
 import '../services/api_service.dart';
 import '../services/session.dart';
 import '../theme.dart';
@@ -81,7 +82,7 @@ class _ColonyGateScreenState extends State<ColonyGateScreen> {
   Future<void> _lookup() async {
     final code = _codeController.text.trim();
     if (code.isEmpty) {
-      setState(() => _error = 'Colony ID daalein, jaise NYC-INDORE');
+      setState(() => _error = 'gate.err_empty'.tr);
       return;
     }
     setState(() {
@@ -99,9 +100,7 @@ class _ColonyGateScreenState extends State<ColonyGateScreen> {
     } on ApiException catch (err) {
       setState(() {
         _busy = false;
-        _error = err.status == 404
-            ? 'Ye colony ID nahi mili. Admin se sahi colony ID lein.'
-            : err.message;
+        _error = err.status == 404 ? 'gate.err_notfound'.tr : err.message;
       });
     }
   }
@@ -109,7 +108,7 @@ class _ColonyGateScreenState extends State<ColonyGateScreen> {
   Future<void> _unlock() async {
     final access = _accessController.text.trim();
     if (_role == 'admin' && access.isEmpty) {
-      setState(() => _error = 'Colony ka access code daalein jo admin ne diya hai');
+      setState(() => _error = 'gate.err_code_empty'.tr);
       return;
     }
     setState(() {
@@ -128,9 +127,7 @@ class _ColonyGateScreenState extends State<ColonyGateScreen> {
     } on ApiException catch (err) {
       setState(() {
         _busy = false;
-        _error = err.status == 401
-            ? 'Access code galat hai. Wahi code daalein jo colony admin ne issue kiya hai.'
-            : err.message;
+        _error = err.status == 401 ? 'gate.err_code_wrong'.tr : err.message;
       });
     }
   }
@@ -174,7 +171,11 @@ class _ColonyGateScreenState extends State<ColonyGateScreen> {
                             padding: EdgeInsets.zero,
                             constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
                           ),
-                        const SmartMark(size: 38, radius: 12),
+                        ColonyLogo(
+                          emblem: ColonySession.colony.value?.emblem ?? 'SC',
+                          url: ColonySession.colony.value?.logoUrl ?? '',
+                          size: 38,
+                        ),
                         const SizedBox(width: 10),
                         const Text(
                           'smartaisociety',
@@ -188,6 +189,14 @@ class _ColonyGateScreenState extends State<ColonyGateScreen> {
                         ),
                         const Spacer(),
                         Pill(_stepTwo ? 'STEP 2 / 2' : 'STEP 1 / 2', color: AppColors.cyan, dense: true),
+                        const SizedBox(width: 6),
+                        IconButton(
+                          tooltip: 'c.change_language'.tr,
+                          onPressed: () => L10n.openPicker(context),
+                          icon: const Icon(Icons.language_rounded, size: 18, color: AppColors.muted),
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+                        ),
                       ],
                     ),
                     const SizedBox(height: 30),
@@ -212,11 +221,11 @@ class _ColonyGateScreenState extends State<ColonyGateScreen> {
       key: const ValueKey('colony'),
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text('Apni colony open karein', style: AppText.h1.copyWith(fontSize: 27)),
+        Text('gate.title'.tr, style: AppText.h1.copyWith(fontSize: 27)),
         const SizedBox(height: 8),
         Text(
-          'Colony ID daalein. Uske baad admin ka diya access code app ke saare terminals unlock karega.',
-          style: AppText.bodyStyle.copyWith(color: AppColors.muted),
+          'gate.subtitle'.tr,
+          style: AppText.bodyStyle.copyWith(color: AppColors.muted, height: 1.55),
         ),
         const SizedBox(height: 24),
         Glass(
@@ -224,7 +233,7 @@ class _ColonyGateScreenState extends State<ColonyGateScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('COLONY ID', style: AppText.kicker.copyWith(fontSize: 9.5)),
+              Text('gate.colony_id'.tr, style: AppText.kicker.copyWith(fontSize: 9.5)),
               const SizedBox(height: 10),
               TextField(
                 controller: _codeController,
@@ -260,7 +269,7 @@ class _ColonyGateScreenState extends State<ColonyGateScreen> {
               ],
               const SizedBox(height: 16),
               AppButton(
-                label: 'Continue',
+                label: 'gate.continue'.tr,
                 icon: Icons.arrow_forward_rounded,
                 busy: _busy,
                 onPressed: _busy ? null : _lookup,
@@ -270,13 +279,13 @@ class _ColonyGateScreenState extends State<ColonyGateScreen> {
         ),
         if (demo.isNotEmpty) ...[
           const SizedBox(height: 22),
-          SectionTitle(kicker: 'DEMO COLONY', title: 'Pehle demo try karein', subtitle: 'Demo colony me har terminal, feed aur alarm sample data par chalta hai.'),
+          SectionTitle(kicker: 'gate.demo_kicker'.tr, title: 'gate.demo_title'.tr, subtitle: 'gate.demo_sub'.tr),
           const SizedBox(height: 12),
           for (final item in demo) _DemoColonyCard(colony: asMap(item), onTap: () => _useColony('${asMap(item)['colony_code']}')),
         ],
         if (others.isNotEmpty) ...[
           const SizedBox(height: 22),
-          Text('OTHER COLONIES', style: AppText.kicker.copyWith(fontSize: 9.5)),
+          Text('gate.others'.tr, style: AppText.kicker.copyWith(fontSize: 9.5)),
           const SizedBox(height: 10),
           Wrap(
             spacing: 8,
@@ -292,7 +301,7 @@ class _ColonyGateScreenState extends State<ColonyGateScreen> {
         ],
         const SizedBox(height: 24),
         Text(
-          'Colony ID aur access code sirf us colony ke admin ke paas hote hain. Ek baar unlock hone ke baad app seedha usi colony me khulega.',
+          'gate.note'.tr,
           style: AppText.bodySmall.copyWith(fontSize: 11.5, height: 1.5),
         ),
       ],
@@ -313,7 +322,7 @@ class _ColonyGateScreenState extends State<ColonyGateScreen> {
           accent: AppColors.cyan,
           child: Row(
             children: [
-              EmblemBadge(text: emblem, size: 46),
+              ColonyLogo(emblem: emblem, url: '${colony?['logo_url'] ?? ''}', size: 46),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(
@@ -333,10 +342,10 @@ class _ColonyGateScreenState extends State<ColonyGateScreen> {
           ),
         ),
         const SizedBox(height: 22),
-        Text('Aap kaun hain?', style: AppText.h1.copyWith(fontSize: 23)),
+        Text('gate.role_title'.tr, style: AppText.h1.copyWith(fontSize: 23)),
         const SizedBox(height: 8),
         Text(
-          'Society admin hi drone, pump, camera aur gate control kar sakta hai. Residents aur guards sab kuch live dekhte hain, alarm aur notification sabko milta hai.',
+          'gate.role_sub'.tr,
           style: AppText.bodyStyle.copyWith(color: AppColors.muted),
         ),
         const SizedBox(height: 14),
@@ -346,8 +355,8 @@ class _ColonyGateScreenState extends State<ColonyGateScreen> {
               child: _RoleTile(
                 selected: _role == 'admin',
                 icon: Icons.admin_panel_settings_rounded,
-                title: 'Society admin',
-                subtitle: 'Controls hardware',
+                title: 'gate.role_admin'.tr,
+                subtitle: 'gate.role_admin_sub'.tr,
                 onTap: _busy ? null : () => setState(() => _role = 'admin'),
               ),
             ),
@@ -356,8 +365,8 @@ class _ColonyGateScreenState extends State<ColonyGateScreen> {
               child: _RoleTile(
                 selected: _role == 'viewer',
                 icon: Icons.visibility_rounded,
-                title: 'Resident / guard',
-                subtitle: 'Watches everything',
+                title: 'gate.role_resident'.tr,
+                subtitle: 'gate.role_resident_sub'.tr,
                 onTap: _busy ? null : () => setState(() => _role = 'viewer'),
               ),
             ),
@@ -365,14 +374,12 @@ class _ColonyGateScreenState extends State<ColonyGateScreen> {
         ),
         const SizedBox(height: 24),
         Text(
-          _role == 'admin' ? 'Colony access code' : 'Colony code se join karein',
+          _role == 'admin' ? 'gate.access_heading'.tr : 'gate.join_heading'.tr,
           style: AppText.h1.copyWith(fontSize: 25),
         ),
         const SizedBox(height: 8),
         Text(
-          _role == 'admin'
-              ? 'Admin ne jo code issue kiya hai wo daalein. Isi code se app ke saare terminals aur controls unlock honge.'
-              : 'Resident ko koi secret code nahi chahiye. Colony code ke saath app khulega, poora result aur alarm dikhega, control admin ke paas rahega.',
+          _role == 'admin' ? 'gate.access_sub'.tr : 'gate.join_sub'.tr,
           style: AppText.bodyStyle.copyWith(color: AppColors.muted),
         ),
         const SizedBox(height: 20),
@@ -382,7 +389,7 @@ class _ColonyGateScreenState extends State<ColonyGateScreen> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               if (_role == 'admin') ...[
-              Text('ACCESS CODE', style: AppText.kicker.copyWith(fontSize: 9.5)),
+              Text('gate.access_title'.tr, style: AppText.kicker.copyWith(fontSize: 9.5)),
               const SizedBox(height: 10),
               TextField(
                 controller: _accessController,
@@ -428,7 +435,7 @@ class _ColonyGateScreenState extends State<ColonyGateScreen> {
               ],
               const SizedBox(height: 16),
               AppButton(
-                label: _role == 'admin' ? 'Unlock colony' : 'Join as resident',
+                label: _role == 'admin' ? 'gate.unlock'.tr : 'gate.join_btn'.tr,
                 icon: Icons.lock_open_rounded,
                 busy: _busy,
                 onPressed: _busy ? null : _unlock,
@@ -444,7 +451,7 @@ class _ColonyGateScreenState extends State<ColonyGateScreen> {
               _error = null;
               _accessController.clear();
             }),
-            child: Text('Different colony', style: AppText.bodySmall.copyWith(color: AppColors.cyan, fontWeight: FontWeight.w600)),
+            child: Text('gate.different'.tr, style: AppText.bodySmall.copyWith(color: AppColors.cyan, fontWeight: FontWeight.w600)),
           ),
         ),
       ],
@@ -467,7 +474,12 @@ class _DemoColonyCard extends StatelessWidget {
         accent: AppColors.amber,
         child: Row(
           children: [
-            EmblemBadge(text: '${colony['logo_emblem'] ?? 'NY'}', size: 42, accent: AppColors.amber),
+            ColonyLogo(
+              emblem: '${colony['logo_emblem'] ?? 'NY'}',
+              url: '${colony['logo_url'] ?? ''}',
+              size: 42,
+              accent: AppColors.amber,
+            ),
             const SizedBox(width: 12),
             Expanded(
               child: Column(

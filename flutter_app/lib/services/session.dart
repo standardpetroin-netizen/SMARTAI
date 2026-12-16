@@ -14,6 +14,7 @@ class ColonyInfo {
     this.adminName = '',
     this.adminRole = '',
     this.registrationNumber = '',
+    this.logoUrl = '',
   });
 
   final String id;
@@ -26,6 +27,9 @@ class ColonyInfo {
   final String adminName;
   final String adminRole;
   final String registrationNumber;
+
+  /// The logo the colony admin uploaded for this society (inline image or URL).
+  final String logoUrl;
 
   factory ColonyInfo.fromSociety(Map<String, dynamic> society) {
     String pick(List<String> keys) {
@@ -47,6 +51,7 @@ class ColonyInfo {
       adminName: pick(['admin_name']),
       adminRole: pick(['admin_role']),
       registrationNumber: pick(['registration_number']),
+      logoUrl: pick(['logo_url']),
     );
   }
 }
@@ -63,6 +68,7 @@ class ColonySession {
   static const _kAdmin = 'colony_admin';
   static const _kRole = 'colony_role';
   static const _kReg = 'colony_reg';
+  static const _kLogo = 'colony_logo';
   static const _kToken = 'colony_token';
   static const _kUserRole = 'colony_user_role';
 
@@ -96,6 +102,7 @@ class ColonySession {
       adminName: prefs.getString(_kAdmin) ?? '',
       adminRole: prefs.getString(_kRole) ?? '',
       registrationNumber: prefs.getString(_kReg) ?? '',
+      logoUrl: prefs.getString(_kLogo) ?? '',
     );
   }
 
@@ -114,8 +121,33 @@ class ColonySession {
     await prefs.setString(_kAdmin, info.adminName);
     await prefs.setString(_kRole, info.adminRole);
     await prefs.setString(_kReg, info.registrationNumber);
+    await prefs.setString(_kLogo, info.logoUrl);
     await prefs.setString(_kToken, sessionToken);
     await prefs.setString(_kUserRole, userRole);
+  }
+
+  /// Updates the branding of the unlocked colony without a re-login.
+  static Future<void> applyBranding({String? logoUrl, String? emblem, String? tagline}) async {
+    final current = colony.value;
+    if (current == null) return;
+    final next = ColonyInfo(
+      id: current.id,
+      name: current.name,
+      code: current.code,
+      city: current.city,
+      emblem: emblem == null || emblem.isEmpty ? current.emblem : emblem,
+      tagline: tagline ?? current.tagline,
+      isDemo: current.isDemo,
+      adminName: current.adminName,
+      adminRole: current.adminRole,
+      registrationNumber: current.registrationNumber,
+      logoUrl: logoUrl ?? current.logoUrl,
+    );
+    colony.value = next;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_kEmblem, next.emblem);
+    await prefs.setString(_kTagline, next.tagline);
+    await prefs.setString(_kLogo, next.logoUrl);
   }
 
   static Future<void> clear() async {
@@ -123,7 +155,7 @@ class ColonySession {
     colony.value = null;
     final prefs = await SharedPreferences.getInstance();
     role = 'admin';
-    for (final key in [_kId, _kName, _kCode, _kCity, _kEmblem, _kTagline, _kAdmin, _kRole, _kReg, _kToken, _kUserRole]) {
+    for (final key in [_kId, _kName, _kCode, _kCity, _kEmblem, _kTagline, _kAdmin, _kRole, _kReg, _kLogo, _kToken, _kUserRole]) {
       await prefs.remove(key);
     }
     await prefs.remove(_kDemo);

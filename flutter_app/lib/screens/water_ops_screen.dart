@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../services/api_service.dart';
 import '../services/session.dart';
+import '../l10n/l10n.dart';
 import '../theme.dart';
 import '../widgets/kit.dart';
 
@@ -25,9 +26,9 @@ class _WaterOpsScreenState extends State<WaterOpsScreen> {
   @override
   Widget build(BuildContext context) {
     return TerminalScaffold(
-      kicker: 'IoT water telemetry · MQTT',
-      title: 'Water ops',
-      subtitle: 'Ultrasonic tank levels in litres, motor relay switching, overflow failsafe and operator audit trail.',
+      kicker: 'term.water.kicker'.tr,
+      title: 'term.water.title'.tr,
+      subtitle: 'term.water.subtitle'.tr,
       onBack: () => Navigator.of(context).pop(),
       actions: [
         IconButton(

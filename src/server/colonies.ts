@@ -669,9 +669,85 @@ export async function colonyProfile(societyId: string): Promise<Record<string, u
   };
 }
 
+/* ------------------------------------------------------------------ *
+ * Colony branding — the logo the society uploads for its own app
+ * ------------------------------------------------------------------ */
+
+const LOGO_DATA_RE = /^data:image\/(png|jpe?g|webp|svg\+xml);base64,[A-Za-z0-9+/=\s]+$/i;
+const LOGO_URL_RE = /^https:\/\/[^\s]+$/i;
+const LOGO_MAX_CHARS = 400_000; // ~300 KB image
+
+export interface BrandingInput {
+  logo?: string | null;
+  emblem?: string | null;
+  tagline?: string | null;
+  primaryColor?: string | null;
+  secondaryColor?: string | null;
+}
+
+/** Validates a logo as an inline data URL or an https URL. */
+export function validateLogo(value: unknown): { ok: true; logo: string | null } | { ok: false; error: string } {
+  if (value === null || value === undefined || value === '') return { ok: true, logo: null };
+  const raw = String(value).trim();
+  if (raw.length > LOGO_MAX_CHARS) {
+    return { ok: false, error: 'Logo is too large. Please upload an image under 300 KB.' };
+  }
+  if (!LOGO_DATA_RE.test(raw) && !LOGO_URL_RE.test(raw)) {
+    return { ok: false, error: 'Logo must be a PNG, JPG, WEBP or SVG image, or an https link.' };
+  }
+  return { ok: true, logo: raw };
+}
+
+function hexOrNull(value: unknown): string | null {
+  if (value === null || value === undefined || value === '') return null;
+  const raw = String(value).trim();
+  return /^#[0-9a-f]{6}$/i.test(raw) ? raw.toUpperCase() : null;
+}
+
+export async function saveColonyBranding(societyId: string, input: BrandingInput): Promise<Record<string, unknown>> {
+  const logoCheck = validateLogo(input.logo);
+  if (!logoCheck.ok) throw new Error(logoCheck.error);
+
+  const sets: string[] = [];
+  const params: (string | number | null)[] = [];
+
+  if (input.logo !== undefined) {
+    sets.push('logo_url = ?');
+    params.push(logoCheck.logo);
+  }
+  if (input.emblem !== undefined && input.emblem !== null) {
+    const emblem = String(input.emblem).trim().toUpperCase().slice(0, 4);
+    sets.push('logo_emblem = ?');
+    params.push(emblem || 'SC');
+  }
+  if (input.tagline !== undefined && input.tagline !== null) {
+    sets.push('tagline = ?');
+    params.push(String(input.tagline).trim().slice(0, 160));
+  }
+  const primary = hexOrNull(input.primaryColor);
+  if (primary) {
+    sets.push('primary_color = ?');
+    params.push(primary);
+  }
+  const secondary = hexOrNull(input.secondaryColor);
+  if (secondary) {
+    sets.push('secondary_color = ?');
+    params.push(secondary);
+  }
+
+  if (sets.length === 0) throw new Error('Nothing to update');
+  params.push(societyId);
+  await executeSql(`UPDATE societies SET ${sets.join(', ')} WHERE id = ?`, params);
+  const rows = await querySql(
+    `SELECT id, name, colony_code, city, logo_emblem, logo_url, tagline, primary_color, secondary_color FROM societies WHERE id = ?`,
+    [societyId]
+  );
+  return rows[0] || {};
+}
+
 export async function listColonies(): Promise<ColonyRow[]> {
   return querySql(
-    `SELECT id, name, colony_code, city, logo_emblem, is_demo, tagline, status FROM societies ORDER BY is_demo DESC, name ASC`
+    `SELECT id, name, colony_code, city, logo_emblem, logo_url, is_demo, tagline, status FROM societies ORDER BY is_demo DESC, name ASC`
   );
 }
 

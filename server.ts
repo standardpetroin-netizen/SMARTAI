@@ -19,6 +19,8 @@ import {
   ensureDroneConfig,
   colonyToken,
   resetDemoColony,
+  saveColonyBranding,
+  validateLogo,
   DEMO_SOCIETY_ID,
   DEMO_COLONY_CODE,
   DEMO_ACCESS_CODE,
@@ -59,6 +61,9 @@ const APP_DIR =
 const app = express();
 const PORT = process.env.PORT || 3000;
 
+// A colony logo travels as an inline image, so the JSON limit is generous for
+// that one route and tight everywhere else.
+app.use('/api/colony/branding', express.json({ limit: '2mb' }));
 app.use(express.json());
 
 // The colony ledger is live data: never let a browser or proxy serve a cached
@@ -595,6 +600,38 @@ app.get('/api/colony/profile', async (req: Request, res: Response) => {
   }
 });
 
+/* Colony branding: the admin uploads the society's own logo (inline image or
+   https link) plus its short emblem, tagline and brand colours. */
+app.put('/api/colony/branding', async (req: Request, res: Response) => {
+  try {
+    if (!(await guardControl(req, res))) return;
+    const body = (req.body || {}) as Record<string, unknown>;
+    const check = validateLogo(body.logo);
+    if (!check.ok) return res.status(400).json({ error: check.error });
+    const saved = await saveColonyBranding(societyOf(req), {
+      logo: body.logo === undefined ? undefined : check.logo,
+      emblem: body.emblem as string | undefined,
+      tagline: body.tagline as string | undefined,
+      primaryColor: (body.primary_color ?? body.primaryColor) as string | undefined,
+      secondaryColor: (body.secondary_color ?? body.secondaryColor) as string | undefined,
+    });
+    res.json({ ok: true, society: saved });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    res.status(message === 'Nothing to update' ? 400 : 500).json({ error: message });
+  }
+});
+
+app.delete('/api/colony/logo', async (req: Request, res: Response) => {
+  try {
+    if (!(await guardControl(req, res))) return;
+    const saved = await saveColonyBranding(societyOf(req), { logo: null });
+    res.json({ ok: true, society: saved });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
 app.get('/api/colony/live', async (req: Request, res: Response) => {
   try {
     const societyId = societyOf(req);
@@ -711,9 +748,10 @@ app.put('/api/cctv/cameras/:id', async (req: Request, res: Response) => {
       params.push(req.body.ptz_enabled ? 1 : 0);
     }
     if (fields.length === 0) return res.status(400).json({ error: 'Nothing to update' });
-    params.push(String(id));
-    await executeSql(`UPDATE cctv_cameras SET ${fields.join(', ')} WHERE id = ?`, params);
-    const rows = await querySql(`SELECT * FROM cctv_cameras WHERE id = ?`, [String(id)]);
+    params.push(String(id), societyOf(req));
+    await executeSql(`UPDATE cctv_cameras SET ${fields.join(', ')} WHERE id = ? AND society_id = ?`, params);
+    const rows = await querySql(`SELECT * FROM cctv_cameras WHERE id = ? AND society_id = ?`, [String(id), societyOf(req)]);
+    if (rows.length === 0) return res.status(404).json({ error: 'Camera not found in this colony' });
     res.json({ success: true, camera: rows[0] });
   } catch (err: unknown) {
     res.status(500).json({ error: String(err) });
@@ -1067,10 +1105,20 @@ app.post('/api/auth/logout', (_req: Request, res: Response) => {
 /* =========================================================================
    2. Societies & Super-Admin Multi-Tenant APIs
    ========================================================================= */
-app.get('/api/societies', async (_req: Request, res: Response) => {
+/**
+ * Societies visible to the caller. A colony-scoped app only ever sees its own
+ * society; the master console asks for `?all=1` to read the whole registry.
+ */
+app.get('/api/societies', async (req: Request, res: Response) => {
   try {
-    const societies = await querySql(`SELECT * FROM societies ORDER BY created_at DESC`);
-    res.json(societies);
+    const wantsAll = String((req.query || {}).all || '') === '1';
+    if (wantsAll) {
+      const societies = await querySql(`SELECT * FROM societies ORDER BY created_at DESC`);
+      return res.json(societies);
+    }
+    const societyId = societyOf(req);
+    const scoped = await querySql(`SELECT * FROM societies WHERE id = ? LIMIT 1`, [societyId]);
+    res.json(scoped);
   } catch (err: unknown) {
     res.status(500).json({ error: String(err) });
   }
@@ -1230,13 +1278,19 @@ app.post('/api/invoices/pay', async (req: Request, res: Response) => {
     const receiptHash = `SHA256-${Date.now()}-${Math.random().toString(36).substring(2, 9).toUpperCase()}`;
     const paidAt = new Date().toISOString();
 
+    const societyId = societyOf(req);
+    const owned = await querySql(`SELECT id FROM utility_invoices WHERE id = ? AND society_id = ?`, [invoice_id, societyId]);
+    if (owned.length === 0) {
+      return res.status(404).json({ error: 'Invoice not found in this colony' });
+    }
+
     await executeSql(`
       UPDATE utility_invoices 
       SET status = 'Paid', paid_at = ?, payment_method = ?, transaction_id = ?, receipt_hash = ?
-      WHERE id = ?
-    `, [paidAt, payment_method, txId, receiptHash, invoice_id]);
+      WHERE id = ? AND society_id = ?
+    `, [paidAt, payment_method, txId, receiptHash, invoice_id, societyId]);
 
-    const updated = await querySql(`SELECT * FROM utility_invoices WHERE id = ?`, [invoice_id]);
+    const updated = await querySql(`SELECT * FROM utility_invoices WHERE id = ? AND society_id = ?`, [invoice_id, societyId]);
     res.json({
       success: true,
       message: 'Payment recorded in SQL ledger successfully',
@@ -1315,6 +1369,22 @@ app.get('/api/visitors', async (req: Request, res: Response) => {
       [societyOf(req)]
     );
     res.json(visitors);
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/visitors/:id/exit', async (req: Request, res: Response) => {
+  try {
+    if (!(await guardControl(req, res))) return;
+    const societyId = societyOf(req);
+    const owned = await querySql(`SELECT id FROM premises_visitors WHERE id = ? AND society_id = ?`, [req.params.id, societyId]);
+    if (owned.length === 0) return res.status(404).json({ error: 'Visitor not found in this colony' });
+    await executeSql(
+      `UPDATE premises_visitors SET status = 'Exited', exit_time = datetime('now') WHERE id = ? AND society_id = ?`,
+      [req.params.id, societyId]
+    );
+    res.json({ success: true });
   } catch (err: unknown) {
     res.status(500).json({ error: String(err) });
   }
@@ -1403,6 +1473,18 @@ app.get('/api/water/pumps', async (req: Request, res: Response) => {
   }
 });
 
+app.get('/api/water/audit', async (req: Request, res: Response) => {
+  try {
+    const rows = await querySql(
+      `SELECT * FROM water_audit_logs WHERE society_id = ? ORDER BY timestamp DESC LIMIT 25`,
+      [societyOf(req)]
+    );
+    res.json(rows);
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
 app.post('/api/water/pumps/toggle', async (req: Request, res: Response) => {
   try {
     if (!(await guardControl(req, res))) return;
@@ -1412,9 +1494,9 @@ app.post('/api/water/pumps/toggle', async (req: Request, res: Response) => {
       return res.status(400).json({ error: 'pump_id or pumpId is required' });
     }
 
-    const current = await querySql(`SELECT * FROM water_pumps WHERE id = ?`, [pump_id]);
+    const current = await querySql(`SELECT * FROM water_pumps WHERE id = ? AND society_id = ?`, [pump_id, societyOf(req)]);
     if (current.length === 0) {
-      return res.status(404).json({ error: 'Pump not found' });
+      return res.status(404).json({ error: 'Pump not found in this colony' });
     }
 
     const pump = current[0];
@@ -3220,21 +3302,35 @@ app.get('/api/export-sql', async (_req: Request, res: Response) => {
   }
 });
 
+/**
+ * Ad-hoc SQL studio for the master console. Admin-only and read-only: a single
+ * SELECT or PRAGMA, never a write, never a second statement. Everything the app
+ * itself needs has its own scoped endpoint.
+ */
+const SQL_FORBIDDEN = /\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|REPLACE|ATTACH|DETACH|VACUUM|REINDEX|TRUNCATE|GRANT|REVOKE)\b/i;
+
 app.post('/api/sql/query', async (req: Request, res: Response) => {
   try {
+    if (!(await guardControl(req, res))) return;
     const sql_statement = req.body.sql_statement || req.body.sql || req.body.query;
     if (!sql_statement || typeof sql_statement !== 'string') {
       return res.status(400).json({ error: 'sql_statement is required' });
     }
 
-    const trimmed = sql_statement.trim();
-    if (trimmed.toUpperCase().startsWith('SELECT') || trimmed.toUpperCase().startsWith('PRAGMA')) {
-      const rows = await querySql(trimmed);
-      res.json({ type: 'SELECT', rows, count: rows.length });
-    } else {
-      const result = await executeSql(trimmed);
-      res.json({ type: 'EXECUTE', rowsAffected: result.rowsAffected });
+    const trimmed = String(sql_statement).trim().replace(/;+$/, '');
+    if (trimmed.includes(';')) {
+      return res.status(400).json({ error: 'Only one statement at a time.' });
     }
+    const head = trimmed.slice(0, 7).toUpperCase();
+    if (!head.startsWith('SELECT') && !head.startsWith('PRAGMA')) {
+      return res.status(403).json({ error: 'The SQL studio is read-only: run a SELECT or PRAGMA.' });
+    }
+    if (SQL_FORBIDDEN.test(trimmed)) {
+      return res.status(403).json({ error: 'The SQL studio is read-only: run a SELECT or PRAGMA.' });
+    }
+
+    const rows = await querySql(trimmed);
+    res.json({ type: 'SELECT', rows, count: rows.length });
   } catch (err: unknown) {
     res.status(400).json({ error: String(err) });
   }

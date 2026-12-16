@@ -42,7 +42,7 @@ class _FlatsTabState extends State<FlatsTab> {
         SectionTitle(
           title: 'Residential units directory',
           kicker: 'Flats & directory',
-          subtitle: 'Manage flats, parking slots and resident profiles in SQL',
+          subtitle: 'Manage flats, parking slots and resident profiles',
           trailing: GhostButton(
             label: 'Add flat',
             icon: Icons.add_rounded,
@@ -191,7 +191,7 @@ class _FlatsTabState extends State<FlatsTab> {
     final ok = await showAppSheet<bool>(
       context,
       title: 'Enrol new resident flat',
-      subtitle: 'Writes the flat into the society SQL registry immediately.',
+      subtitle: 'Writes the flat into the society registry immediately.',
       child: StatefulBuilder(builder: (context, setSheet) {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -261,7 +261,7 @@ class _FlatsTabState extends State<FlatsTab> {
       builder: (context) => AlertDialog(
         backgroundColor: AppColors.surfaceHi,
         title: Text('Remove unit ${s(resident, 'unit')}?', style: AppText.h3.copyWith(fontSize: 16)),
-        content: Text('This removes the flat and resident profile from the SQL registry.',
+        content: Text('This removes the flat and resident profile from the registry.',
             style: AppText.bodySmall.copyWith(height: 1.5)),
         actions: [
           TextButton(onPressed: () => Navigator.of(context).pop(false), child: const Text('Cancel')),
