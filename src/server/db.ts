@@ -10,28 +10,54 @@ const DB_PATH = path.join(DB_DIR, 'smartaisociety.sqlite');
  * Initialize SQLite Database using sql.js (WebAssembly)
  * Persists directly to disk at data/smartaisociety.sqlite
  */
+const runtime = globalThis as unknown as {
+  __SQLJS_WASM_BINARY__?: Uint8Array;
+  __SQLJS_CONFIG__?: Record<string, unknown>;
+  __SMARTAI_SEED__?: Uint8Array;
+  __SMARTAI_STORE__?: {
+    load(): Promise<Uint8Array | null>;
+    save(bytes: Uint8Array): Promise<void>;
+  };
+};
+
+function readPersistedDb(): Uint8Array | null {
+  try {
+    if (fs.existsSync(DB_PATH)) {
+      return fs.readFileSync(DB_PATH);
+    }
+  } catch {
+    // Non-filesystem runtimes (edge workers) have no disk to read from.
+  }
+  return null;
+}
+
 export async function getDb(): Promise<Database> {
   if (db) return db;
 
-  if (!fs.existsSync(DB_DIR)) {
-    fs.mkdirSync(DB_DIR, { recursive: true });
-  }
-
   // Load the WASM engine lazily so a problem with it can never crash the
-  // whole web process at import time.
+  // whole web process at import time. Edge runtimes inject the binary.
   const { default: initSqlJs } = await import('sql.js');
-  const SQL = await initSqlJs();
+  const SQL = await initSqlJs(
+    runtime.__SQLJS_CONFIG__ ??
+      (runtime.__SQLJS_WASM_BINARY__ ? { wasmBinary: runtime.__SQLJS_WASM_BINARY__ } : undefined)
+  );
 
-  if (fs.existsSync(DB_PATH)) {
+  let existing = readPersistedDb();
+
+  if (!existing && runtime.__SMARTAI_STORE__) {
     try {
-      const fileBuffer = fs.readFileSync(DB_PATH);
-      db = new SQL.Database(fileBuffer);
-    } catch {
-      db = new SQL.Database();
+      existing = await runtime.__SMARTAI_STORE__.load();
+    } catch (err) {
+      console.error('Failed to load persisted SQLite DB from store:', err);
     }
-  } else {
-    db = new SQL.Database();
   }
+
+  // First boot on a diskless runtime: start from the bundled seed database.
+  if (!existing && runtime.__SMARTAI_SEED__) {
+    existing = runtime.__SMARTAI_SEED__;
+  }
+
+  db = existing ? new SQL.Database(existing) : new SQL.Database();
 
   initSchema(db);
   saveDb(db);
@@ -41,8 +67,21 @@ export async function getDb(): Promise<Database> {
 export function saveDb(database: Database): void {
   try {
     const data = database.export();
-    const buffer = Buffer.from(data);
-    fs.writeFileSync(DB_PATH, buffer);
+
+    try {
+      if (!fs.existsSync(DB_DIR)) {
+        fs.mkdirSync(DB_DIR, { recursive: true });
+      }
+      fs.writeFileSync(DB_PATH, Buffer.from(data));
+    } catch {
+      // Read-only or diskless runtime: the edge store below keeps the state.
+    }
+
+    if (runtime.__SMARTAI_STORE__) {
+      void runtime
+        .__SMARTAI_STORE__.save(data)
+        .catch((err) => console.error('Failed to persist SQLite DB to edge store:', err));
+    }
   } catch (err) {
     console.error('Failed to persist SQLite DB:', err);
   }

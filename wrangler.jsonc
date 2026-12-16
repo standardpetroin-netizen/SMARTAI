@@ -1,0 +1,33 @@
+{
+  "name": "smartai-society",
+  "main": "worker/entry.ts",
+  "compatibility_date": "2026-08-04",
+  "compatibility_flags": ["nodejs_compat"],
+  "rules": [
+    { "type": "CompiledWasm", "globs": ["**/*.wasm"], "fallthrough": false }
+  ],
+  "alias": {
+    "vite": "./worker/vite-stub.ts",
+    "iconv-lite": "./worker/iconv-lite-stub.ts"
+  },
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  "vars": {
+    "NODE_ENV": "production",
+    "PORT": "8080",
+    "APP_URL": "https://smartai-society.pages.dev"
+  },
+  "kv_namespaces": [
+    {
+      "binding": "DB_KV",
+      "id": "37ef575da3514550ad0d39d2462bfb97"
+    }
+  ],
+  "observability": {
+    "enabled": true
+  }
+}

@@ -32,23 +32,34 @@ var import_path = __toESM(require("path"));
 var db = null;
 var DB_DIR = import_path.default.resolve(process.cwd(), "data");
 var DB_PATH = import_path.default.join(DB_DIR, "smartaisociety.sqlite");
+var runtime = globalThis;
+function readPersistedDb() {
+  try {
+    if (import_fs.default.existsSync(DB_PATH)) {
+      return import_fs.default.readFileSync(DB_PATH);
+    }
+  } catch {
+  }
+  return null;
+}
 async function getDb() {
   if (db) return db;
-  if (!import_fs.default.existsSync(DB_DIR)) {
-    import_fs.default.mkdirSync(DB_DIR, { recursive: true });
-  }
   const { default: initSqlJs } = await import("sql.js");
-  const SQL = await initSqlJs();
-  if (import_fs.default.existsSync(DB_PATH)) {
+  const SQL = await initSqlJs(
+    runtime.__SQLJS_CONFIG__ ?? (runtime.__SQLJS_WASM_BINARY__ ? { wasmBinary: runtime.__SQLJS_WASM_BINARY__ } : void 0)
+  );
+  let existing = readPersistedDb();
+  if (!existing && runtime.__SMARTAI_STORE__) {
     try {
-      const fileBuffer = import_fs.default.readFileSync(DB_PATH);
-      db = new SQL.Database(fileBuffer);
-    } catch {
-      db = new SQL.Database();
+      existing = await runtime.__SMARTAI_STORE__.load();
+    } catch (err) {
+      console.error("Failed to load persisted SQLite DB from store:", err);
     }
-  } else {
-    db = new SQL.Database();
   }
+  if (!existing && runtime.__SMARTAI_SEED__) {
+    existing = runtime.__SMARTAI_SEED__;
+  }
+  db = existing ? new SQL.Database(existing) : new SQL.Database();
   initSchema(db);
   saveDb(db);
   return db;
@@ -56,8 +67,16 @@ async function getDb() {
 function saveDb(database) {
   try {
     const data = database.export();
-    const buffer = Buffer.from(data);
-    import_fs.default.writeFileSync(DB_PATH, buffer);
+    try {
+      if (!import_fs.default.existsSync(DB_DIR)) {
+        import_fs.default.mkdirSync(DB_DIR, { recursive: true });
+      }
+      import_fs.default.writeFileSync(DB_PATH, Buffer.from(data));
+    } catch {
+    }
+    if (runtime.__SMARTAI_STORE__) {
+      void runtime.__SMARTAI_STORE__.save(data).catch((err) => console.error("Failed to persist SQLite DB to edge store:", err));
+    }
   } catch (err) {
     console.error("Failed to persist SQLite DB:", err);
   }
