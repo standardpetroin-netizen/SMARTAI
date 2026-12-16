@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../services/api_service.dart';
+import '../services/session.dart';
 import '../theme.dart';
 import '../widgets/kit.dart';
 import 'cctv_screen.dart';
@@ -132,19 +133,20 @@ class _GateTerminalScreenState extends State<GateTerminalScreen> {
               detail: 'Chief Security Officer, RWA committee and drone command are notified with your GPS location.',
               actions: [
                 AppButton(
-                  label: 'Trigger forced entry alarm',
+                  label: 'Report theft / forced entry',
                   icon: Icons.campaign_rounded,
                   gradient: AppGrad.rose,
                   dense: true,
                   onPressed: () => _raiseAlarm(data),
                 ),
-                GhostButton(
-                  label: 'Panic drone dispatch',
-                  icon: Icons.flight_takeoff_rounded,
-                  color: AppColors.violet,
-                  dense: true,
-                  onPressed: () => _dispatchDrone(context),
-                ),
+                if (ColonySession.isAdmin)
+                  GhostButton(
+                    label: 'Panic drone dispatch',
+                    icon: Icons.flight_takeoff_rounded,
+                    color: AppColors.violet,
+                    dense: true,
+                    onPressed: () => _dispatchDrone(context),
+                  ),
               ],
             ),
             const SizedBox(height: 16),
@@ -425,16 +427,24 @@ class _GateTerminalScreenState extends State<GateTerminalScreen> {
     );
     if (confirm != true) return;
     try {
-      await Api.raiseAlert(
-        type: 'FORCED_ENTRY',
-        severity: 'CRITICAL',
-        location: s(data.profile, 'assigned_gate', 'Gate 02'),
-        description: 'Forced entry alarm triggered from guard terminal',
-        guardName: _guardName,
-        guardId: s(data.profile, 'id', 'guard_01'),
-      );
+      final location = s(data.profile, 'assigned_gate', 'Gate 02');
+      final result = await Api.reportIncident({
+        'kind': 'THEFT_ATTEMPT',
+        'location': location,
+        'description': 'Theft attempt / forced entry reported from the guard terminal',
+        'source': _guardName,
+        'severity': 'CRITICAL',
+      });
       _refresh();
-      if (mounted) toastOk(context, 'Emergency alert broadcast to the society command.');
+      final drone = asMap(result['drone']);
+      if (mounted) {
+        toastOk(
+          context,
+          drone.isEmpty
+              ? 'Alarm broadcast to every resident of this colony.'
+              : 'Alarm broadcast · ${s(drone, 'callsign', 'drone')} launched automatically.',
+        );
+      }
     } catch (err) {
       if (mounted) toastErr(context, '$err');
     }

@@ -1096,7 +1096,13 @@ export async function ingestDevicePayload(
   ingestToken: string,
   payload: Record<string, unknown>,
   sourceHint?: string
-): Promise<{ ok: boolean; device?: string; category?: string; error?: string }> {
+): Promise<{
+  ok: boolean;
+  device?: string;
+  category?: string;
+  error?: string;
+  tamper?: { kind: string; location: string };
+}> {
   const rows = await querySql(`SELECT * FROM iot_devices WHERE ingest_token = ?`, [ingestToken]);
   if (rows.length === 0) return { ok: false, error: 'Unknown device token' };
   const device = rows[0];
@@ -1141,6 +1147,24 @@ export async function ingestDevicePayload(
         nowIso(),
       ]
     );
+  }
+
+  // A camera or sensor can report that it has been disturbed. The caller turns
+  // that into a colony incident so the alarm and the drone response fire.
+  const tamper = body.tamper ?? body.tamper_detected ?? body.obstructed;
+  if (tamper) {
+    const kind = String(body.tamper_kind || body.event || 'VIEW_OBSTRUCTED');
+    await executeSql(
+      `UPDATE iot_devices SET status = 'TAMPERED', last_error = ?, last_seen = ?, updated_at = ? WHERE id = ?`,
+      [`Tamper detected: ${kind}`, nowIso(), nowIso(), id]
+    );
+    await logEvent(societyId, id, 'error', `${device.name} reported tamper (${kind})`, body);
+    return {
+      ok: true,
+      device: String(device.name),
+      category,
+      tamper: { kind, location: String(device.location || device.zone || '') },
+    };
   }
 
   await executeSql(
@@ -1235,5 +1259,84 @@ export async function ensureDemoDevices(): Promise<void> {
     'pair',
     `${DEMO_DEVICES.length} devices connected across water, biometric, CCTV, drone, gate and energy`,
     { seeded: DEMO_DEVICES.length }
+  );
+}
+
+/* ------------------------------------------------------------------ *
+ * Palm Greens runs a different stack on purpose: every society picks
+ * the hardware it wants, and one colony's devices never appear in
+ * another colony's fabric.
+ * ------------------------------------------------------------------ */
+
+const PALM_GREENS_DEVICES: Array<{
+  catalogId: string;
+  name: string;
+  host?: string;
+  port?: number;
+  serial?: string;
+  location: string;
+  zone: string;
+  linked?: string;
+  status?: string;
+}> = [
+  { catalogId: 'water-robokits-jsn', name: 'Sump level sensor (Basement 2)', host: '10.40.4.11', port: 502, location: 'Basement 2 sump', zone: 'Water', status: 'ONLINE' },
+  { catalogId: 'water-sonoff-th', name: 'Booster pump relay (Block C)', host: '10.40.4.12', port: 80, location: 'Block C pump niche', zone: 'Water', status: 'ONLINE' },
+  { catalogId: 'bio-matrix-cosec', name: 'Staff biometric (Service gate)', serial: 'MX-COSEC-77120', location: 'Service gate', zone: 'Security', status: 'ONLINE' },
+  { catalogId: 'bio-suprema-biostation', name: 'Resident face entry (Clubhouse)', serial: 'SUP-BS2-3391', location: 'Clubhouse lobby', zone: 'Security', status: 'ONLINE' },
+  { catalogId: 'cctv-cpplus-bullet', name: 'Tower A lift lobby camera', host: '10.40.5.21', port: 554, location: 'Tower A lift lobby', zone: 'Towers', status: 'ONLINE' },
+  { catalogId: 'cctv-ezviz-c6n', name: 'Children play area camera', host: '10.40.5.22', port: 554, location: 'Play area', zone: 'Amenities', status: 'ONLINE' },
+  { catalogId: 'cctv-tplink-tapo', name: 'Visitor parking camera', host: '10.40.5.23', port: 554, location: 'Visitor parking', zone: 'Parking', status: 'ONLINE' },
+  { catalogId: 'drone-garuda-droni', name: 'Patrol drone (Garuda)', host: '10.40.6.11', port: 14550, location: 'Clubhouse roof dock', zone: 'Airspace', status: 'ONLINE' },
+  { catalogId: 'access-faac-gate', name: 'Pedestrian swing gate (Gate 02)', host: '10.40.7.21', port: 80, location: 'Gate 02 pedestrian lane', zone: 'Gate 02', status: 'ONLINE' },
+  { catalogId: 'access-osdp-reader', name: 'OSDP card reader (Tower B)', host: '10.40.7.22', port: 80, location: 'Tower B entrance', zone: 'Towers', status: 'ONLINE' },
+  { catalogId: 'energy-lt-em', name: 'LT energy meter (Common area)', host: '10.40.4.13', port: 502, location: 'LT panel, Block A', zone: 'Utilities', status: 'ONLINE' },
+  { catalogId: 'gw-tuya-zigbee', name: 'Zigbee gateway (clubhouse)', host: '10.40.8.11', port: 6668, location: 'Clubhouse ceiling', zone: 'Utilities', status: 'ONLINE' },
+];
+
+const PALM_GREENS_SOCIETY_ID = 'soc_pg_982';
+
+export async function ensureColonyDevices(): Promise<void> {
+  const existing = await querySql(`SELECT COUNT(*) AS c FROM iot_devices WHERE society_id = ?`, [PALM_GREENS_SOCIETY_ID]);
+  if (Number(existing[0]?.c || 0) > 0) return;
+
+  for (const item of PALM_GREENS_DEVICES) {
+    const entry = DEVICE_CATALOG.find((row) => row.catalogId === item.catalogId);
+    if (!entry) continue;
+    await executeSql(
+      `INSERT INTO iot_devices (id, society_id, name, category, brand, model, catalog_id, protocol, transport,
+        host, port, serial_number, location, zone, linked_entity, mode, status, ingest_token, firmware,
+        latency_ms, last_seen)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'simulated', ?, ?, ?, ?, ?)`,
+      [
+        `dev_${crypto.randomBytes(6).toString('hex')}`,
+        PALM_GREENS_SOCIETY_ID,
+        item.name,
+        entry.category,
+        entry.brand,
+        entry.model,
+        entry.catalogId,
+        entry.protocol,
+        entry.transport,
+        item.host || null,
+        item.port || entry.defaultPort,
+        item.serial || null,
+        item.location,
+        item.zone,
+        item.linked || null,
+        item.status || 'ONLINE',
+        token(),
+        'v1.9.4',
+        14 + Math.floor(Math.random() * 22),
+        nowIso(),
+      ]
+    );
+  }
+
+  await logEvent(
+    PALM_GREENS_SOCIETY_ID,
+    'dev_fabric',
+    'pair',
+    `${PALM_GREENS_DEVICES.length} devices connected on Palm Greens' own chosen stack`,
+    { seeded: PALM_GREENS_DEVICES.length }
   );
 }

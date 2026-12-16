@@ -310,8 +310,32 @@ class Api {
   static Future<Map<String, dynamic>> lookupColony(String code) async =>
       asMap(await get('/api/colonies/lookup?code=${Uri.encodeComponent(code)}'));
 
-  static Future<Map<String, dynamic>> unlockColony(String code, String accessCode) async =>
-      asMap(await post('/api/colonies/unlock', {'colony_code': code, 'access_code': accessCode}));
+  static Future<Map<String, dynamic>> unlockColony(
+    String code,
+    String accessCode, {
+    String role = 'admin',
+  }) async =>
+      asMap(await post('/api/colonies/unlock', {
+        'colony_code': code,
+        'access_code': accessCode,
+        'role': role,
+      }));
+
+  /* ---------------------- alarms, notifications, policy ---------------------- */
+
+  static Future<Map<String, dynamic>> notifications({int limit = 30}) async =>
+      asMap(await get('/api/notifications?limit=$limit'));
+
+  static Future<Map<String, dynamic>> colonyPolicy() async => asMap(await get('/api/colony/policy'));
+
+  static Future<Map<String, dynamic>> setColonyPolicy(Map<String, dynamic> body) async =>
+      asMap(await put('/api/colony/policy', body));
+
+  static Future<Map<String, dynamic>> reportTamper(String deviceId, {String kind = 'VIEW_OBSTRUCTED', String note = ''}) async =>
+      asMap(await post('/api/iot/devices/$deviceId/tamper', {'kind': kind, 'note': note}));
+
+  static Future<Map<String, dynamic>> reportIncident(Map<String, dynamic> body) async =>
+      asMap(await post('/api/security/incidents', body));
 
   static Future<Map<String, dynamic>> colonyProfile() async => asMap(await get('/api/colony/profile'));
 

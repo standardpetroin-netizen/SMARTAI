@@ -1525,35 +1525,72 @@ class _SmartMarkPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final w = size.width;
     final h = size.height;
-    final ink = Paint()..color = const Color(0xFF04121A);
+    final k = w / 48; // the site logo is drawn on a 48x48 grid
 
-    // three towers
-    final towers = [
-      Rect.fromLTWH(w * 0.24, h * 0.52, w * 0.13, h * 0.26),
-      Rect.fromLTWH(w * 0.435, h * 0.40, w * 0.13, h * 0.38),
-      Rect.fromLTWH(w * 0.63, h * 0.58, w * 0.13, h * 0.20),
-    ];
-    for (final t in towers) {
-      canvas.drawRRect(RRect.fromRectAndRadius(t, Radius.circular(w * 0.028)), ink);
-    }
+    Offset p(double x, double y) => Offset(x * k, y * k);
 
-    // signal arcs
-    final arcPaint = Paint()
-      ..color = const Color(0xFF04121A)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = w * 0.045
+    // Same isometric towers as the smartaisociety brand mark.
+    final left = Paint()
+      ..shader = const LinearGradient(
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        colors: [Color(0xFF38BDF8), Color(0xFF1D4ED8)],
+      ).createShader(Rect.fromLTWH(0, 0, w, h));
+    final right = Paint()
+      ..shader = const LinearGradient(
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        colors: [Color(0xFF818CF8), Color(0xFF312E81)],
+      ).createShader(Rect.fromLTWH(0, 0, w, h));
+    final top = Paint()
+      ..shader = const LinearGradient(
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        colors: [Colors.white, Color(0xFF93C5FD)],
+      ).createShader(Rect.fromLTWH(0, 0, w, h));
+
+    Path face(List<Offset> points) => Path()..addPolygon(points, true);
+
+    // back tower
+    canvas.drawPath(face([p(28, 8), p(36, 12), p(36, 32), p(28, 28)]), right..color = right.color.withValues(alpha: 0.8));
+    canvas.drawPath(face([p(20, 12), p(28, 8), p(28, 28), p(20, 32)]), left..color = left.color.withValues(alpha: 0.8));
+    canvas.drawPath(face([p(28, 8), p(36, 12), p(28, 16), p(20, 12)]), top..color = top.color.withValues(alpha: 0.9));
+
+    // front high-rise
+    canvas.drawPath(face([p(24, 16), p(34, 21), p(34, 42), p(24, 37)]), right..color = right.color.withValues(alpha: 1));
+    canvas.drawPath(face([p(14, 21), p(24, 16), p(24, 37), p(14, 42)]), left..color = left.color.withValues(alpha: 1));
+    canvas.drawPath(face([p(24, 16), p(34, 21), p(24, 26), p(14, 21)]), top..color = top.color.withValues(alpha: 1));
+
+    // architectural grid lines
+    final line = Paint()
+      ..color = Colors.white.withValues(alpha: 0.6)
+      ..strokeWidth = 0.75 * k
       ..strokeCap = StrokeCap.round;
-    for (var i = 0; i < 2; i++) {
-      final inset = w * (0.30 - i * 0.115);
-      canvas.drawArc(
-        Rect.fromLTRB(inset, h * 0.10 + i * h * 0.07, w - inset, h * 0.52 + i * h * 0.07),
-        3.49,
-        2.44,
-        false,
-        arcPaint,
-      );
+    for (final dy in [26.0, 31.0, 36.0]) {
+      canvas.drawLine(p(16, dy), p(22, dy - 3), line);
+      canvas.drawLine(p(26, dy - 3), p(32, dy), line);
     }
-    canvas.drawCircle(Offset(w * 0.5, h * 0.415), w * 0.052, ink);
+
+    // orbit ring
+    canvas.save();
+    canvas.translate(w / 2, h * 25 / 48);
+    canvas.rotate(-15 * math.pi / 180);
+    final ring = Paint()
+      ..color = const Color(0xFF38BDF8)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.2 * k;
+    canvas.drawOval(Rect.fromCenter(center: Offset.zero, width: 36 * k, height: 14 * k), ring);
+    canvas.restore();
+
+    // beacon sensor
+    canvas.drawCircle(p(36, 20), 4 * k, Paint()..color = const Color(0xFF34D399).withValues(alpha: 0.35));
+    canvas.drawCircle(
+      p(36, 20),
+      2.2 * k,
+      Paint()
+        ..shader = const LinearGradient(colors: [Color(0xFF10B981), Color(0xFF059669)])
+            .createShader(Rect.fromCircle(center: p(36, 20), radius: 2.2 * k)),
+    );
   }
 
   @override

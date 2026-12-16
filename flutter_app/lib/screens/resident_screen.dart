@@ -31,6 +31,7 @@ class _ResidentScreenState extends State<ResidentScreen> {
       Api.notices(),
       Api.complaints(),
       Api.bookings(),
+      Api.notifications(limit: 12),
     ]);
     return _ResidentData(
       society: asMap(results[0]),
@@ -41,6 +42,7 @@ class _ResidentScreenState extends State<ResidentScreen> {
       notices: asList(results[5]),
       complaints: asList(results[6]),
       bookings: asList(results[7]),
+      feed: asMap(results[8]),
     );
   }
 
@@ -75,11 +77,18 @@ class _ResidentScreenState extends State<ResidentScreen> {
         loading: const SizedBox.shrink(),
         builder: (context, data) {
           _lastData = data;
-          return _ResidentHeader(
-            data: data,
-            unit: _unit,
-            residentName: _residentName,
-            onUnitChanged: (u) => setState(() => _unit = u),
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _ResidentHeader(
+                data: data,
+                unit: _unit,
+                residentName: _residentName,
+                onUnitChanged: (u) => setState(() => _unit = u),
+              ),
+              const SizedBox(height: 14),
+              _AlarmFeed(feed: data.feed),
+            ],
           );
         },
       ),
@@ -137,6 +146,7 @@ class _ResidentData {
     required this.notices,
     required this.complaints,
     required this.bookings,
+    required this.feed,
   });
 
   final Map<String, dynamic> society;
@@ -147,6 +157,7 @@ class _ResidentData {
   final List<dynamic> notices;
   final List<dynamic> complaints;
   final List<dynamic> bookings;
+  final Map<String, dynamic> feed;
 
   List<dynamic> get units => residents.map((r) => s(r, 'unit')).where((u) => u.isNotEmpty).toList();
 }
@@ -1454,6 +1465,141 @@ class _BookingCard extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+/// Every resident sees the colony's live alarms and the notification stream.
+/// Nobody but the admin can act, but nobody misses what happened either.
+class _AlarmFeed extends StatelessWidget {
+  const _AlarmFeed({required this.feed});
+
+  final Map<String, dynamic> feed;
+
+  @override
+  Widget build(BuildContext context) {
+    final alarms = asList(feed['alarms']);
+    final items = asList(feed['items']);
+    final drone = asMap(feed['drone']);
+    final airborne = drone['airborne'] == true;
+
+    if (alarms.isEmpty && items.isEmpty && !airborne) {
+      return Glass(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        accent: AppColors.emerald,
+        child: Row(
+          children: [
+            const PulseDot(color: AppColors.emerald, size: 7),
+            const SizedBox(width: 9),
+            Expanded(
+              child: Text(
+                'Colony calm · no active alarm. Drone docked and armed.',
+                style: AppText.bodySmall.copyWith(fontSize: 11.5, color: AppColors.textSoft),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (alarms.isNotEmpty || airborne)
+          Glass(
+            accent: AppColors.red,
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const PulseDot(color: AppColors.red, size: 8),
+                    const SizedBox(width: 8),
+                    Text('LIVE ALARM', style: AppText.kicker.copyWith(fontSize: 9.5, color: AppColors.red)),
+                    const Spacer(),
+                    if (airborne)
+                      Pill(
+                        '${drone['callsign'] ?? 'DRONE'} AIRBORNE',
+                        color: AppColors.cyan,
+                        dense: true,
+                        icon: Icons.flight_rounded,
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                if (alarms.isEmpty)
+                  Text(
+                    'Drone on patrol over ${drone['zone'] ?? 'the colony'}. Residents can watch the feed; only the admin can steer it.',
+                    style: AppText.bodySmall.copyWith(fontSize: 11.5, color: AppColors.textSoft),
+                  )
+                else
+                  ...alarms.take(3).map((raw) {
+                    final alarm = asMap(raw);
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            s(alarm, 'alert_type').replaceAll('_', ' '),
+                            style: AppText.h3.copyWith(fontSize: 12.5),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            '${s(alarm, 'description')}',
+                            style: AppText.bodySmall.copyWith(fontSize: 11, color: AppColors.muted),
+                          ),
+                        ],
+                      ),
+                    );
+                  }),
+              ],
+            ),
+          ),
+        if (items.isNotEmpty) ...[
+          const SizedBox(height: 12),
+          SectionTitle(
+            kicker: 'colony alerts',
+            title: 'What just happened',
+            subtitle: 'Sent to every resident of this colony',
+          ),
+          Glass(
+            padding: const EdgeInsets.all(12),
+            child: Column(
+              children: items.take(5).map((raw) {
+                final item = asMap(raw);
+                final severity = s(item, 'severity', 'INFO');
+                final color = severity == 'CRITICAL'
+                    ? AppColors.red
+                    : (severity == 'WARNING' ? AppColors.amber : AppColors.cyan);
+                return Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 6),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Pill(s(item, 'kind').replaceAll('_', ' '), color: color, dense: true),
+                      const SizedBox(width: 9),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text('${s(item, 'title')}', style: AppText.bodySmall.copyWith(fontSize: 11.5, color: AppColors.text)),
+                            if (s(item, 'body').isNotEmpty) ...[
+                              const SizedBox(height: 2),
+                              Text('${s(item, 'body')}', style: AppText.bodySmall.copyWith(fontSize: 10.5, color: AppColors.faint)),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              }).toList(),
+            ),
+          ),
+        ],
+      ],
     );
   }
 }

@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 import '../services/api_service.dart';
@@ -5,7 +7,8 @@ import '../services/session.dart';
 import '../theme.dart';
 import '../widgets/kit.dart';
 
-/// Branded launch screen: mark, wordmark and the colony being opened.
+/// Branded launch screen: the site mark, a drone lifting off over the colony,
+/// and the colony being opened.
 class SplashScreen extends StatefulWidget {
   const SplashScreen({super.key, required this.onResolved});
 
@@ -16,11 +19,17 @@ class SplashScreen extends StatefulWidget {
   State<SplashScreen> createState() => _SplashScreenState();
 }
 
-class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderStateMixin {
+class _SplashScreenState extends State<SplashScreen> with TickerProviderStateMixin {
   late final AnimationController _pulse = AnimationController(
     vsync: this,
     duration: const Duration(milliseconds: 1600),
   )..repeat(reverse: true);
+
+  /// Drives the drone flight: take-off, patrol arc, scan beam and rotor spin.
+  late final AnimationController _flight = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 5200),
+  )..repeat();
 
   String _status = 'Starting secure terminals';
 
@@ -39,7 +48,11 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
         final profile = await Api.colonyProfile();
         final society = profile['society'];
         if (society is Map) {
-          await ColonySession.save(ColonyInfo.fromSociety(asMap(society)), ColonySession.token);
+          await ColonySession.save(
+            ColonyInfo.fromSociety(asMap(society)),
+            ColonySession.token,
+            userRole: ColonySession.role,
+          );
         }
         await Future<void>.delayed(const Duration(milliseconds: 700));
         widget.onResolved(true);
@@ -58,6 +71,7 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
   @override
   void dispose() {
     _pulse.dispose();
+    _flight.dispose();
     super.dispose();
   }
 
@@ -78,6 +92,24 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
               bottom: -160,
               left: -110,
               child: _Bloom(color: AppColors.blue.withValues(alpha: 0.16), size: 320),
+            ),
+            // The colony skyline the drone patrols over.
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 120,
+              height: 210,
+              child: CustomPaint(painter: _SkylinePainter()),
+            ),
+            Positioned.fill(
+              child: IgnorePointer(
+                child: AnimatedBuilder(
+                  animation: _flight,
+                  builder: (context, _) => CustomPaint(
+                    painter: _DroneFlightPainter(progress: _flight.value),
+                  ),
+                ),
+              ),
             ),
             Center(
               child: Column(
@@ -100,7 +132,7 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
                     ),
                     child: const SmartMark(size: 92, radius: 26),
                   ),
-                  const SizedBox(height: 26),
+                  const SizedBox(height: 22),
                   const Text(
                     'smartaisociety',
                     style: TextStyle(
@@ -113,7 +145,7 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
                   ),
                   const SizedBox(height: 8),
                   Text('SMART LIVING OS', style: AppText.kicker.copyWith(letterSpacing: 3.4)),
-                  const SizedBox(height: 34),
+                  const SizedBox(height: 26),
                   SizedBox(
                     width: 190,
                     child: ClipRRect(
@@ -125,9 +157,9 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
                       ),
                     ),
                   ),
-                  const SizedBox(height: 18),
+                  const SizedBox(height: 16),
                   Text(
-                    colony == null ? _status : '${_status} · ${colony.city}',
+                    colony == null ? _status : '$_status · ${colony.city}',
                     style: AppText.monoStyle.copyWith(fontSize: 11, color: AppColors.muted),
                   ),
                 ],
@@ -145,7 +177,9 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
                   ),
                   const SizedBox(height: 6),
                   Text(
-                    colony != null ? 'Unlocked colony' : 'Colony access code required',
+                    colony != null
+                        ? (ColonySession.isAdmin ? 'Admin control unlocked' : 'Resident view · controls stay with the admin')
+                        : 'Colony code required',
                     style: AppText.bodySmall.copyWith(fontSize: 11),
                   ),
                 ],
@@ -174,4 +208,156 @@ class _Bloom extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Simple colony skyline so the drone has something to patrol over.
+class _SkylinePainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    final base = size.height;
+    final paint = Paint()..color = const Color(0xFF0B1220);
+    final edge = Paint()
+      ..color = AppColors.cyan.withValues(alpha: 0.30)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.1;
+
+    final towers = <Rect>[
+      Rect.fromLTWH(size.width * 0.06, base - 74, 34, 74),
+      Rect.fromLTWH(size.width * 0.16, base - 118, 42, 118),
+      Rect.fromLTWH(size.width * 0.29, base - 62, 30, 62),
+      Rect.fromLTWH(size.width * 0.40, base - 148, 46, 148),
+      Rect.fromLTWH(size.width * 0.54, base - 92, 36, 92),
+      Rect.fromLTWH(size.width * 0.65, base - 126, 44, 126),
+      Rect.fromLTWH(size.width * 0.78, base - 70, 32, 70),
+      Rect.fromLTWH(size.width * 0.87, base - 104, 38, 104),
+    ];
+
+    for (final tower in towers) {
+      final rounded = RRect.fromRectAndRadius(tower, const Radius.circular(3));
+      canvas.drawRRect(rounded, paint);
+      canvas.drawRRect(rounded, edge);
+    }
+
+    // lit windows
+    final window = Paint()..color = AppColors.cyan.withValues(alpha: 0.55);
+    for (final tower in towers) {
+      for (double y = tower.top + 10; y < tower.bottom - 8; y += 16) {
+        for (double x = tower.left + 7; x < tower.right - 6; x += 13) {
+          if (((x + y) ~/ 3) % 3 == 0) canvas.drawRect(Rect.fromLTWH(x, y, 4, 6), window);
+        }
+      }
+    }
+
+    final ground = Paint()
+      ..shader = const LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        colors: [Color(0x0006B6D4), Color(0x3306B6D4)],
+      ).createShader(Rect.fromLTWH(0, base - 26, size.width, 26));
+    canvas.drawRect(Rect.fromLTWH(0, base - 26, size.width, 26), ground);
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+}
+
+/// A quadcopter taking off, arcing over the colony and returning to its dock,
+/// with a scanning beam under it and spinning rotors.
+class _DroneFlightPainter extends CustomPainter {
+  _DroneFlightPainter({required this.progress});
+
+  final double progress;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    // Flight path: rise from the dock, sweep across, settle back.
+    final t = progress;
+    final width = size.width;
+    final height = size.height;
+
+    final lane = height * 0.30;
+    final x = width * (0.18 + 0.64 * (0.5 - 0.5 * math.cos(t * 2 * math.pi)));
+    final lift = 22 + 14 * math.sin(t * 2 * math.pi * 2);
+    final y = lane + lift;
+    final tilt = 0.22 * math.sin(t * 2 * math.pi);
+    final scale = 0.85 + 0.15 * math.sin(t * 2 * math.pi);
+
+    final center = Offset(x, y);
+
+    // scanning beam cone to the ground
+    final beamTop = center + const Offset(0, 16);
+    final beamBottom = Offset(x + 26 * math.sin(t * 2 * math.pi), height * 0.86);
+    final beam = Path()
+      ..moveTo(beamTop.dx - 8, beamTop.dy)
+      ..lineTo(beamTop.dx + 8, beamTop.dy)
+      ..lineTo(beamBottom.dx + 58, beamBottom.dy)
+      ..lineTo(beamBottom.dx - 58, beamBottom.dy)
+      ..close();
+    canvas.drawPath(
+      beam,
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [
+            AppColors.cyan.withValues(alpha: 0.30),
+            AppColors.cyan.withValues(alpha: 0.02),
+          ],
+        ).createShader(Rect.fromPoints(beamTop, beamBottom)),
+    );
+
+    canvas.save();
+    canvas.translate(center.dx, center.dy);
+    canvas.rotate(tilt);
+    canvas.scale(scale);
+
+    final body = Paint()..color = const Color(0xFFE6EDF7);
+    final accent = Paint()..color = AppColors.cyan;
+    final dark = Paint()..color = const Color(0xFF0B1220);
+
+    // arms
+    final arm = Paint()
+      ..color = const Color(0xFFB6C4D8)
+      ..strokeWidth = 3
+      ..strokeCap = StrokeCap.round;
+    canvas.drawLine(const Offset(-26, -6), const Offset(26, -6), arm);
+    canvas.drawLine(const Offset(-26, 6), const Offset(26, 6), arm);
+
+    // rotor discs with motion blur
+    final spin = math.sin(t * 2 * math.pi * 12) * 2;
+    for (final dx in [-26.0, 26.0]) {
+      for (final dy in [-6.0, 6.0]) {
+        canvas.drawOval(
+          Rect.fromCenter(center: Offset(dx + spin, dy), width: 26, height: 6),
+          Paint()..color = AppColors.cyan.withValues(alpha: 0.22),
+        );
+        canvas.drawCircle(Offset(dx, dy), 2.4, accent);
+      }
+    }
+
+    // fuselage
+    final hull = RRect.fromRectAndRadius(
+      Rect.fromCenter(center: Offset.zero, width: 30, height: 13),
+      const Radius.circular(6),
+    );
+    canvas.drawRRect(hull, body);
+    canvas.drawCircle(const Offset(-8, 0), 3.4, dark);
+    canvas.drawCircle(const Offset(-8, 0), 1.6, accent);
+
+    // gimbal camera with FLIR lens
+    canvas.drawCircle(const Offset(4, 7), 4.2, dark);
+    canvas.drawCircle(const Offset(4, 7), 2.0, Paint()..color = AppColors.emerald);
+
+    // navigation lights
+    final blink = (math.sin(t * 2 * math.pi * 6) + 1) / 2;
+    canvas.drawCircle(
+      const Offset(16, -1),
+      2.2,
+      Paint()..color = AppColors.red.withValues(alpha: 0.35 + 0.65 * blink),
+    );
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(covariant _DroneFlightPainter oldDelegate) => oldDelegate.progress != progress;
 }

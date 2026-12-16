@@ -64,9 +64,18 @@ class ColonySession {
   static const _kRole = 'colony_role';
   static const _kReg = 'colony_reg';
   static const _kToken = 'colony_token';
+  static const _kUserRole = 'colony_user_role';
 
   static final ValueNotifier<ColonyInfo?> colony = ValueNotifier<ColonyInfo?>(null);
   static String token = '';
+
+  /// 'admin' holds the society's access code and may move hardware.
+  /// 'viewer' is a resident or guard: same live results, alarms and
+  /// notifications, but every control stays with the admin.
+  static String role = 'admin';
+
+  static bool get isAdmin => role == 'admin';
+  static bool get isViewer => !isAdmin;
 
   static bool get isUnlocked => colony.value != null && token.isNotEmpty;
 
@@ -75,6 +84,7 @@ class ColonySession {
     final id = prefs.getString(_kId);
     if (id == null || id.isEmpty) return;
     token = prefs.getString(_kToken) ?? '';
+    role = prefs.getString(_kUserRole) ?? 'admin';
     colony.value = ColonyInfo(
       id: id,
       name: prefs.getString(_kName) ?? id,
@@ -89,8 +99,9 @@ class ColonySession {
     );
   }
 
-  static Future<void> save(ColonyInfo info, String sessionToken) async {
+  static Future<void> save(ColonyInfo info, String sessionToken, {String userRole = 'admin'}) async {
     token = sessionToken;
+    role = userRole;
     colony.value = info;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_kId, info.id);
@@ -104,13 +115,15 @@ class ColonySession {
     await prefs.setString(_kRole, info.adminRole);
     await prefs.setString(_kReg, info.registrationNumber);
     await prefs.setString(_kToken, sessionToken);
+    await prefs.setString(_kUserRole, userRole);
   }
 
   static Future<void> clear() async {
     token = '';
     colony.value = null;
     final prefs = await SharedPreferences.getInstance();
-    for (final key in [_kId, _kName, _kCode, _kCity, _kEmblem, _kTagline, _kAdmin, _kRole, _kReg, _kToken]) {
+    role = 'admin';
+    for (final key in [_kId, _kName, _kCode, _kCity, _kEmblem, _kTagline, _kAdmin, _kRole, _kReg, _kToken, _kUserRole]) {
       await prefs.remove(key);
     }
     await prefs.remove(_kDemo);

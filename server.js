@@ -1163,11 +1163,58 @@ async function exportHostingerSqlDump() {
 }
 
 // src/server/colonies.ts
+var import_crypto2 = __toESM(require("crypto"));
+
+// src/server/authority.ts
 var import_crypto = __toESM(require("crypto"));
+var TOKEN_SECRET = process.env.COLONY_TOKEN_SECRET || "smartaisociety-colony-ledger-v1";
+function digest(societyId, role, accessCode) {
+  return import_crypto.default.createHash("sha256").update(`${societyId}:${role}:${accessCode}:${TOKEN_SECRET}`).digest("hex").slice(0, 32);
+}
+function issueColonyToken(societyId, role, accessCode) {
+  return `${societyId}.${role}.${digest(societyId, role, accessCode)}`;
+}
+async function readColonyToken(token2) {
+  const parts = String(token2 || "").split(".");
+  if (parts.length !== 3) return null;
+  const [societyId, role, sig] = parts;
+  if (role !== "admin" && role !== "viewer") return null;
+  const rows = await querySql(`SELECT access_code FROM societies WHERE id = ? LIMIT 1`, [societyId]);
+  const accessCode = String(rows[0]?.access_code || "");
+  if (!accessCode) return null;
+  if (digest(societyId, role, accessCode) !== sig) return null;
+  return { societyId, role };
+}
+function rawToken(req) {
+  const header = req.headers["x-colony-token"];
+  const query = req.query || {};
+  const body = req.body && typeof req.body === "object" ? req.body : {};
+  return String(header || query.colony_token || body.colony_token || "").trim();
+}
+async function roleOf(req) {
+  const token2 = rawToken(req);
+  if (!token2) return "admin";
+  const claim = await readColonyToken(token2);
+  return claim ? claim.role : "viewer";
+}
+async function denyControl(req) {
+  const role = await roleOf(req);
+  if (role === "admin") return null;
+  return {
+    status: 403,
+    body: {
+      error: "ADMIN_ONLY",
+      message: "Only the society admin can operate this device. Residents and guards can watch the result live.",
+      role
+    }
+  };
+}
+
+// src/server/colonies.ts
 var DEMO_SOCIETY_ID = "soc_nyc_indore";
 var DEMO_COLONY_CODE = "NYC-INDORE";
 var DEMO_ACCESS_CODE = "DEMO2026";
-var TOKEN_SECRET = process.env.COLONY_SECRET || "smartaisociety-colony-layer-2026";
+var TOKEN_SECRET2 = process.env.COLONY_SECRET || "smartaisociety-colony-layer-2026";
 async function tableColumns(table) {
   const rows = await querySql(`PRAGMA table_info(${table})`);
   return rows.map((r) => String(r.name));
@@ -1741,8 +1788,8 @@ async function ensureDemoCameras() {
   }
 }
 function colonyToken(societyId, accessCode) {
-  const digest = import_crypto.default.createHash("sha256").update(`${societyId}:${accessCode}:${TOKEN_SECRET}`).digest("hex").slice(0, 32);
-  return `${societyId}.${digest}`;
+  const digest2 = import_crypto2.default.createHash("sha256").update(`${societyId}:${accessCode}:${TOKEN_SECRET2}`).digest("hex").slice(0, 32);
+  return `${societyId}.${digest2}`;
 }
 async function lookupColony(code) {
   const cleaned = String(code || "").trim().toUpperCase();
@@ -1753,16 +1800,19 @@ async function lookupColony(code) {
   );
   return rows.length > 0 ? rows[0] : null;
 }
-async function unlockColony(code, accessCode) {
+async function unlockColony(code, accessCode, role = "admin") {
   const colony = await lookupColony(code);
   if (!colony) return { ok: false, error: "COLONY_NOT_FOUND" };
   const expected = String(colony.access_code || "").trim().toUpperCase();
   const given = String(accessCode || "").trim().toUpperCase();
-  if (!expected || expected !== given) return { ok: false, error: "INVALID_ACCESS_CODE" };
+  if (role === "admin" && (!expected || expected !== given)) {
+    return { ok: false, error: "INVALID_ACCESS_CODE" };
+  }
   return {
     ok: true,
     society: colony,
-    token: colonyToken(String(colony.id), String(colony.access_code))
+    role,
+    token: issueColonyToken(String(colony.id), role, String(colony.access_code || ""))
   };
 }
 async function colonyProfile(societyId) {
@@ -1808,8 +1858,126 @@ async function getDroneConfig(societyId) {
   return rows.length > 0 ? rows[0] : null;
 }
 
+// src/server/incidents.ts
+var import_crypto3 = __toESM(require("crypto"));
+async function ensureIncidentLayer() {
+  await executeSql(`
+    CREATE TABLE IF NOT EXISTS colony_notifications (
+      id TEXT PRIMARY KEY,
+      society_id TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      severity TEXT NOT NULL DEFAULT 'INFO',
+      title TEXT NOT NULL,
+      body TEXT NOT NULL DEFAULT '',
+      source TEXT NOT NULL DEFAULT '',
+      device_id TEXT,
+      alert_id TEXT,
+      audience TEXT NOT NULL DEFAULT 'all',
+      created_at TEXT NOT NULL
+    )
+  `);
+  await executeSql(`
+    CREATE TABLE IF NOT EXISTS colony_device_policy (
+      society_id TEXT PRIMARY KEY,
+      auto_drone INTEGER NOT NULL DEFAULT 1,
+      notify_all INTEGER NOT NULL DEFAULT 1,
+      auto_deterrent INTEGER NOT NULL DEFAULT 1,
+      updated_at TEXT NOT NULL
+    )
+  `);
+  const societies = await querySql(`SELECT id FROM societies`);
+  for (const row of societies) {
+    const id = String(row.id);
+    await executeSql(
+      `INSERT OR IGNORE INTO colony_device_policy (society_id, auto_drone, notify_all, auto_deterrent, updated_at)
+       VALUES (?, 1, 1, 1, ?)`,
+      [id, (/* @__PURE__ */ new Date()).toISOString()]
+    );
+  }
+}
+function mapPolicy(row, societyId) {
+  return {
+    societyId,
+    autoDrone: Number(row?.auto_drone ?? 1) === 1,
+    notifyAll: Number(row?.notify_all ?? 1) === 1,
+    autoDeterrent: Number(row?.auto_deterrent ?? 1) === 1,
+    updatedAt: String(row?.updated_at || "")
+  };
+}
+async function policyFor(societyId) {
+  const rows = await querySql(`SELECT * FROM colony_device_policy WHERE society_id = ? LIMIT 1`, [societyId]);
+  if (rows[0]) return mapPolicy(rows[0], societyId);
+  await executeSql(
+    `INSERT OR IGNORE INTO colony_device_policy (society_id, auto_drone, notify_all, auto_deterrent, updated_at)
+     VALUES (?, 1, 1, 1, ?)`,
+    [societyId, (/* @__PURE__ */ new Date()).toISOString()]
+  );
+  return mapPolicy(void 0, societyId);
+}
+async function updatePolicy(societyId, patch) {
+  const current = await policyFor(societyId);
+  const next = {
+    autoDrone: patch.autoDrone ?? current.autoDrone,
+    notifyAll: patch.notifyAll ?? current.notifyAll,
+    autoDeterrent: patch.autoDeterrent ?? current.autoDeterrent
+  };
+  await executeSql(
+    `UPDATE colony_device_policy
+     SET auto_drone = ?, notify_all = ?, auto_deterrent = ?, updated_at = ?
+     WHERE society_id = ?`,
+    [next.autoDrone ? 1 : 0, next.notifyAll ? 1 : 0, next.autoDeterrent ? 1 : 0, (/* @__PURE__ */ new Date()).toISOString(), societyId]
+  );
+  return policyFor(societyId);
+}
+async function notifyColony(societyId, entry) {
+  const row = {
+    id: `ntf_${import_crypto3.default.randomBytes(8).toString("hex")}`,
+    society_id: societyId,
+    kind: entry.kind,
+    severity: entry.severity || "INFO",
+    title: entry.title,
+    body: entry.body || "",
+    source: entry.source || "",
+    device_id: entry.deviceId || null,
+    alert_id: entry.alertId || null,
+    audience: entry.audience || "all",
+    created_at: (/* @__PURE__ */ new Date()).toISOString()
+  };
+  await executeSql(
+    `INSERT INTO colony_notifications (id, society_id, kind, severity, title, body, source, device_id, alert_id, audience, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      row.id,
+      row.society_id,
+      row.kind,
+      row.severity,
+      row.title,
+      row.body,
+      row.source,
+      row.device_id,
+      row.alert_id,
+      row.audience,
+      row.created_at
+    ]
+  );
+  return row;
+}
+async function listNotifications(societyId, limit = 40) {
+  const rows = await querySql(
+    `SELECT * FROM colony_notifications WHERE society_id = ? ORDER BY created_at DESC LIMIT ?`,
+    [societyId, limit]
+  );
+  return rows;
+}
+async function activeAlarms(societyId) {
+  return querySql(
+    `SELECT * FROM security_alerts WHERE society_id = ? AND status = 'ACTIVE' ORDER BY created_at DESC LIMIT 6`,
+    [societyId]
+  );
+}
+
 // src/server/devices.ts
-var import_crypto2 = __toESM(require("crypto"));
+var import_crypto4 = __toESM(require("crypto"));
 var import_net = __toESM(require("net"));
 var DEMO_SOCIETY_ID2 = "soc_nyc_indore";
 var F = (key, label, required = true, placeholder) => ({
@@ -2344,7 +2512,7 @@ function categoryLabel(category) {
   return CATEGORY_LABEL[category] || category;
 }
 function token() {
-  return import_crypto2.default.randomBytes(12).toString("hex");
+  return import_crypto4.default.randomBytes(12).toString("hex");
 }
 function nowIso() {
   return (/* @__PURE__ */ new Date()).toISOString().slice(0, 19).replace("T", " ");
@@ -2353,7 +2521,7 @@ async function logEvent(societyId, deviceId, kind, summary, payload) {
   await executeSql(
     `INSERT INTO iot_device_events (id, society_id, device_id, kind, summary, payload_json)
      VALUES (?, ?, ?, ?, ?, ?)`,
-    [`evt_${import_crypto2.default.randomBytes(8).toString("hex")}`, societyId, deviceId, kind, summary, JSON.stringify(payload ?? {})]
+    [`evt_${import_crypto4.default.randomBytes(8).toString("hex")}`, societyId, deviceId, kind, summary, JSON.stringify(payload ?? {})]
   );
 }
 async function listDevices(societyId) {
@@ -2432,7 +2600,7 @@ async function createDevice(societyId, input) {
   if (entry.transport !== "inbound" && !host && !input.endpoint_url) {
     throw new Error(`${entry.brand} ${entry.model} needs a host or endpoint to connect to`);
   }
-  const id = `dev_${import_crypto2.default.randomBytes(6).toString("hex")}`;
+  const id = `dev_${import_crypto4.default.randomBytes(6).toString("hex")}`;
   const ingest = token();
   const mode = String(input.mode || (societyId === DEMO_SOCIETY_ID2 ? "simulated" : "live"));
   const status = mode === "simulated" ? "ONLINE" : "PAIRING";
@@ -2786,7 +2954,7 @@ async function ingestDevicePayload(ingestToken, payload, sourceHint) {
          master_photo_url, match_score, status, verification_notes, verified_at, operator_type)
        VALUES (?, ?, ?, ?, ?, ?, ?, 'VERIFIED', ?, ?, 'BIOMETRIC_TERMINAL_PUSH')`,
       [
-        `bio_${import_crypto2.default.randomBytes(6).toString("hex")}`,
+        `bio_${import_crypto4.default.randomBytes(6).toString("hex")}`,
         societyId,
         String(body.user_id || body.employee_no || body.pin),
         String(body.name || body.guard_name || "Biometric punch"),
@@ -2797,6 +2965,21 @@ async function ingestDevicePayload(ingestToken, payload, sourceHint) {
         nowIso()
       ]
     );
+  }
+  const tamper = body.tamper ?? body.tamper_detected ?? body.obstructed;
+  if (tamper) {
+    const kind = String(body.tamper_kind || body.event || "VIEW_OBSTRUCTED");
+    await executeSql(
+      `UPDATE iot_devices SET status = 'TAMPERED', last_error = ?, last_seen = ?, updated_at = ? WHERE id = ?`,
+      [`Tamper detected: ${kind}`, nowIso(), nowIso(), id]
+    );
+    await logEvent(societyId, id, "error", `${device.name} reported tamper (${kind})`, body);
+    return {
+      ok: true,
+      device: String(device.name),
+      category,
+      tamper: { kind, location: String(device.location || device.zone || "") }
+    };
   }
   await executeSql(
     `UPDATE iot_devices SET status = 'ONLINE', last_seen = ?, last_error = NULL, updated_at = ? WHERE id = ?`,
@@ -2835,7 +3018,7 @@ async function ensureDemoDevices() {
   for (const item of DEMO_DEVICES) {
     const entry = DEVICE_CATALOG.find((row) => row.catalogId === item.catalogId);
     if (!entry) continue;
-    const id = `dev_${import_crypto2.default.randomBytes(6).toString("hex")}`;
+    const id = `dev_${import_crypto4.default.randomBytes(6).toString("hex")}`;
     await executeSql(
       `INSERT INTO iot_devices (id, society_id, name, category, brand, model, catalog_id, protocol, transport,
         host, port, serial_number, location, zone, linked_entity, mode, status, ingest_token, firmware,
@@ -2873,6 +3056,64 @@ async function ensureDemoDevices() {
     { seeded: DEMO_DEVICES.length }
   );
 }
+var PALM_GREENS_DEVICES = [
+  { catalogId: "water-robokits-jsn", name: "Sump level sensor (Basement 2)", host: "10.40.4.11", port: 502, location: "Basement 2 sump", zone: "Water", status: "ONLINE" },
+  { catalogId: "water-sonoff-th", name: "Booster pump relay (Block C)", host: "10.40.4.12", port: 80, location: "Block C pump niche", zone: "Water", status: "ONLINE" },
+  { catalogId: "bio-matrix-cosec", name: "Staff biometric (Service gate)", serial: "MX-COSEC-77120", location: "Service gate", zone: "Security", status: "ONLINE" },
+  { catalogId: "bio-suprema-biostation", name: "Resident face entry (Clubhouse)", serial: "SUP-BS2-3391", location: "Clubhouse lobby", zone: "Security", status: "ONLINE" },
+  { catalogId: "cctv-cpplus-bullet", name: "Tower A lift lobby camera", host: "10.40.5.21", port: 554, location: "Tower A lift lobby", zone: "Towers", status: "ONLINE" },
+  { catalogId: "cctv-ezviz-c6n", name: "Children play area camera", host: "10.40.5.22", port: 554, location: "Play area", zone: "Amenities", status: "ONLINE" },
+  { catalogId: "cctv-tplink-tapo", name: "Visitor parking camera", host: "10.40.5.23", port: 554, location: "Visitor parking", zone: "Parking", status: "ONLINE" },
+  { catalogId: "drone-garuda-droni", name: "Patrol drone (Garuda)", host: "10.40.6.11", port: 14550, location: "Clubhouse roof dock", zone: "Airspace", status: "ONLINE" },
+  { catalogId: "access-faac-gate", name: "Pedestrian swing gate (Gate 02)", host: "10.40.7.21", port: 80, location: "Gate 02 pedestrian lane", zone: "Gate 02", status: "ONLINE" },
+  { catalogId: "access-osdp-reader", name: "OSDP card reader (Tower B)", host: "10.40.7.22", port: 80, location: "Tower B entrance", zone: "Towers", status: "ONLINE" },
+  { catalogId: "energy-lt-em", name: "LT energy meter (Common area)", host: "10.40.4.13", port: 502, location: "LT panel, Block A", zone: "Utilities", status: "ONLINE" },
+  { catalogId: "gw-tuya-zigbee", name: "Zigbee gateway (clubhouse)", host: "10.40.8.11", port: 6668, location: "Clubhouse ceiling", zone: "Utilities", status: "ONLINE" }
+];
+var PALM_GREENS_SOCIETY_ID = "soc_pg_982";
+async function ensureColonyDevices() {
+  const existing = await querySql(`SELECT COUNT(*) AS c FROM iot_devices WHERE society_id = ?`, [PALM_GREENS_SOCIETY_ID]);
+  if (Number(existing[0]?.c || 0) > 0) return;
+  for (const item of PALM_GREENS_DEVICES) {
+    const entry = DEVICE_CATALOG.find((row) => row.catalogId === item.catalogId);
+    if (!entry) continue;
+    await executeSql(
+      `INSERT INTO iot_devices (id, society_id, name, category, brand, model, catalog_id, protocol, transport,
+        host, port, serial_number, location, zone, linked_entity, mode, status, ingest_token, firmware,
+        latency_ms, last_seen)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'simulated', ?, ?, ?, ?, ?)`,
+      [
+        `dev_${import_crypto4.default.randomBytes(6).toString("hex")}`,
+        PALM_GREENS_SOCIETY_ID,
+        item.name,
+        entry.category,
+        entry.brand,
+        entry.model,
+        entry.catalogId,
+        entry.protocol,
+        entry.transport,
+        item.host || null,
+        item.port || entry.defaultPort,
+        item.serial || null,
+        item.location,
+        item.zone,
+        item.linked || null,
+        item.status || "ONLINE",
+        token(),
+        "v1.9.4",
+        14 + Math.floor(Math.random() * 22),
+        nowIso()
+      ]
+    );
+  }
+  await logEvent(
+    PALM_GREENS_SOCIETY_ID,
+    "dev_fabric",
+    "pair",
+    `${PALM_GREENS_DEVICES.length} devices connected on Palm Greens' own chosen stack`,
+    { seeded: PALM_GREENS_DEVICES.length }
+  );
+}
 
 // server.ts
 var APP_DIR = typeof __dirname !== "undefined" ? __dirname : process.cwd();
@@ -2898,10 +3139,74 @@ async function initDatabase() {
     await ensureColonyLayer();
     await ensureDeviceLayer();
     await ensureDemoDevices();
+    await ensureColonyDevices();
+    await ensureIncidentLayer();
     console.log("[smartaisociety] Database ready (colony + device fabric active)");
   } catch (err) {
     console.error("[smartaisociety] Database init failed, starting in degraded mode:", err);
   }
+}
+async function guardControl(req, res) {
+  const denial = await denyControl(req);
+  if (!denial) return true;
+  res.status(denial.status).json(denial.body);
+  return false;
+}
+async function raiseIncident(input) {
+  const societyId = input.societyId;
+  const policy = await policyFor(societyId);
+  const alertId = `alt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const severity = input.severity || "CRITICAL";
+  await executeSql(
+    `INSERT INTO security_alerts (id, society_id, guard_id, guard_name, alert_type, severity, location, description, intruder_details, status)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE')`,
+    [
+      alertId,
+      societyId,
+      "device_fabric",
+      input.source || "Colony sensors",
+      input.kind,
+      severity,
+      input.location,
+      input.description,
+      JSON.stringify({ device_id: input.deviceId || null, policy })
+    ]
+  );
+  const broadcast = await notifyColony(societyId, {
+    kind: input.kind,
+    severity,
+    title: input.title,
+    body: input.description,
+    source: input.source || "Colony sensors",
+    deviceId: input.deviceId || null,
+    alertId,
+    audience: policy.notifyAll ? "all" : "admin"
+  });
+  let drone = null;
+  const wantsDrone = input.autoDrone !== false && policy.autoDrone;
+  if (wantsDrone) {
+    drone = await launchDrone({
+      societyId,
+      triggerSource: input.source || input.title,
+      zone: input.location,
+      threatLevel: severity === "CRITICAL" ? "CRITICAL_BREACH" : "ELEVATED",
+      threatType: input.title
+    });
+    await notifyColony(societyId, {
+      kind: "DRONE_AIRBORNE",
+      severity: "CRITICAL",
+      title: `${String(drone.callsign || "Drone")} airborne over ${input.location}`,
+      body: "Automatic response launched. Live FLIR feed is open on the drone terminal and the gate terminal.",
+      source: "Autonomous drone",
+      alertId
+    });
+  }
+  return {
+    alertId,
+    notification: broadcast,
+    policy,
+    drone
+  };
 }
 app.get("/api/iot/catalog", (req, res) => {
   const category = String(req.query.category || "").toLowerCase();
@@ -2950,6 +3255,7 @@ app.get("/api/iot/devices", async (req, res) => {
 });
 app.post("/api/iot/devices", async (req, res) => {
   try {
+    if (!await guardControl(req, res)) return;
     const societyId = societyOf(req);
     const created = await createDevice(societyId, req.body || {});
     res.status(201).json(created);
@@ -2968,6 +3274,7 @@ app.patch("/api/iot/devices/:id", async (req, res) => {
 });
 app.put("/api/iot/devices/:id", async (req, res) => {
   try {
+    if (!await guardControl(req, res)) return;
     const updated = await updateDevice(societyOf(req), req.params.id, req.body || {});
     if (!updated) return res.status(404).json({ error: "Device not found" });
     res.json(updated);
@@ -2977,6 +3284,7 @@ app.put("/api/iot/devices/:id", async (req, res) => {
 });
 app.delete("/api/iot/devices/:id", async (req, res) => {
   try {
+    if (!await guardControl(req, res)) return;
     const ok = await deleteDevice(societyOf(req), req.params.id);
     if (!ok) return res.status(404).json({ error: "Device not found" });
     res.json({ ok: true });
@@ -2986,6 +3294,7 @@ app.delete("/api/iot/devices/:id", async (req, res) => {
 });
 app.post("/api/iot/devices/:id/test", async (req, res) => {
   try {
+    if (!await guardControl(req, res)) return;
     const result = await probeDevice(societyOf(req), req.params.id);
     if (!result) return res.status(404).json({ error: "Device not found" });
     res.json(result);
@@ -2995,6 +3304,7 @@ app.post("/api/iot/devices/:id/test", async (req, res) => {
 });
 app.post("/api/iot/devices/:id/command", async (req, res) => {
   try {
+    if (!await guardControl(req, res)) return;
     const command = String((req.body || {}).command || "");
     if (!command) return res.status(400).json({ error: "command is required" });
     const result = await runDeviceCommand(societyOf(req), req.params.id, command);
@@ -3010,9 +3320,134 @@ app.all("/api/iot/ingest/:token", async (req, res) => {
     const hint = String(req.query.SN || req.query.sn || (req.body || {}).SN || "").trim() || (req.headers["user-agent"] ? String(req.headers["user-agent"]).slice(0, 60) : "device_push");
     const result = await ingestDevicePayload(req.params.token, payload, hint);
     if (!result.ok) return res.status(404).json({ error: result.error });
+    if (result.tamper) {
+      const societyId = String(req.query.society_id || "");
+      const deviceRow = await querySql(`SELECT society_id FROM iot_devices WHERE ingest_token = ? LIMIT 1`, [
+        req.params.token
+      ]);
+      const society = String(deviceRow[0]?.society_id || societyId);
+      if (society) {
+        await raiseIncident({
+          societyId: society,
+          kind: "CAMERA_TAMPER",
+          title: `${result.device} tampered`,
+          description: `${result.device} at ${result.tamper.location} reported ${result.tamper.kind.replace(/_/g, " ").toLowerCase()} through its own push channel.`,
+          location: result.tamper.location || "Colony perimeter",
+          source: String(result.device || "Device push"),
+          severity: "CRITICAL"
+        });
+      }
+    }
     res.type("text/plain").send("OK");
   } catch (err) {
     res.status(500).json({ error: err.message });
+  }
+});
+app.post("/api/iot/devices/:id/tamper", async (req, res) => {
+  try {
+    if (!await guardControl(req, res)) return;
+    const societyId = societyOf(req);
+    const device = await getDevice(societyId, req.params.id);
+    if (!device) return res.status(404).json({ error: "Device not found" });
+    const kind = String(req.body.kind || "VIEW_OBSTRUCTED");
+    const note = String(req.body.note || "");
+    const label = String(device.name || "Camera");
+    const location = String(device.location || device.zone || "Colony perimeter");
+    await executeSql(
+      `UPDATE iot_devices SET status = 'TAMPERED', last_error = ?, last_seen = ? WHERE id = ? AND society_id = ?`,
+      [`Tamper detected: ${kind}${note ? ` (${note})` : ""}`, (/* @__PURE__ */ new Date()).toISOString(), req.params.id, societyId]
+    );
+    const incident = await raiseIncident({
+      societyId,
+      kind: "CAMERA_TAMPER",
+      title: `${label} tampered`,
+      description: `${label} at ${location} reported ${kind.replace(/_/g, " ").toLowerCase()}.${note ? ` ${note}` : ""} Automatic response armed for this colony.`,
+      location,
+      deviceId: String(req.params.id),
+      source: label,
+      severity: "CRITICAL"
+    });
+    res.status(201).json({ success: true, device_status: "TAMPERED", ...incident });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+app.post("/api/security/incidents", async (req, res) => {
+  try {
+    const societyId = societyOf(req);
+    const kind = String(req.body.kind || "THEFT_ATTEMPT").toUpperCase();
+    const location = String(req.body.location || "Colony perimeter");
+    const description = String(req.body.description || "Theft attempt reported by colony sensors.");
+    const incident = await raiseIncident({
+      societyId,
+      kind,
+      title: `${kind.replace(/_/g, " ")} at ${location}`,
+      description,
+      location,
+      deviceId: req.body.device_id ? String(req.body.device_id) : null,
+      source: String(req.body.source || "Guard terminal"),
+      severity: String(req.body.severity || "CRITICAL"),
+      autoDrone: req.body.auto_drone === false ? false : void 0
+    });
+    res.status(201).json({ success: true, ...incident });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+app.get("/api/notifications", async (req, res) => {
+  try {
+    const societyId = societyOf(req);
+    const limit = Math.min(100, Number(req.query.limit || 30));
+    const [items, alarms, policy] = await Promise.all([
+      listNotifications(societyId, limit),
+      activeAlarms(societyId),
+      policyFor(societyId)
+    ]);
+    const drone = droneStateFor(societyId);
+    const airborne = !["DOCKED_CHARGING"].includes(String(drone.status));
+    res.json({
+      items,
+      alarms,
+      policy,
+      drone: {
+        callsign: drone.callsign,
+        status: drone.status,
+        airborne,
+        zone: drone.currentZone,
+        batteryPct: drone.batteryPct,
+        lastTrigger: drone.lastTrigger || null,
+        lastTriggerAt: drone.lastTriggerAt || null
+      }
+    });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+app.get("/api/colony/policy", async (req, res) => {
+  try {
+    res.json(await policyFor(societyOf(req)));
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+app.put("/api/colony/policy", async (req, res) => {
+  try {
+    if (!await guardControl(req, res)) return;
+    const next = await updatePolicy(societyOf(req), {
+      autoDrone: req.body.autoDrone ?? req.body.auto_drone,
+      notifyAll: req.body.notifyAll ?? req.body.notify_all,
+      autoDeterrent: req.body.autoDeterrent ?? req.body.auto_deterrent
+    });
+    await notifyColony(societyOf(req), {
+      kind: "POLICY",
+      severity: "INFO",
+      title: "Automatic response settings updated",
+      body: `Drone auto-launch is ${next.autoDrone ? "armed" : "off"}; resident alerts are ${next.notifyAll ? "on" : "off"}.`,
+      source: "Society admin"
+    });
+    res.json(next);
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
   }
 });
 app.get("/api/health", async (_req, res) => {
@@ -3042,9 +3477,11 @@ app.get("/api/health", async (_req, res) => {
 app.get("/api/ping", (_req, res) => {
   res.json({ ok: true, uptime: process.uptime(), node: process.version });
 });
-function colonyTokenValid(req, societyId, accessCode) {
+async function colonyTokenValid(req, societyId, accessCode) {
   const header = req.headers["x-colony-token"];
   if (!header) return true;
+  const claim = await readColonyToken(String(header));
+  if (claim) return claim.societyId === societyId;
   return String(header) === colonyToken(societyId, accessCode);
 }
 app.get("/api/colonies", async (_req, res) => {
@@ -3078,10 +3515,14 @@ app.post("/api/colonies/unlock", async (req, res) => {
   try {
     const code = String(req.body.colony_code || req.body.code || "").trim();
     const accessCode = String(req.body.access_code || req.body.code_admin || "").trim();
-    if (!code || !accessCode) {
-      return res.status(400).json({ error: "colony_code and access_code are required" });
+    const role = String(req.body.role || "admin").toLowerCase() === "viewer" ? "viewer" : "admin";
+    if (!code) {
+      return res.status(400).json({ error: "colony_code is required" });
     }
-    const result = await unlockColony(code, accessCode);
+    if (role === "admin" && !accessCode) {
+      return res.status(400).json({ error: "access_code is required for the society admin" });
+    }
+    const result = await unlockColony(code, accessCode, role);
     if (!result.ok) {
       return res.status(401).json({ error: result.error });
     }
@@ -3089,6 +3530,13 @@ app.post("/api/colonies/unlock", async (req, res) => {
     res.json({
       success: true,
       token: result.token,
+      role: result.role,
+      permissions: {
+        controlDevices: role === "admin",
+        controlDrone: role === "admin",
+        viewAlarms: true,
+        receiveNotifications: true
+      },
       profile
     });
   } catch (err) {
@@ -3161,9 +3609,10 @@ app.get("/api/cctv/cameras", async (req, res) => {
 });
 app.post("/api/cctv/cameras", async (req, res) => {
   try {
+    if (!await guardControl(req, res)) return;
     const societyId = societyOf(req);
     const society = await querySql(`SELECT access_code FROM societies WHERE id = ?`, [societyId]);
-    if (society.length > 0 && !colonyTokenValid(req, societyId, String(society[0].access_code || ""))) {
+    if (society.length > 0 && !await colonyTokenValid(req, societyId, String(society[0].access_code || ""))) {
       return res.status(401).json({ error: "INVALID_COLONY_TOKEN" });
     }
     const id = `cam_${Date.now()}`;
@@ -3187,6 +3636,7 @@ app.post("/api/cctv/cameras", async (req, res) => {
 });
 app.put("/api/cctv/cameras/:id", async (req, res) => {
   try {
+    if (!await guardControl(req, res)) return;
     const { id } = req.params;
     const fields = [];
     const params = [];
@@ -3224,6 +3674,7 @@ app.put("/api/cctv/cameras/:id", async (req, res) => {
 });
 app.delete("/api/cctv/cameras/:id", async (req, res) => {
   try {
+    if (!await guardControl(req, res)) return;
     await executeSql(`DELETE FROM cctv_cameras WHERE id = ?`, [String(req.params.id)]);
     res.json({ success: true });
   } catch (err) {
@@ -3241,9 +3692,10 @@ app.get("/api/drone/config", async (req, res) => {
 });
 app.put("/api/drone/config", async (req, res) => {
   try {
+    if (!await guardControl(req, res)) return;
     const societyId = societyOf(req);
     const society = await querySql(`SELECT access_code FROM societies WHERE id = ?`, [societyId]);
-    if (society.length > 0 && !colonyTokenValid(req, societyId, String(society[0].access_code || ""))) {
+    if (society.length > 0 && !await colonyTokenValid(req, societyId, String(society[0].access_code || ""))) {
       return res.status(401).json({ error: "INVALID_COLONY_TOKEN" });
     }
     await ensureDroneConfig(societyId);
@@ -3833,6 +4285,7 @@ app.get("/api/water/pumps", async (req, res) => {
 });
 app.post("/api/water/pumps/toggle", async (req, res) => {
   try {
+    if (!await guardControl(req, res)) return;
     const pump_id = req.body.pump_id || req.body.pumpId;
     const operator = req.body.operator || "Super-Admin Console";
     if (!pump_id) {
@@ -4769,23 +5222,121 @@ app.post("/api/guard/shifts/rotate", async (req, res) => {
     res.status(500).json({ error: String(err) });
   }
 });
-var liveDroneTelemetryState = {
-  callsign: "SKY-SENTINEL-01",
-  model: "AeroGuard 4K-FLIR Autonomous Quadcopter",
-  status: "DOCKED_CHARGING",
-  batteryPct: 94,
-  altitudeMeters: 0,
-  speedKmh: 0,
-  latitude: 12.9282,
-  longitude: 77.6831,
-  currentZone: "Clubhouse Roof Helipad Nest #01",
-  activeSensors: ["Optical 4K UHD", "FLIR Boson Thermal 640x512", "Laser LIDAR Altimeter", "12,000lm Strobe Array"],
-  thermalMode: "FLIR_IRONBOW",
-  strobeDeterrentActive: false,
-  acousticSirenActive: false,
-  dockStation: "Clubhouse Helipad Autonomous Weatherproof Dock #01",
-  lastUpdated: (/* @__PURE__ */ new Date()).toISOString()
-};
+async function launchDrone(input) {
+  {
+    const society_id = input.societyId;
+    const trigger_source = input.triggerSource;
+    const zone = input.zone;
+    const threat_level = input.threatLevel || "CRITICAL_BREACH";
+    const threat_type = input.threatType || "Human Heat Signature Detected";
+    const missionId = `MSN-DISPATCH-${Date.now().toString().slice(-6)}`;
+    const logId = `dlog_${Date.now()}`;
+    const drone = droneStateFor(society_id);
+    Object.assign(drone, {
+      status: "RAPID_DISPATCH",
+      altitudeMeters: 45,
+      speedKmh: 34.2,
+      currentZone: zone,
+      batteryPct: Math.max(70, drone.batteryPct - 2),
+      strobeDeterrentActive: false,
+      acousticSirenActive: false,
+      lastTrigger: trigger_source,
+      lastTriggerAt: (/* @__PURE__ */ new Date()).toISOString(),
+      lastUpdated: (/* @__PURE__ */ new Date()).toISOString()
+    });
+    const alertId = `alt_drone_${Date.now()}`;
+    await executeSql(
+      `INSERT INTO security_alerts (id, society_id, guard_id, guard_name, alert_type, severity, location, description, intruder_details, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        alertId,
+        society_id,
+        "drone_autonomous",
+        "Autonomous Drone (Sky-Sentinel-01)",
+        "RAPID_DRONE_AIR_DISPATCH",
+        "CRITICAL",
+        zone,
+        `Autonomous drone launched in response to ${trigger_source}. ETA to target zone: 42 seconds (SLA < 5 mins). FLIR Thermal active.`,
+        JSON.stringify({ trigger: trigger_source, missionId, threatLevel: threat_level, threatType: threat_type }),
+        "ACTIVE"
+      ]
+    );
+    await executeSql(
+      `INSERT INTO drone_flight_logs (
+        id, society_id, mission_id, mission_type, trigger_source, drone_callsign, drone_model,
+        start_time, end_time, duration_seconds, perimeter_zone, max_altitude_meters, avg_speed_kmh,
+        battery_start_pct, battery_end_pct, threat_detected, threat_type, thermal_signature_detected,
+        max_heat_temp_celsius, verification_status, gps_coordinates_path, video_archive_url,
+        guard_alerted, rwa_reviewed, rwa_remarks
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        logId,
+        society_id,
+        missionId,
+        "PERIMETER_BREACH_RESPONSE",
+        trigger_source,
+        drone.callsign,
+        drone.model,
+        (/* @__PURE__ */ new Date()).toISOString(),
+        new Date(Date.now() + 3e5).toISOString(),
+        300,
+        zone,
+        45,
+        34.2,
+        96,
+        84,
+        1,
+        threat_type,
+        1,
+        36.8,
+        "INVESTIGATING",
+        "12.9282N, 77.6831E -> Target Zone",
+        "https://assets.mixkit.co/videos/preview/mixkit-aerial-view-of-city-traffic-at-night-41544-large.mp4",
+        "Guard Station 01 & Patrol Team Alpha",
+        0,
+        "Active tactical response initiated. Live FLIR stream broadcast to Guard Gate Terminal and Society Panel."
+      ]
+    );
+    return {
+      success: true,
+      mission_id: missionId,
+      log_id: logId,
+      alert_id: alertId,
+      eta_seconds: 42,
+      sla_target_minutes: 5,
+      drone_status: "AIRBORNE_INVESTIGATING",
+      callsign: drone.callsign,
+      telemetry: drone
+    };
+  }
+}
+function freshDroneState() {
+  return {
+    callsign: "SKY-SENTINEL-01",
+    model: "AeroGuard 4K-FLIR Autonomous Quadcopter",
+    status: "DOCKED_CHARGING",
+    batteryPct: 94,
+    altitudeMeters: 0,
+    speedKmh: 0,
+    latitude: 12.9282,
+    longitude: 77.6831,
+    currentZone: "Clubhouse Roof Helipad Nest #01",
+    activeSensors: ["Optical 4K UHD", "FLIR Boson Thermal 640x512", "Laser LIDAR Altimeter", "12,000lm Strobe Array"],
+    thermalMode: "FLIR_IRONBOW",
+    strobeDeterrentActive: false,
+    acousticSirenActive: false,
+    dockStation: "Clubhouse Helipad Autonomous Weatherproof Dock #01",
+    lastUpdated: (/* @__PURE__ */ new Date()).toISOString()
+  };
+}
+var droneFleet = /* @__PURE__ */ new Map();
+function droneStateFor(societyId) {
+  const existing = droneFleet.get(societyId);
+  if (existing) return existing;
+  const state = freshDroneState();
+  droneFleet.set(societyId, state);
+  return state;
+}
 function simulateTelemetry(state, cfg) {
   const now = Date.now();
   const t = now / 1e3;
@@ -4825,9 +5376,9 @@ app.get("/api/drone/telemetry", async (req, res) => {
   try {
     const societyId = societyOf(req);
     const cfg = await getDroneConfig(societyId);
-    res.json(simulateTelemetry(liveDroneTelemetryState, cfg));
+    res.json(simulateTelemetry(droneStateFor(societyOf(req)), cfg));
   } catch {
-    res.json(liveDroneTelemetryState);
+    res.json(droneStateFor(societyOf(req)));
   }
 });
 app.get("/api/drone/flight-logs", async (req, res) => {
@@ -4952,6 +5503,7 @@ app.get("/api/drone/scheduled-patrols", async (req, res) => {
 });
 app.post("/api/drone/scheduled-patrols", async (req, res) => {
   try {
+    if (!await guardControl(req, res)) return;
     const {
       society_id = societyOf(req),
       patrol_name,
@@ -4976,6 +5528,7 @@ app.post("/api/drone/scheduled-patrols", async (req, res) => {
 });
 app.put("/api/drone/scheduled-patrols/:id", async (req, res) => {
   try {
+    if (!await guardControl(req, res)) return;
     const { id } = req.params;
     const { status } = req.body;
     await executeSql(`UPDATE drone_scheduled_patrols SET status = ? WHERE id = ?`, [status, id]);
@@ -4986,99 +5539,37 @@ app.put("/api/drone/scheduled-patrols/:id", async (req, res) => {
 });
 app.post("/api/drone/dispatch", async (req, res) => {
   try {
-    const {
-      society_id = societyOf(req),
-      trigger_source = "PIR Sensor #04 (North Boundary Wall)",
-      zone = "North Perimeter & Shrubbery Blindspots",
-      threat_level = "CRITICAL_BREACH",
-      threat_type = "Human Heat Signature Detected"
-    } = req.body;
-    const missionId = `MSN-DISPATCH-${Date.now().toString().slice(-6)}`;
-    const logId = `dlog_${Date.now()}`;
-    liveDroneTelemetryState = {
-      ...liveDroneTelemetryState,
-      status: "RAPID_DISPATCH",
-      altitudeMeters: 45,
-      speedKmh: 34.2,
-      currentZone: zone,
-      batteryPct: Math.max(70, liveDroneTelemetryState.batteryPct - 2),
-      strobeDeterrentActive: false,
-      acousticSirenActive: false,
-      lastUpdated: (/* @__PURE__ */ new Date()).toISOString()
-    };
-    const alertId = `alt_drone_${Date.now()}`;
-    await executeSql(
-      `INSERT INTO security_alerts (id, society_id, guard_id, guard_name, alert_type, severity, location, description, intruder_details, status)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        alertId,
-        society_id,
-        "drone_autonomous",
-        "Autonomous Drone (Sky-Sentinel-01)",
-        "RAPID_DRONE_AIR_DISPATCH",
-        "CRITICAL",
-        zone,
-        `Autonomous drone launched in response to ${trigger_source}. ETA to target zone: 42 seconds (SLA < 5 mins). FLIR Thermal active.`,
-        JSON.stringify({ trigger: trigger_source, missionId, threatLevel: threat_level, threatType: threat_type }),
-        "ACTIVE"
-      ]
-    );
-    await executeSql(
-      `INSERT INTO drone_flight_logs (
-        id, society_id, mission_id, mission_type, trigger_source, drone_callsign, drone_model,
-        start_time, end_time, duration_seconds, perimeter_zone, max_altitude_meters, avg_speed_kmh,
-        battery_start_pct, battery_end_pct, threat_detected, threat_type, thermal_signature_detected,
-        max_heat_temp_celsius, verification_status, gps_coordinates_path, video_archive_url,
-        guard_alerted, rwa_reviewed, rwa_remarks
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        logId,
-        society_id,
-        missionId,
-        "PERIMETER_BREACH_RESPONSE",
-        trigger_source,
-        "SKY-SENTINEL-01",
-        "AeroGuard 4K-FLIR Autonomous Quadcopter",
-        (/* @__PURE__ */ new Date()).toISOString(),
-        new Date(Date.now() + 3e5).toISOString(),
-        300,
-        zone,
-        45,
-        34.2,
-        96,
-        84,
-        1,
-        threat_type,
-        1,
-        36.8,
-        "INVESTIGATING",
-        "12.9282N, 77.6831E -> Target Zone",
-        "https://assets.mixkit.co/videos/preview/mixkit-aerial-view-of-city-traffic-at-night-41544-large.mp4",
-        "Guard Station 01 & Patrol Team Alpha",
-        0,
-        "Active tactical response initiated. Live FLIR stream broadcast to Guard Gate Terminal and Society Panel."
-      ]
-    );
-    res.json({
-      success: true,
-      mission_id: missionId,
-      log_id: logId,
-      alert_id: alertId,
-      eta_seconds: 42,
-      sla_target_minutes: 5,
-      drone_status: "AIRBORNE_INVESTIGATING",
-      telemetry: liveDroneTelemetryState
+    if (!await guardControl(req, res)) return;
+    const society_id = societyOf(req);
+    const result = await launchDrone({
+      societyId: society_id,
+      triggerSource: String(req.body.trigger_source || "PIR Sensor #04 (North Boundary Wall)"),
+      zone: String(req.body.zone || "North Perimeter & Shrubbery Blindspots"),
+      threatLevel: String(req.body.threat_level || "CRITICAL_BREACH"),
+      threatType: String(req.body.threat_type || "Human Heat Signature Detected")
     });
+    await notifyColony(society_id, {
+      kind: "DRONE_AIRBORNE",
+      severity: "CRITICAL",
+      title: `Drone ${String(result.callsign)} launched by the society admin`,
+      body: `Manual aerial dispatch to ${req.body.zone || "the perimeter"}. Live feed open for every resident.`,
+      source: "Society admin",
+      alertId: String(result.alert_id)
+    });
+    res.json(result);
   } catch (err) {
     res.status(500).json({ error: String(err) });
   }
 });
 app.post("/api/drone/deterrent", async (req, res) => {
   try {
+    if (!await guardControl(req, res)) return;
     const { strobe = true, siren = true, mission_id } = req.body;
-    liveDroneTelemetryState.strobeDeterrentActive = strobe;
-    liveDroneTelemetryState.acousticSirenActive = siren;
-    liveDroneTelemetryState.status = "HOVERING_INSPECTION";
+    const drone = droneStateFor(societyOf(req));
+    drone.strobeDeterrentActive = strobe;
+    drone.acousticSirenActive = siren;
+    drone.status = "HOVERING_INSPECTION";
+    drone.lastUpdated = (/* @__PURE__ */ new Date()).toISOString();
     if (mission_id) {
       await executeSql(
         `UPDATE drone_flight_logs SET verification_status = 'DETERRED_STROBE_ACTIVATED' WHERE mission_id = ?`,
@@ -5088,7 +5579,7 @@ app.post("/api/drone/deterrent", async (req, res) => {
     res.json({
       success: true,
       message: "12,000-lumen high-intensity strobe flasher & 110dB acoustic deterrent siren activated on drone.",
-      telemetry: liveDroneTelemetryState
+      telemetry: drone
     });
   } catch (err) {
     res.status(500).json({ error: String(err) });
@@ -5164,6 +5655,7 @@ app.get("/api/drone/connection", async (req, res) => {
 });
 app.post("/api/drone/connection", async (req, res) => {
   try {
+    if (!await guardControl(req, res)) return;
     const society_id = societyOf(req);
     const manufacturer = req.body.manufacturer || "DJI Enterprise";
     const model_name = req.body.model_name || req.body.modelName || "Enterprise Drone";
@@ -5225,9 +5717,11 @@ app.post("/api/drone/connection", async (req, res) => {
         notes
       ]
     );
-    liveDroneTelemetryState.model = `${manufacturer} \xB7 ${model_name}`;
-    liveDroneTelemetryState.callsign = callsign;
-    liveDroneTelemetryState.dockStation = `${dock_station_id} (Society Perimeter Base)`;
+    const drone = droneStateFor(society_id);
+    drone.model = `${manufacturer} \xB7 ${model_name}`;
+    drone.callsign = callsign;
+    drone.dockStation = `${dock_station_id} (Society Perimeter Base)`;
+    drone.lastUpdated = (/* @__PURE__ */ new Date()).toISOString();
     res.json({
       success: true,
       message: `Successfully connected colony to ${manufacturer} (${model_name})! Real-time telemetry stream synchronized.`,
@@ -5239,6 +5733,7 @@ app.post("/api/drone/connection", async (req, res) => {
 });
 app.post("/api/drone/connect-test", async (req, res) => {
   try {
+    if (!await guardControl(req, res)) return;
     const manufacturer = req.body.manufacturer || "DJI Enterprise";
     const model_name = req.body.model_name || req.body.modelName || req.body.model || "Enterprise Sentinel";
     const serial_number = req.body.serial_number || req.body.serialNumber || "SN-DEFAULT";
@@ -5274,7 +5769,7 @@ app.post("/api/drone/disconnect", async (req, res) => {
       `UPDATE colony_drone_connections SET is_connected = 0, connection_status = 'OFFLINE_DISCONNECTED' WHERE society_id = ?`,
       [society_id]
     );
-    liveDroneTelemetryState.status = "DOCKED_CHARGING";
+    droneStateFor(societyOf(req)).status = "DOCKED_CHARGING";
     res.json({ success: true, message: "Drone telemetry link disconnected." });
   } catch (err) {
     res.status(500).json({ error: String(err) });
@@ -5282,55 +5777,57 @@ app.post("/api/drone/disconnect", async (req, res) => {
 });
 app.post("/api/drone/telemetry/flight-control", async (req, res) => {
   try {
+    if (!await guardControl(req, res)) return;
     const action = req.body.action || req.body.command || "HOVER";
+    const drone = droneStateFor(societyOf(req));
     const zone = req.body.zone;
     const altitude = req.body.altitude;
     const speed = req.body.speed;
     switch (action) {
       case "TAKEOFF":
       case "TAKEOFF_PATROL":
-        liveDroneTelemetryState.status = "PATROLLING_PERIMETER";
-        liveDroneTelemetryState.altitudeMeters = altitude || 45;
-        liveDroneTelemetryState.speedKmh = speed || 28;
-        liveDroneTelemetryState.currentZone = zone || "Perimeter Air Corridor";
+        drone.status = "PATROLLING_PERIMETER";
+        drone.altitudeMeters = altitude || 45;
+        drone.speedKmh = speed || 28;
+        drone.currentZone = zone || "Perimeter Air Corridor";
         break;
       case "RTH":
       case "RETURN_TO_HOME":
-        liveDroneTelemetryState.status = "RETURNING_TO_DOCK";
-        liveDroneTelemetryState.speedKmh = 32.5;
-        liveDroneTelemetryState.currentZone = "Transit to Clubhouse Helipad";
+        drone.status = "RETURNING_TO_DOCK";
+        drone.speedKmh = 32.5;
+        drone.currentZone = "Transit to Clubhouse Helipad";
         break;
       case "HOVER":
-        liveDroneTelemetryState.status = "HOVERING_INSPECTION";
-        liveDroneTelemetryState.speedKmh = 0;
+        drone.status = "HOVERING_INSPECTION";
+        drone.speedKmh = 0;
         break;
       case "PATROL_ZONE":
-        liveDroneTelemetryState.status = "PATROLLING_PERIMETER";
-        liveDroneTelemetryState.currentZone = zone || "North Boundary Wall";
-        liveDroneTelemetryState.altitudeMeters = altitude || 42;
-        liveDroneTelemetryState.speedKmh = speed || 30;
+        drone.status = "PATROLLING_PERIMETER";
+        drone.currentZone = zone || "North Boundary Wall";
+        drone.altitudeMeters = altitude || 42;
+        drone.speedKmh = speed || 30;
         break;
       case "CYCLE_THERMAL": {
         const modes = ["OPTICAL_4K", "FLIR_IRONBOW", "FLIR_WHITE_HOT", "IR_NIGHT_VISION"];
-        const currentMode = liveDroneTelemetryState.thermalMode;
+        const currentMode = drone.thermalMode;
         const nextIdx = (modes.indexOf(currentMode) + 1) % modes.length;
-        liveDroneTelemetryState.thermalMode = modes[nextIdx];
+        drone.thermalMode = modes[nextIdx];
         break;
       }
       case "EMERGENCY_LAND":
       case "LAND":
-        liveDroneTelemetryState.status = "DOCKED_CHARGING";
-        liveDroneTelemetryState.altitudeMeters = 0;
-        liveDroneTelemetryState.speedKmh = 0;
+        drone.status = "DOCKED_CHARGING";
+        drone.altitudeMeters = 0;
+        drone.speedKmh = 0;
         break;
       default:
         break;
     }
-    liveDroneTelemetryState.lastUpdated = (/* @__PURE__ */ new Date()).toISOString();
+    drone.lastUpdated = (/* @__PURE__ */ new Date()).toISOString();
     res.json({
       success: true,
       action,
-      telemetry: liveDroneTelemetryState
+      telemetry: droneStateFor(societyOf(req))
     });
   } catch (err) {
     res.status(500).json({ error: String(err) });

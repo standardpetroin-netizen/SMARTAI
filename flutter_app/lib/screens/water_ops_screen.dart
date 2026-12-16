@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../services/api_service.dart';
+import '../services/session.dart';
 import '../theme.dart';
 import '../widgets/kit.dart';
 
@@ -95,7 +96,7 @@ class WaterOpsBody extends StatelessWidget {
                 icon: Icons.power_settings_new_rounded,
                 gradient: AppGrad.rose,
                 dense: true,
-                onPressed: () => _stopFeedingPump(context, overflow, pumpList),
+                onPressed: ColonySession.isAdmin ? () => _stopFeedingPump(context, overflow, pumpList) : null,
               ),
             ],
           ),
@@ -144,7 +145,11 @@ class WaterOpsBody extends StatelessWidget {
         const SectionTitle(title: 'Motor pump controls', kicker: 'Heavy duty relay switchboard', subtitle: 'Optocoupled relays with manual verification'),
         ...pumpList.map((p) => Padding(
               padding: const EdgeInsets.only(bottom: 10),
-              child: _PumpCard(pump: p, tanks: tankList, onToggle: () => _toggle(context, p)),
+              child: _PumpCard(
+                pump: p,
+                tanks: tankList,
+                onToggle: ColonySession.isAdmin ? () => _toggle(context, p) : null,
+              ),
             )),
         const SizedBox(height: 20),
         SectionTitle(
@@ -261,11 +266,11 @@ class _TankCard extends StatelessWidget {
 }
 
 class _PumpCard extends StatelessWidget {
-  const _PumpCard({required this.pump, required this.tanks, required this.onToggle});
+  const _PumpCard({required this.pump, required this.tanks, this.onToggle});
 
   final dynamic pump;
   final List<dynamic> tanks;
-  final VoidCallback onToggle;
+  final VoidCallback? onToggle;
 
   String _tankName(String id) {
     for (final t in tanks) {

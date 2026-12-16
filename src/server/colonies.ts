@@ -9,6 +9,7 @@
  */
 import crypto from 'crypto';
 import { querySql, executeSql } from './db.js';
+import { issueColonyToken } from './authority.js';
 
 export const DEMO_SOCIETY_ID = 'soc_nyc_indore';
 export const DEMO_COLONY_CODE = 'NYC-INDORE';
@@ -615,18 +616,31 @@ export async function lookupColony(code: string): Promise<ColonyRow | null> {
   return rows.length > 0 ? rows[0] : null;
 }
 
-export async function unlockColony(code: string, accessCode: string): Promise<{ ok: boolean; society?: ColonyRow; token?: string; error?: string }> {
+export async function unlockColony(
+  code: string,
+  accessCode: string,
+  role: 'admin' | 'viewer' = 'admin'
+): Promise<{ ok: boolean; society?: ColonyRow; token?: string; role?: 'admin' | 'viewer'; error?: string }> {
   const colony = await lookupColony(code);
   if (!colony) return { ok: false, error: 'COLONY_NOT_FOUND' };
   const expected = String(colony.access_code || '').trim().toUpperCase();
   const given = String(accessCode || '').trim().toUpperCase();
-  if (!expected || expected !== given) return { ok: false, error: 'INVALID_ACCESS_CODE' };
+
+  // The admin code is the only secret. Residents and guards join with the
+  // colony code alone and get a view-only token: they see every result, alarm
+  // and notification, but they can never move the colony's hardware.
+  if (role === 'admin' && (!expected || expected !== given)) {
+    return { ok: false, error: 'INVALID_ACCESS_CODE' };
+  }
+
   return {
     ok: true,
     society: colony,
-    token: colonyToken(String(colony.id), String(colony.access_code)),
+    role,
+    token: issueColonyToken(String(colony.id), role, String(colony.access_code || '')),
   };
 }
+
 
 export async function colonyProfile(societyId: string): Promise<Record<string, unknown> | null> {
   const rows = await querySql(`SELECT * FROM societies WHERE id = ?`, [societyId]);

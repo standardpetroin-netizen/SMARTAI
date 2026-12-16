@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../services/api_service.dart';
+import '../services/session.dart';
 import '../theme.dart';
 import '../widgets/kit.dart';
 import '../widgets/live_feed.dart';
@@ -34,6 +35,8 @@ class _DroneCommandScreenState extends State<DroneCommandScreen> {
       Api.droneLogs(),
       Api.droneConnection(),
       Api.droneConfig(),
+      Api.colonyPolicy(),
+      Api.notifications(limit: 8),
     ]);
     return _DroneData(
       telemetry: asMap(results[0]),
@@ -41,6 +44,8 @@ class _DroneCommandScreenState extends State<DroneCommandScreen> {
       logs: asList(results[2]),
       connection: asMap(results[3]),
       config: asMap(results[4]),
+      policy: asMap(results[5]),
+      feed: asMap(results[6]),
     );
   }
 
@@ -86,34 +91,44 @@ class _DroneCommandScreenState extends State<DroneCommandScreen> {
               online: s(data.telemetry, 'status') != 'OFFLINE',
               overlayNote: s(data.telemetry, 'thermalMode', 'FLIR'),
             ),
-            const SizedBox(height: 12),
-            _FlightControls(
+            const SizedBox(height: 16),
+            _TriggerModes(
+              policy: data.policy,
+              feed: data.feed,
               busy: _busy,
-              onCommand: (action) => _flightCommand(action),
-              onDeterrent: (strobe, siren) => _deterrent(strobe: strobe, siren: siren),
-              telemetry: data.telemetry,
+              onArmChanged: (armed) => _setAutoDrone(armed),
             ),
-            const SizedBox(height: 18),
-            const SectionTitle(title: 'Rapid breach dispatch', kicker: 'Mission control', subtitle: 'Launch the sentinel to any blindspot in the township'),
-            Glass(
-              padding: const EdgeInsets.all(14),
-              accent: AppColors.violet,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  AppSelect(label: 'Target zone', value: _zone, options: _zones, onChanged: (v) => setState(() => _zone = v)),
-                  const SizedBox(height: 12),
-                  AppButton(
-                    label: 'Dispatch drone to zone',
-                    icon: Icons.flight_takeoff_rounded,
-                    gradient: AppGrad.violet,
-                    expand: true,
-                    busy: _busy,
-                    onPressed: _busy ? null : () => _dispatch(),
-                  ),
-                ],
+            const SizedBox(height: 16),
+            if (ColonySession.isAdmin) ...[
+              _FlightControls(
+                busy: _busy,
+                onCommand: (action) => _flightCommand(action),
+                onDeterrent: (strobe, siren) => _deterrent(strobe: strobe, siren: siren),
+                telemetry: data.telemetry,
               ),
-            ),
+              const SizedBox(height: 18),
+              const SectionTitle(title: 'Rapid breach dispatch', kicker: 'Mission control', subtitle: 'Launch the sentinel to any blindspot in the township'),
+              Glass(
+                padding: const EdgeInsets.all(14),
+                accent: AppColors.violet,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    AppSelect(label: 'Target zone', value: _zone, options: _zones, onChanged: (v) => setState(() => _zone = v)),
+                    const SizedBox(height: 12),
+                    AppButton(
+                      label: 'Dispatch drone to zone',
+                      icon: Icons.flight_takeoff_rounded,
+                      gradient: AppGrad.violet,
+                      expand: true,
+                      busy: _busy,
+                      onPressed: _busy ? null : () => _dispatch(),
+                    ),
+                  ],
+                ),
+              ),
+            ] else
+              const _ViewerNotice(),
             const SizedBox(height: 18),
             SectionTitle(
               title: 'Scheduled patrols',
@@ -122,7 +137,10 @@ class _DroneCommandScreenState extends State<DroneCommandScreen> {
             ),
             ...data.patrols.map((patrol) => Padding(
                   padding: const EdgeInsets.only(bottom: 10),
-                  child: _PatrolCard(patrol: patrol, onToggle: () => _togglePatrol(patrol)),
+                  child: _PatrolCard(
+                    patrol: patrol,
+                    onToggle: ColonySession.isAdmin ? () => _togglePatrol(patrol) : null,
+                  ),
                 )),
             const SizedBox(height: 18),
             SectionTitle(
@@ -141,6 +159,26 @@ class _DroneCommandScreenState extends State<DroneCommandScreen> {
         ),
       ),
     );
+  }
+
+  Future<void> _setAutoDrone(bool armed) async {
+    setState(() => _busy = true);
+    try {
+      await Api.setColonyPolicy({'autoDrone': armed});
+      _refresh();
+      if (mounted) {
+        toastOk(
+          context,
+          armed
+              ? 'Automatic response armed: theft or camera tamper launches the drone.'
+              : 'Automatic response off: the drone only flies when you dispatch it.',
+        );
+      }
+    } catch (err) {
+      if (mounted) toastErr(context, '$err');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   Future<void> _flightCommand(String action) async {
@@ -272,12 +310,16 @@ class _DroneData {
     required this.logs,
     required this.connection,
     required this.config,
+    required this.policy,
+    required this.feed,
   });
   final Map<String, dynamic> telemetry;
   final List<dynamic> patrols;
   final List<dynamic> logs;
   final Map<String, dynamic> connection;
   final Map<String, dynamic> config;
+  final Map<String, dynamic> policy;
+  final Map<String, dynamic> feed;
 }
 
 class _TelemetryHero extends StatelessWidget {
@@ -587,9 +629,9 @@ class _DeterrentTile extends StatelessWidget {
 }
 
 class _PatrolCard extends StatelessWidget {
-  const _PatrolCard({required this.patrol, required this.onToggle});
+  const _PatrolCard({required this.patrol, this.onToggle});
   final dynamic patrol;
-  final VoidCallback onToggle;
+  final VoidCallback? onToggle;
 
   @override
   Widget build(BuildContext context) {
@@ -726,6 +768,158 @@ class _ConnectionCard extends StatelessWidget {
           KeyValue(label: 'Dock', value: s(connection, 'dockStationId', '—')),
           const SizedBox(height: 12),
           GhostButton(label: 'Test link', icon: Icons.wifi_tethering_rounded, dense: true, color: AppColors.emerald, onPressed: onTest),
+        ],
+      ),
+    );
+  }
+}
+
+/// The two ways this colony's drone leaves the dock.
+class _TriggerModes extends StatelessWidget {
+  const _TriggerModes({
+    required this.policy,
+    required this.feed,
+    required this.busy,
+    required this.onArmChanged,
+  });
+
+  final Map<String, dynamic> policy;
+  final Map<String, dynamic> feed;
+  final bool busy;
+  final ValueChanged<bool> onArmChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final armed = policy['autoDrone'] == true;
+    final drone = asMap(feed['drone']);
+    final lastTrigger = drone['lastTrigger'] == null ? '' : '${drone['lastTrigger']}';
+    final airborne = drone['airborne'] == true;
+
+    return Glass(
+      padding: const EdgeInsets.all(14),
+      accent: armed ? AppColors.emerald : AppColors.amber,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Text('TWO WAYS IT FLIES', style: AppText.kicker.copyWith(fontSize: 9.5, color: AppColors.faint)),
+              const Spacer(),
+              Pill(
+                airborne ? 'AIRBORNE' : (armed ? 'AUTO ARMED' : 'MANUAL ONLY'),
+                color: airborne ? AppColors.red : (armed ? AppColors.emerald : AppColors.amber),
+                dense: true,
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          _ModeRow(
+            icon: Icons.pan_tool_alt_rounded,
+            title: '1 · Society admin triggers it',
+            body: 'The admin dispatches the sentinel by hand from this terminal, any hour, any zone.',
+            color: AppColors.violet,
+            trailing: Pill('ADMIN', color: AppColors.violet, dense: true),
+          ),
+          const SizedBox(height: 10),
+          _ModeRow(
+            icon: Icons.sensors_rounded,
+            title: '2 · It answers on its own',
+            body: 'A theft attempt, forced entry, or any camera of this colony being disturbed (lens covered, view pushed, cable pulled) launches the drone automatically and alarms every resident.',
+            color: armed ? AppColors.emerald : AppColors.amber,
+            trailing: ColonySession.isAdmin
+                ? Switch(
+                    value: armed,
+                    activeThumbColor: AppColors.emerald,
+                    onChanged: busy ? null : onArmChanged,
+                  )
+                : Pill(armed ? 'ARMED' : 'OFF', color: armed ? AppColors.emerald : AppColors.amber, dense: true),
+          ),
+          if (lastTrigger.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                const Icon(Icons.history_rounded, size: 13, color: AppColors.faint),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    'Last launch: $lastTrigger',
+                    style: AppText.bodySmall.copyWith(fontSize: 10.5, color: AppColors.faint),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _ModeRow extends StatelessWidget {
+  const _ModeRow({
+    required this.icon,
+    required this.title,
+    required this.body,
+    required this.color,
+    required this.trailing,
+  });
+
+  final IconData icon;
+  final String title;
+  final String body;
+  final Color color;
+  final Widget trailing;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(11),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.06),
+        borderRadius: BorderRadius.circular(AppRadius.sm),
+        border: Border.all(color: color.withValues(alpha: 0.22)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(icon, size: 16, color: color),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(title, style: AppText.h3.copyWith(fontSize: 12)),
+                const SizedBox(height: 3),
+                Text(body, style: AppText.bodySmall.copyWith(fontSize: 10.5, height: 1.45)),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          trailing,
+        ],
+      ),
+    );
+  }
+}
+
+class _ViewerNotice extends StatelessWidget {
+  const _ViewerNotice();
+
+  @override
+  Widget build(BuildContext context) {
+    return Glass(
+      accent: AppColors.cyan,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Icon(Icons.visibility_rounded, size: 16, color: AppColors.cyan),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              'You are watching this colony as a resident. Every reading, flight log and alarm is yours to see; steering the drone stays with the society admin.',
+              style: AppText.bodySmall.copyWith(fontSize: 11.5, height: 1.5, color: AppColors.textSoft),
+            ),
+          ),
         ],
       ),
     );

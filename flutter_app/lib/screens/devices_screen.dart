@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../services/api_service.dart';
+import '../services/session.dart';
 import '../theme.dart';
 import '../widgets/kit.dart';
 
@@ -80,6 +81,67 @@ class _DevicesScreenState extends State<DevicesScreen> {
     }
   }
 
+  /// Demo of the automatic path: a camera reports it has been disturbed.
+  Future<void> _tamper(String id, String name) async {
+    final kind = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (context) => Container(
+        decoration: const BoxDecoration(
+          color: AppColors.ink,
+          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+        ),
+        padding: const EdgeInsets.fromLTRB(18, 18, 18, 26),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('TAMPER REPORT', style: AppText.kicker.copyWith(fontSize: 9.5, color: AppColors.faint)),
+            const SizedBox(height: 6),
+            Text(name, style: AppText.h3.copyWith(fontSize: 16)),
+            const SizedBox(height: 6),
+            Text(
+              'A disturbed camera is a colony incident: every resident is alarmed and the drone launches on its own.',
+              style: AppText.bodySmall.copyWith(fontSize: 11.5, height: 1.5),
+            ),
+            const SizedBox(height: 14),
+            ...[
+              ('LENS_COVERED', 'Lens covered or sprayed', Icons.visibility_off_rounded),
+              ('VIEW_PUSHED', 'Camera view pushed away', Icons.swap_horiz_rounded),
+              ('CABLE_PULLED', 'Cable pulled / power cut', Icons.power_off_rounded),
+              ('HOUSING_HIT', 'Housing struck', Icons.hardware_rounded),
+            ].map((option) => Padding(
+                  padding: const EdgeInsets.only(bottom: 9),
+                  child: GhostButton(
+                    label: option.$2,
+                    icon: option.$3,
+                    color: AppColors.red,
+                    expand: true,
+                    onPressed: () => Navigator.pop(context, option.$1),
+                  ),
+                )),
+          ],
+        ),
+      ),
+    );
+    if (kind == null) return;
+    setState(() => _busyId = id);
+    try {
+      final result = await Api.reportTamper(id, kind: kind);
+      if (!mounted) return;
+      _toast('Tamper raised · alarm sent · drone launching');
+      _refresh();
+      final drone = asMap(result['drone']);
+      if (drone.isNotEmpty && mounted) {
+        _toast('${drone['callsign'] ?? 'Drone'} airborne over ${drone['telemetry'] != null ? 'the zone' : 'the colony'}');
+      }
+    } catch (err) {
+      if (mounted) _toast('Could not raise tamper: $err');
+    } finally {
+      if (mounted) setState(() => _busyId = null);
+    }
+  }
+
   Future<void> _disconnect(String id, String name) async {
     final confirm = await showDialog<bool>(
       context: context,
@@ -137,7 +199,8 @@ class _DevicesScreenState extends State<DevicesScreen> {
       onBack: () => Navigator.pushReplacementNamed(context, '/home'),
       actions: [
         GhostButton(label: 'Refresh', icon: Icons.refresh_rounded, onPressed: _refresh),
-        AppButton(label: 'Connect device', icon: Icons.add_link_rounded, onPressed: _openCatalog),
+        if (ColonySession.isAdmin)
+          AppButton(label: 'Connect device', icon: Icons.add_link_rounded, onPressed: _openCatalog),
       ],
       child: AsyncView<_Fabric>(
         future: _data,
@@ -152,6 +215,25 @@ class _DevicesScreenState extends State<DevicesScreen> {
           return Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              if (ColonySession.isViewer) ...[
+                const Glass(
+                  accent: AppColors.cyan,
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Icon(Icons.visibility_rounded, size: 15, color: AppColors.cyan),
+                      SizedBox(width: 9),
+                      Expanded(
+                        child: Text(
+                          'Resident view: you see every unit, its live status and every alarm. Only the society admin can connect, test or command hardware.',
+                          style: TextStyle(fontFamily: 'PlusJakartaSans', fontSize: 11.5, height: 1.5, color: AppColors.textSoft),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+              ],
               _summaryRow(fabric),
               const SizedBox(height: 16),
               SectionTitle(
@@ -182,8 +264,10 @@ class _DevicesScreenState extends State<DevicesScreen> {
                       child: _DeviceCard(
                         device: device as Map<String, dynamic>,
                         busy: _busyId == device['id'],
+                        canControl: ColonySession.isAdmin,
                         onTest: () => _test('${device['id']}'),
                         onCommand: (command, label) => _command('${device['id']}', command, label),
+                        onTamper: () => _tamper('${device['id']}', '${device['name']}'),
                         onDisconnect: () => _disconnect('${device['id']}', '${device['name']}'),
                       ),
                     )),
@@ -332,15 +416,19 @@ class _DeviceCard extends StatelessWidget {
   const _DeviceCard({
     required this.device,
     required this.busy,
+    required this.canControl,
     required this.onTest,
     required this.onCommand,
+    required this.onTamper,
     required this.onDisconnect,
   });
 
   final Map<String, dynamic> device;
   final bool busy;
+  final bool canControl;
   final VoidCallback onTest;
   final void Function(String command, String label) onCommand;
+  final VoidCallback onTamper;
   final VoidCallback onDisconnect;
 
   @override
@@ -414,31 +502,51 @@ class _DeviceCard extends StatelessWidget {
             ),
           ],
           const SizedBox(height: 12),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              GhostButton(
-                label: 'Test link',
-                icon: Icons.network_ping_rounded,
-                dense: true,
-                color: AppColors.cyan,
-                onPressed: busy ? null : onTest,
-              ),
-              ...commands.take(3).map((command) => GhostButton(
-                    label: '${command['label']}',
+          if (canControl)
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                GhostButton(
+                  label: 'Test link',
+                  icon: Icons.network_ping_rounded,
+                  dense: true,
+                  color: AppColors.cyan,
+                  onPressed: busy ? null : onTest,
+                ),
+                ...commands.take(2).map((command) => GhostButton(
+                      label: '${command['label']}',
+                      dense: true,
+                      color: color,
+                      onPressed: busy ? null : () => onCommand('${command['key']}', '${command['label']}'),
+                    )),
+                if (category == 'cctv')
+                  GhostButton(
+                    label: 'Tamper',
+                    icon: Icons.report_gmailerrorred_rounded,
                     dense: true,
-                    color: color,
-                    onPressed: busy ? null : () => onCommand('${command['key']}', '${command['label']}'),
-                  )),
-              GhostButton(
-                label: 'Disconnect',
-                dense: true,
-                color: AppColors.red,
-                onPressed: busy ? null : onDisconnect,
-              ),
-            ],
-          ),
+                    color: AppColors.red,
+                    onPressed: busy ? null : onTamper,
+                  ),
+                GhostButton(
+                  label: 'Disconnect',
+                  dense: true,
+                  color: AppColors.red,
+                  onPressed: busy ? null : onDisconnect,
+                ),
+              ],
+            )
+          else
+            Row(
+              children: [
+                const Icon(Icons.lock_rounded, size: 12, color: AppColors.faint),
+                const SizedBox(width: 6),
+                Text(
+                  'Control locked · society admin only',
+                  style: AppText.bodySmall.copyWith(fontSize: 10.5, color: AppColors.faint),
+                ),
+              ],
+            ),
         ],
       ),
     );
