@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useCivicOps } from '../context/CivicOpsContext';
 import { Radio, ShieldAlert, Zap, X, ChevronRight, Thermometer, Battery, Eye } from 'lucide-react';
 
@@ -82,6 +82,24 @@ export const AnimatedFlyingDrones: React.FC = () => {
     }
   ];
 
+  /**
+   * OWNER 17 Dec: "ye wala jb image aa raha hai yaha baki ka drone mt dikhao confusion ho raha hai
+   * baki site pr hr jagah dikhao" - while the CCTV-tamper film is on screen the flying drones are
+   * hidden, everywhere else on the site they keep flying.
+   */
+  const [overTamper, setOverTamper] = useState(false);
+
+  useEffect(() => {
+    const target = document.getElementById('tamper');
+    if (!target || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      (entries) => setOverTamper(entries.some((entry) => entry.isIntersecting && entry.intersectionRatio > 0.12)),
+      { threshold: [0, 0.12, 0.5, 1] },
+    );
+    observer.observe(target);
+    return () => observer.disconnect();
+  }, []);
+
   const handleOpenDroneCommand = () => {
     setActiveView('society_panel');
     setSelectedDrone(null);
@@ -160,8 +178,8 @@ export const AnimatedFlyingDrones: React.FC = () => {
       {/* Floating Drones Layer Container: Fixed over homepage, non-blocking for background clicks */}
       <div 
         aria-hidden="false"
-        className="fixed inset-0 pointer-events-none z-30 overflow-hidden"
-        style={{ perspective: 1200 }}
+        className="fixed inset-0 pointer-events-none z-30 overflow-hidden transition-opacity duration-500"
+        style={{ perspective: 1200, opacity: overTamper ? 0 : 1, visibility: overTamper ? 'hidden' : 'visible' }}
       >
         {/* =========================================================================
             DRONE 1: High-Rise Skyline Orbit (Cruising top left to right)
