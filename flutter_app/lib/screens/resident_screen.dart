@@ -25,6 +25,10 @@ class _ResidentScreenState extends State<ResidentScreen> {
   String _unit = ColonySession.unit.isNotEmpty ? ColonySession.unit : 'B-402';
 
   bool get _unitLocked => ColonySession.isResident && ColonySession.unit.isNotEmpty;
+
+  /// A resident who tapped "Later" at join time still has to link their flat before the
+  /// portal can read anything (the server answers FLAT_BIND_REQUIRED until then).
+  bool get _needsBind => ColonySession.isResident && ColonySession.unit.isEmpty;
   late Future<_ResidentData> _future = _load();
 
   Future<_ResidentData> _load() async {
@@ -86,6 +90,10 @@ class _ResidentScreenState extends State<ResidentScreen> {
           return Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              if (_needsBind) ...[
+                _BindFlatBanner(onLinked: () => setState(() { _unit = ColonySession.unit.isNotEmpty ? ColonySession.unit : _unit; _future = _load(); })),
+                const SizedBox(height: 12),
+              ],
               _ResidentHeader(
                 data: data,
                 unit: _unit,
@@ -166,6 +174,92 @@ class _ResidentData {
   final Map<String, dynamic> feed;
 
   List<dynamic> get units => residents.map((r) => s(r, 'unit')).where((u) => u.isNotEmpty).toList();
+}
+
+/// Shown while a resident has not linked their flat yet.
+class _BindFlatBanner extends StatelessWidget {
+  const _BindFlatBanner({required this.onLinked});
+  final VoidCallback onLinked;
+
+  Future<void> _link(BuildContext context) async {
+    final unitCtrl = TextEditingController();
+    final phoneCtrl = TextEditingController();
+    bool busy = false;
+    String? err;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) => AlertDialog(
+          backgroundColor: AppColors.surface,
+          title: Text('gate.link_title'.tr),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('gate.link_sub'.tr, style: AppText.bodyStyle.copyWith(color: AppColors.muted)),
+              const SizedBox(height: 12),
+              TextField(controller: unitCtrl, decoration: InputDecoration(labelText: 'gate.link_unit'.tr)),
+              const SizedBox(height: 8),
+              TextField(
+                controller: phoneCtrl,
+                keyboardType: TextInputType.phone,
+                decoration: InputDecoration(labelText: 'gate.link_phone'.tr),
+              ),
+              if (err != null) ...[
+                const SizedBox(height: 10),
+                Text(err!, style: const TextStyle(color: AppColors.red, fontSize: 12)),
+              ],
+            ],
+          ),
+          actions: [
+            TextButton(onPressed: busy ? null : () => Navigator.of(ctx).pop(), child: Text('gate.link_skip'.tr)),
+            ElevatedButton(
+              onPressed: busy
+                  ? null
+                  : () async {
+                      setLocal(() { busy = true; err = null; });
+                      try {
+                        final res = await Api.bindResidentFlat(unitCtrl.text.trim(), phoneCtrl.text.trim());
+                        await ColonySession.bindUnit('${res['unit'] ?? ''}'.toUpperCase(), '${res['token'] ?? ''}');
+                        if (ctx.mounted) Navigator.of(ctx).pop();
+                        onLinked();
+                      } on ApiException catch (e) {
+                        setLocal(() { busy = false; err = e.message; });
+                      }
+                    },
+              child: Text('gate.link_save'.tr),
+            ),
+          ],
+        ),
+      ),
+    );
+    unitCtrl.dispose();
+    phoneCtrl.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Glass(
+      padding: const EdgeInsets.all(14),
+      child: Row(
+        children: [
+          const Icon(Icons.link_rounded, size: 18, color: AppColors.amber),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text('gate.link_sub'.tr, style: AppText.bodyStyle.copyWith(fontSize: 12, color: AppColors.muted)),
+          ),
+          const SizedBox(width: 8),
+          GhostButton(
+            label: 'gate.link_save'.tr,
+            icon: Icons.link_rounded,
+            color: AppColors.amber,
+            dense: true,
+            onPressed: () => _link(context),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 class _ResidentHeader extends StatelessWidget {
