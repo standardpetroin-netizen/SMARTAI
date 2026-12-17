@@ -258,6 +258,13 @@ class _GateTerminalScreenState extends State<GateTerminalScreen> {
               ),
             ),
             const SizedBox(height: 18),
+            SectionTitle(
+              title: 'Staff pass, parcel, tanker',
+              kicker: 'Gate desk',
+              subtitle: 'What the guard actually does: scan a pass, release a parcel against its code, take the tanker TDS',
+            ),
+            _GateDeskCard(onChanged: _refresh),
+            const SizedBox(height: 18),
             SectionTitle(title: 'Visitor OTP intercom', kicker: 'Barrier control', subtitle: 'Enter the 4-digit code the resident shared'),
             Glass(
               padding: const EdgeInsets.all(14),
@@ -1190,6 +1197,194 @@ class _CheckpointRow extends StatelessWidget {
             color: cleared ? AppColors.cyan : AppColors.amber,
             onPressed: onScan,
           ),
+        ],
+      ),
+    );
+  }
+}
+
+
+/// The three things a guard does at the desk that used to need the office.
+///
+/// OWNER 18 Dec 2026: "ye sb flutter app mai add kiye". A staff pass whose police verification has
+/// lapsed is refused here, a parcel is released only against the resident's code, and a tanker above
+/// the TDS outer limit is refused at the gate instead of being billed.
+class _GateDeskCard extends StatefulWidget {
+  const _GateDeskCard({required this.onChanged});
+
+  final VoidCallback onChanged;
+
+  @override
+  State<_GateDeskCard> createState() => _GateDeskCardState();
+}
+
+class _GateDeskCardState extends State<_GateDeskCard> {
+  final _passToken = TextEditingController();
+  final _parcelId = TextEditingController();
+  final _parcelOtp = TextEditingController();
+  final _tankerNo = TextEditingController();
+  final _litres = TextEditingController(text: '6000');
+  final _tds = TextEditingController();
+  final _ph = TextEditingController(text: '7.2');
+  final _bill = TextEditingController();
+
+  bool _busy = false;
+  List<dynamic> _parcels = const [];
+  String _lastVerdict = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _loadParcels();
+  }
+
+  @override
+  void dispose() {
+    for (final c in [_passToken, _parcelId, _parcelOtp, _tankerNo, _litres, _tds, _ph, _bill]) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
+  Future<void> _loadParcels() async {
+    try {
+      final out = await Api.get('/api/ops/parcels');
+      if (mounted) {
+        setState(() {
+          _parcels = asList(out['parcels']);
+          if (_parcels.isNotEmpty && _parcelId.text.isEmpty) _parcelId.text = '${_parcels.first['id']}';
+        });
+      }
+    } catch (_) {
+      // The gate keeps working even if the parcel list cannot be read right now.
+    }
+  }
+
+  Future<void> _act(Future<void> Function() action) async {
+    setState(() => _busy = true);
+    try {
+      await action();
+      await _loadParcels();
+      widget.onChanged();
+    } catch (err) {
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$err')));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  void _toast(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Glass(
+      padding: const EdgeInsets.all(14),
+      accent: AppColors.cyan,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text('Staff pass', style: AppText.h3.copyWith(fontSize: 13)),
+          const SizedBox(height: 6),
+          AppField(label: 'Pass token', controller: _passToken, hint: '6A47C0AAF68B', mono: true),
+          const SizedBox(height: 8),
+          AppButton(
+            label: 'Scan at gate',
+            icon: Icons.badge_rounded,
+            dense: true,
+            busy: _busy,
+            onPressed: _passToken.text.trim().isEmpty
+                ? null
+                : () => _act(() async {
+                      final out = await Api.post('/api/ops/staff/scan', {'token': _passToken.text.trim().toUpperCase()});
+                      _toast(out['allowed'] == true
+                          ? '${out['name']} may enter'
+                          : 'Refused: ${out['reason']}');
+                      _passToken.clear();
+                    }),
+          ),
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              Expanded(child: Text('Parcels waiting', style: AppText.h3.copyWith(fontSize: 13))),
+              Pill('${_parcels.length}', color: AppColors.amber, dense: true),
+            ],
+          ),
+          const SizedBox(height: 6),
+          if (_parcels.isEmpty)
+            Text('No parcel at the gate.', style: AppText.bodySmall.copyWith(fontSize: 11))
+          else ...[
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final p in _parcels.take(6))
+                  GestureDetector(
+                    onTap: () => setState(() => _parcelId.text = '${p['id']}'),
+                    child: Pill('${p['unit']}', color: _parcelId.text == '${p['id']}' ? AppColors.amber : AppColors.faint, dense: true),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            AppField(label: 'Resident code', controller: _parcelOtp, hint: '3510', keyboard: TextInputType.number),
+            const SizedBox(height: 8),
+            GhostButton(
+              label: 'Release parcel',
+              icon: Icons.inventory_2_rounded,
+              onPressed: _parcelId.text.isEmpty || _parcelOtp.text.trim().isEmpty
+                  ? null
+                  : () => _act(() async {
+                        await Api.post('/api/ops/parcels/${_parcelId.text}/collect', {'otp': _parcelOtp.text.trim()});
+                        _toast('Released. The record is on the gate log.');
+                        _parcelOtp.clear();
+                        _parcelId.clear();
+                      }),
+            ),
+          ],
+          const SizedBox(height: 14),
+          Text('Water tanker at the gate', style: AppText.h3.copyWith(fontSize: 13)),
+          const SizedBox(height: 6),
+          AppField(label: 'Tanker no', controller: _tankerNo, hint: 'KA01-T4521', mono: true),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(child: AppField(label: 'Litres', controller: _litres, keyboard: TextInputType.number)),
+              const SizedBox(width: 8),
+              Expanded(child: AppField(label: 'TDS', controller: _tds, hint: '450', keyboard: TextInputType.number)),
+              const SizedBox(width: 8),
+              Expanded(child: AppField(label: 'pH', controller: _ph, keyboard: TextInputType.number)),
+            ],
+          ),
+          const SizedBox(height: 8),
+          AppField(label: 'Bill ₹', controller: _bill, hint: '4500', keyboard: TextInputType.number),
+          const SizedBox(height: 8),
+          GhostButton(
+            label: 'Log tanker',
+            icon: Icons.water_drop_rounded,
+            onPressed: _tds.text.trim().isEmpty
+                ? null
+                : () => _act(() async {
+                      final out = await Api.post('/api/water-tankers', {
+                        'tanker_no': _tankerNo.text.trim(),
+                        'litres': int.tryParse(_litres.text.trim()) ?? 0,
+                        'tds_ppm': int.tryParse(_tds.text.trim()) ?? 0,
+                        'ph': double.tryParse(_ph.text.trim()) ?? 0,
+                        'billed_inr': int.tryParse(_bill.text.trim()) ?? 0,
+                      });
+                      final verdict = asMap(out['verdict']);
+                      setState(() => _lastVerdict = '${verdict['verdict']}: ${verdict['reason']}');
+                      _toast('${verdict['verdict']}');
+                      _tds.clear();
+                      _bill.clear();
+                      _tankerNo.clear();
+                    }),
+          ),
+          if (_lastVerdict.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Text(_lastVerdict, style: AppText.bodySmall.copyWith(fontSize: 10)),
+          ],
         ],
       ),
     );

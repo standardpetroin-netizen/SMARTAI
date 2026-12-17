@@ -4,6 +4,7 @@ import 'package:intl/intl.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import '../services/api_service.dart';
+import 'resident/resident_ops_tab.dart';
 import '../services/session.dart';
 import '../l10n/l10n.dart';
 import '../theme.dart';
@@ -19,7 +20,7 @@ class ResidentScreen extends StatefulWidget {
 }
 
 class _ResidentScreenState extends State<ResidentScreen> {
-  static const _tabs = ['Bills', 'Gate & Deliveries', 'Notices', 'Tickets', 'Amenities'];
+  static const _tabs = ['Bills', 'Gate & Deliveries', 'Notices', 'Tickets', 'Amenities', 'My Flat'];
 
   int _tab = 0;
   // OWNER 17 Dec: a resident token is bound to ONE flat, so the portal opens on that flat
@@ -142,8 +143,14 @@ class _ResidentScreenState extends State<ResidentScreen> {
                   return _NoticesTab(notices: data.notices);
                 case 3:
                   return _TicketsTab(data: data, unit: _unit, residentName: _residentName, onChanged: _refresh);
-                default:
+                case 4:
                   return _AmenitiesTab(data: data, unit: _unit, residentName: _residentName, onChanged: _refresh);
+                default:
+                  return ResidentOpsTab(
+                    unit: _unit,
+                    residentName: _residentName,
+                    onChanged: _refresh,
+                  );
               }
             },
           ),

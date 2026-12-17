@@ -15,7 +15,11 @@ import 'session.dart';
 class ApiConfig {
   static const _override = String.fromEnvironment('API_BASE', defaultValue: '');
 
+  /// Set by tests (and by a self-hosted build that wants a different origin) before any call.
+  static String? baseOverride;
+
   static String get base {
+    if (baseOverride != null && baseOverride!.isNotEmpty) return baseOverride!;
     if (_override.isNotEmpty) return _override;
     if (kIsWeb) return '';
     return 'https://smartaisociety.com';
@@ -48,6 +52,10 @@ class ApiException implements Exception {
 
 /// Thin, typed-ish client for the smartaisociety colony API.
 class Api {
+  /// The HTTP client every call goes through. Tests replace it with a mock so the screens can be
+  /// rendered against real server payload shapes without a network.
+  static http.Client client = http.Client();
+
   static const _timeout = Duration(seconds: 20);
   static final _jitter = Random();
 
@@ -95,16 +103,16 @@ class Api {
       while (true) {
         switch (method) {
           case 'GET':
-            res = await http.get(uri, headers: headers).timeout(_timeout);
+            res = await client.get(uri, headers: headers).timeout(_timeout);
             break;
           case 'POST':
-            res = await http.post(uri, headers: headers, body: jsonEncode(payload ?? {})).timeout(_timeout);
+            res = await client.post(uri, headers: headers, body: jsonEncode(payload ?? {})).timeout(_timeout);
             break;
           case 'PUT':
-            res = await http.put(uri, headers: headers, body: jsonEncode(payload ?? {})).timeout(_timeout);
+            res = await client.put(uri, headers: headers, body: jsonEncode(payload ?? {})).timeout(_timeout);
             break;
           default:
-            res = await http.delete(uri, headers: headers).timeout(_timeout);
+            res = await client.delete(uri, headers: headers).timeout(_timeout);
         }
         final throttled = res.statusCode == 429 || res.statusCode == 502 || res.statusCode == 503;
         if (!throttled || attempt >= attempts) break;
