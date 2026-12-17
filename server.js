@@ -2997,6 +2997,155 @@ async function invoicePdf(receipt) {
   return pdf.build();
 }
 
+// src/server/twofa.ts
+var import_crypto6 = __toESM(require("crypto"));
+var DIGITS = 6;
+var PERIOD = 30;
+function base32Encode(buffer) {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  let bits = 0;
+  let value = 0;
+  let out = "";
+  for (const byte of buffer) {
+    value = value << 8 | byte;
+    bits += 8;
+    while (bits >= 5) {
+      out += alphabet[value >>> bits - 5 & 31];
+      bits -= 5;
+    }
+  }
+  if (bits > 0) out += alphabet[value << 5 - bits & 31];
+  return out;
+}
+function base32Decode(input) {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  const clean = String(input || "").toUpperCase().replace(/[^A-Z2-7]/g, "");
+  let bits = 0;
+  let value = 0;
+  const bytes = [];
+  for (const ch of clean) {
+    const idx = alphabet.indexOf(ch);
+    if (idx < 0) continue;
+    value = value << 5 | idx;
+    bits += 5;
+    if (bits >= 8) {
+      bytes.push(value >>> bits - 8 & 255);
+      bits -= 8;
+    }
+  }
+  return Buffer.from(bytes);
+}
+function totpFor(secret, at = /* @__PURE__ */ new Date()) {
+  const counter = Math.floor(at.getTime() / 1e3 / PERIOD);
+  const buf = Buffer.alloc(8);
+  buf.writeUInt32BE(Math.floor(counter / 2 ** 32), 0);
+  buf.writeUInt32BE(counter % 2 ** 32, 4);
+  const hmac = import_crypto6.default.createHmac("sha1", base32Decode(secret)).update(buf).digest();
+  const offset = hmac[hmac.length - 1] & 15;
+  const code = (hmac[offset] & 127) << 24 | (hmac[offset + 1] & 255) << 16 | (hmac[offset + 2] & 255) << 8 | hmac[offset + 3] & 255;
+  return String(code % 10 ** DIGITS).padStart(DIGITS, "0");
+}
+function verifyTotp(secret, code, at = /* @__PURE__ */ new Date()) {
+  const given = String(code || "").replace(/\D/g, "");
+  if (given.length !== DIGITS) return false;
+  for (const drift of [-1, 0, 1]) {
+    const moment = new Date(at.getTime() + drift * PERIOD * 1e3);
+    if (totpFor(secret, moment) === given) return true;
+  }
+  return false;
+}
+async function ensureTwoFactorLayer() {
+  await executeSql(`
+    CREATE TABLE IF NOT EXISTS colony_two_factor (
+      society_id TEXT PRIMARY KEY,
+      secret TEXT NOT NULL,
+      enabled INTEGER DEFAULT 0,
+      confirmed_at TEXT,
+      last_used_counter INTEGER DEFAULT 0,
+      recovery_code TEXT,
+      updated_at TEXT
+    )
+  `);
+}
+async function twoFactorStatus(societyId) {
+  const rows = await querySql(`SELECT * FROM colony_two_factor WHERE society_id = ? LIMIT 1`, [societyId]);
+  const row = rows[0];
+  if (!row) return { enabled: false, pending: false, confirmed_at: null, recovery_code: null };
+  return {
+    enabled: Number(row.enabled) === 1,
+    pending: Number(row.enabled) !== 1,
+    confirmed_at: row.confirmed_at ? String(row.confirmed_at) : null,
+    recovery_code: row.recovery_code ? String(row.recovery_code) : null
+  };
+}
+async function beginTwoFactor(societyId, accountLabel) {
+  const secret = base32Encode(import_crypto6.default.randomBytes(20));
+  const recovery = `${import_crypto6.default.randomBytes(2).toString("hex").toUpperCase()}-${import_crypto6.default.randomBytes(2).toString("hex").toUpperCase()}`;
+  const label = encodeURIComponent(`SMARTAI:${accountLabel || societyId}`);
+  const url = `otpauth://totp/${label}?secret=${secret}&issuer=SMARTAI&algorithm=SHA1&digits=${DIGITS}&period=${PERIOD}`;
+  const existing = await querySql(`SELECT society_id FROM colony_two_factor WHERE society_id = ? LIMIT 1`, [societyId]);
+  if (existing[0]) {
+    await executeSql(
+      `UPDATE colony_two_factor SET secret = ?, enabled = 0, confirmed_at = NULL, recovery_code = ?, updated_at = ? WHERE society_id = ?`,
+      [secret, recovery, (/* @__PURE__ */ new Date()).toISOString(), societyId]
+    );
+  } else {
+    await executeSql(
+      `INSERT INTO colony_two_factor (society_id, secret, enabled, recovery_code, updated_at) VALUES (?, ?, 0, ?, ?)`,
+      [societyId, secret, recovery, (/* @__PURE__ */ new Date()).toISOString()]
+    );
+  }
+  return { secret, otpauth_url: url, recovery_code: recovery };
+}
+async function confirmTwoFactor(societyId, code) {
+  const rows = await querySql(`SELECT * FROM colony_two_factor WHERE society_id = ? LIMIT 1`, [societyId]);
+  const row = rows[0];
+  if (!row) return { ok: false, error: "start the setup first" };
+  if (!verifyTotp(String(row.secret), code)) return { ok: false, error: "that code does not match the authenticator" };
+  await executeSql(`UPDATE colony_two_factor SET enabled = 1, confirmed_at = ?, updated_at = ? WHERE society_id = ?`, [
+    (/* @__PURE__ */ new Date()).toISOString(),
+    (/* @__PURE__ */ new Date()).toISOString(),
+    societyId
+  ]);
+  return { ok: true };
+}
+async function disableTwoFactor(societyId, code) {
+  const rows = await querySql(`SELECT * FROM colony_two_factor WHERE society_id = ? LIMIT 1`, [societyId]);
+  const row = rows[0];
+  if (!row) return { ok: false, error: "two factor is not set up" };
+  const valid = verifyTotp(String(row.secret), code) || String(code || "").toUpperCase() === String(row.recovery_code || "");
+  if (!valid) return { ok: false, error: "a current code or the recovery code is required" };
+  await executeSql(`UPDATE colony_two_factor SET enabled = 0, updated_at = ? WHERE society_id = ?`, [
+    (/* @__PURE__ */ new Date()).toISOString(),
+    societyId
+  ]);
+  return { ok: true };
+}
+async function checkTwoFactor(societyId, code) {
+  const rows = await querySql(`SELECT * FROM colony_two_factor WHERE society_id = ? LIMIT 1`, [societyId]);
+  const row = rows[0];
+  if (!row || Number(row.enabled) !== 1) return { required: false, ok: true };
+  if (!code) return { required: true, ok: false, error: "TWO_FACTOR_REQUIRED" };
+  const secret = String(row.secret);
+  const now = /* @__PURE__ */ new Date();
+  const counter = Math.floor(now.getTime() / 1e3 / PERIOD);
+  if (verifyTotp(secret, code, now)) {
+    if (Number(row.last_used_counter || 0) === counter) {
+      return { required: true, ok: false, error: "TWO_FACTOR_REPLAYED" };
+    }
+    await executeSql(`UPDATE colony_two_factor SET last_used_counter = ? WHERE society_id = ?`, [counter, societyId]);
+    return { required: true, ok: true };
+  }
+  if (String(code || "").toUpperCase() === String(row.recovery_code || "")) {
+    await executeSql(`UPDATE colony_two_factor SET enabled = 0, updated_at = ? WHERE society_id = ?`, [
+      now.toISOString(),
+      societyId
+    ]);
+    return { required: true, ok: true };
+  }
+  return { required: true, ok: false, error: "TWO_FACTOR_WRONG" };
+}
+
 // src/server/alarms.ts
 async function ensureAlarmLayer() {
   await executeSql(`
@@ -3195,7 +3344,7 @@ async function sirenFor(societyId) {
 }
 
 // src/server/books.ts
-var import_crypto6 = __toESM(require("crypto"));
+var import_crypto7 = __toESM(require("crypto"));
 var import_fs2 = __toESM(require("fs"));
 var import_path2 = __toESM(require("path"));
 var DEFAULTS = {
@@ -3708,7 +3857,7 @@ async function recordOfflinePayment(input) {
   const unit = String(input.unit || "").toUpperCase();
   const method = String(input.method || "Cash");
   const reference = String(input.reference || "");
-  const id = `pay_${import_crypto6.default.randomBytes(6).toString("hex")}`;
+  const id = `pay_${import_crypto7.default.randomBytes(6).toString("hex")}`;
   let remaining = money(input.amount);
   const allocated = [];
   if (input.billId) {
@@ -3970,7 +4119,7 @@ async function importResidentsCsv(societyId, colonyCode, csv) {
       });
       continue;
     }
-    const residentId = `res_${import_crypto6.default.randomBytes(6).toString("hex")}`;
+    const residentId = `res_${import_crypto7.default.randomBytes(6).toString("hex")}`;
     await executeSql(
       `INSERT INTO residents (id, society_id, unit, block, owner_name, resident_type, phone, email, parking_slot, has_pets, status, area_sqft)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'active', ?)`,
@@ -4021,7 +4170,7 @@ async function logAdminAction(input) {
   await executeSql(
     `INSERT INTO admin_audit_log (id, society_id, actor, role, method, path, summary, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     [
-      `aud_${import_crypto6.default.randomBytes(6).toString("hex")}`,
+      `aud_${import_crypto7.default.randomBytes(6).toString("hex")}`,
       input.societyId,
       input.actor || "admin",
       input.role || "admin",
@@ -4300,7 +4449,7 @@ async function verifyGuardFace(societyId, guardId, capturedDataUrl) {
 }
 
 // src/server/devices.ts
-var import_crypto7 = __toESM(require("crypto"));
+var import_crypto8 = __toESM(require("crypto"));
 var import_net = __toESM(require("net"));
 var DEMO_SOCIETY_ID2 = "soc_nyc_indore";
 var F = (key, label, required = true, placeholder) => ({
@@ -4919,7 +5068,7 @@ function categoryLabel(category) {
   return CATEGORY_LABEL[category] || category;
 }
 function token() {
-  return import_crypto7.default.randomBytes(12).toString("hex");
+  return import_crypto8.default.randomBytes(12).toString("hex");
 }
 function nowIso() {
   return (/* @__PURE__ */ new Date()).toISOString().slice(0, 19).replace("T", " ");
@@ -4928,7 +5077,7 @@ async function logEvent(societyId, deviceId, kind, summary, payload) {
   await executeSql(
     `INSERT INTO iot_device_events (id, society_id, device_id, kind, summary, payload_json)
      VALUES (?, ?, ?, ?, ?, ?)`,
-    [`evt_${import_crypto7.default.randomBytes(8).toString("hex")}`, societyId, deviceId, kind, summary, JSON.stringify(payload ?? {})]
+    [`evt_${import_crypto8.default.randomBytes(8).toString("hex")}`, societyId, deviceId, kind, summary, JSON.stringify(payload ?? {})]
   );
 }
 async function listDevices(societyId) {
@@ -5068,7 +5217,7 @@ async function createDevice(societyId, input) {
   if (entry.transport !== "inbound" && !host && !input.endpoint_url) {
     throw new Error(`${entry.brand} ${entry.model} needs a host or endpoint to connect to`);
   }
-  const id = `dev_${import_crypto7.default.randomBytes(6).toString("hex")}`;
+  const id = `dev_${import_crypto8.default.randomBytes(6).toString("hex")}`;
   const ingest = token();
   const mode = String(input.mode || (societyId === DEMO_SOCIETY_ID2 ? "simulated" : "live"));
   const status = mode === "simulated" ? "ONLINE" : "PAIRING";
@@ -5422,7 +5571,7 @@ async function ingestDevicePayload(ingestToken, payload, sourceHint) {
          master_photo_url, match_score, status, verification_notes, verified_at, operator_type)
        VALUES (?, ?, ?, ?, ?, ?, ?, 'VERIFIED', ?, ?, 'BIOMETRIC_TERMINAL_PUSH')`,
       [
-        `bio_${import_crypto7.default.randomBytes(6).toString("hex")}`,
+        `bio_${import_crypto8.default.randomBytes(6).toString("hex")}`,
         societyId,
         String(body.user_id || body.employee_no || body.pin),
         String(body.name || body.guard_name || "Biometric punch"),
@@ -5486,7 +5635,7 @@ async function ensureDemoDevices() {
   for (const item of DEMO_DEVICES) {
     const entry = DEVICE_CATALOG.find((row) => row.catalogId === item.catalogId);
     if (!entry) continue;
-    const id = `dev_${import_crypto7.default.randomBytes(6).toString("hex")}`;
+    const id = `dev_${import_crypto8.default.randomBytes(6).toString("hex")}`;
     await executeSql(
       `INSERT INTO iot_devices (id, society_id, name, category, brand, model, catalog_id, protocol, transport,
         host, port, serial_number, location, zone, linked_entity, mode, status, ingest_token, firmware,
@@ -5551,7 +5700,7 @@ async function ensureColonyDevices() {
         latency_ms, last_seen)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'simulated', ?, ?, ?, ?, ?)`,
       [
-        `dev_${import_crypto7.default.randomBytes(6).toString("hex")}`,
+        `dev_${import_crypto8.default.randomBytes(6).toString("hex")}`,
         PALM_GREENS_SOCIETY_ID,
         item.name,
         entry.category,
@@ -5654,6 +5803,7 @@ async function initDatabase() {
     await ensurePaymentLayer();
     await ensureBooksLayer();
     await ensureAlarmLayer();
+    await ensureTwoFactorLayer();
     console.log("[smartaisociety] Database ready (colony + device fabric + issued IDs active)");
   } catch (err) {
     console.error("[smartaisociety] Database init failed, starting in degraded mode:", err);
@@ -6449,6 +6599,47 @@ app.post("/api/society-panel/bills", async (req, res) => {
     res.status(500).json({ error: String(err) });
   }
 });
+app.get("/api/security/2fa", async (req, res) => {
+  try {
+    res.json(await twoFactorStatus(societyOf(req)));
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+app.post("/api/security/2fa/setup", async (req, res) => {
+  try {
+    const societyId = societyOf(req);
+    const rows = await querySql(`SELECT admin_name, admin_email, name FROM societies WHERE id = ? LIMIT 1`, [societyId]);
+    const label = String(rows[0]?.admin_email || rows[0]?.admin_name || rows[0]?.name || societyId);
+    const out = await beginTwoFactor(societyId, label);
+    await logAdminAction({ societyId, method: "POST", path: "/api/security/2fa/setup", summary: "two factor secret generated" });
+    res.json({ success: true, ...out });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+app.post("/api/security/2fa/confirm", async (req, res) => {
+  try {
+    const societyId = societyOf(req);
+    const out = await confirmTwoFactor(societyId, String(req.body?.code || ""));
+    if (!out.ok) return res.status(400).json({ error: out.error });
+    await logAdminAction({ societyId, method: "POST", path: "/api/security/2fa/confirm", summary: "two factor switched on" });
+    res.json({ success: true, ...await twoFactorStatus(societyId) });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+app.post("/api/security/2fa/disable", async (req, res) => {
+  try {
+    const societyId = societyOf(req);
+    const out = await disableTwoFactor(societyId, String(req.body?.code || ""));
+    if (!out.ok) return res.status(400).json({ error: out.error });
+    await logAdminAction({ societyId, method: "POST", path: "/api/security/2fa/disable", summary: "two factor switched off" });
+    res.json({ success: true, ...await twoFactorStatus(societyId) });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
 app.get("/api/alarms/board", async (req, res) => {
   try {
     const societyId = societyOf(req);
@@ -6989,6 +7180,15 @@ app.post("/api/auth/login", async (req, res) => {
       return res.status(400).json({ error: "Role and identifier are required" });
     }
     const societyId = societyOf(req);
+    if (role === "society_panel" || role === "admin" || role === "society_admin") {
+      const second = await checkTwoFactor(societyId, String(req.body?.code || req.body?.totp || ""));
+      if (second.required && !second.ok) {
+        return res.status(401).json({
+          error: second.error,
+          message: second.error === "TWO_FACTOR_REQUIRED" ? "Enter the 6-digit code from your authenticator app." : second.error === "TWO_FACTOR_REPLAYED" ? "That code was already used. Wait for the next one." : "That code does not match the authenticator for this society."
+        });
+      }
+    }
     const users = await querySql(
       `SELECT * FROM portal_users WHERE society_id = ? AND role = ? AND (
         LOWER(email) = LOWER(?) OR 

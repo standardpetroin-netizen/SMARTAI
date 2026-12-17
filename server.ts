@@ -48,6 +48,14 @@ import {
   receiptsForSociety,
 } from './src/server/payments.js';
 import {
+  ensureTwoFactorLayer,
+  twoFactorStatus,
+  beginTwoFactor,
+  confirmTwoFactor,
+  disableTwoFactor,
+  checkTwoFactor,
+} from './src/server/twofa.js';
+import {
   ensureAlarmLayer,
   alarmSettings,
   saveAlarmSettings,
@@ -229,6 +237,7 @@ async function initDatabase(): Promise<void> {
     await ensurePaymentLayer();
     await ensureBooksLayer();
     await ensureAlarmLayer();
+    await ensureTwoFactorLayer();
     console.log('[smartaisociety] Database ready (colony + device fabric + issued IDs active)');
   } catch (err) {
     console.error('[smartaisociety] Database init failed, starting in degraded mode:', err);
@@ -1193,6 +1202,55 @@ app.post('/api/society-panel/bills', async (req: Request, res: Response) => {
    acknowledge; silence past the deadline goes to the committee and then to the whole colony.
    ========================================================================= */
 
+/* =========================================================================
+   Two factor for the admin login — the account that can open every gate.
+   ========================================================================= */
+
+app.get('/api/security/2fa', async (req: Request, res: Response) => {
+  try {
+    res.json(await twoFactorStatus(societyOf(req)));
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/security/2fa/setup', async (req: Request, res: Response) => {
+  try {
+    const societyId = societyOf(req);
+    const rows = await querySql(`SELECT admin_name, admin_email, name FROM societies WHERE id = ? LIMIT 1`, [societyId]);
+    const label = String(rows[0]?.admin_email || rows[0]?.admin_name || rows[0]?.name || societyId);
+    const out = await beginTwoFactor(societyId, label);
+    await logAdminAction({ societyId, method: 'POST', path: '/api/security/2fa/setup', summary: 'two factor secret generated' });
+    res.json({ success: true, ...out });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/security/2fa/confirm', async (req: Request, res: Response) => {
+  try {
+    const societyId = societyOf(req);
+    const out = await confirmTwoFactor(societyId, String(req.body?.code || ''));
+    if (!out.ok) return res.status(400).json({ error: out.error });
+    await logAdminAction({ societyId, method: 'POST', path: '/api/security/2fa/confirm', summary: 'two factor switched on' });
+    res.json({ success: true, ...(await twoFactorStatus(societyId)) });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/security/2fa/disable', async (req: Request, res: Response) => {
+  try {
+    const societyId = societyOf(req);
+    const out = await disableTwoFactor(societyId, String(req.body?.code || ''));
+    if (!out.ok) return res.status(400).json({ error: out.error });
+    await logAdminAction({ societyId, method: 'POST', path: '/api/security/2fa/disable', summary: 'two factor switched off' });
+    res.json({ success: true, ...(await twoFactorStatus(societyId)) });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
 app.get('/api/alarms/board', async (req: Request, res: Response) => {
   try {
     const societyId = societyOf(req);
@@ -1765,7 +1823,23 @@ app.post('/api/auth/login', async (req: Request, res: Response) => {
     }
 
     const societyId = societyOf(req);
-    
+
+    // Two factor, when the colony has switched it on, guards the committee login.
+    if (role === 'society_panel' || role === 'admin' || role === 'society_admin') {
+      const second = await checkTwoFactor(societyId, String(req.body?.code || req.body?.totp || ''));
+      if (second.required && !second.ok) {
+        return res.status(401).json({
+          error: second.error,
+          message:
+            second.error === 'TWO_FACTOR_REQUIRED'
+              ? 'Enter the 6-digit code from your authenticator app.'
+              : second.error === 'TWO_FACTOR_REPLAYED'
+              ? 'That code was already used. Wait for the next one.'
+              : 'That code does not match the authenticator for this society.',
+        });
+      }
+    }
+
     // Query portal_users by email, phone, unit, or badge_number
     const users = await querySql(
       `SELECT * FROM portal_users WHERE society_id = ? AND role = ? AND (

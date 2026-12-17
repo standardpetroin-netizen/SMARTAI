@@ -23,6 +23,8 @@ export interface LoginCredentials {
   identifier: string; // email, phone, unit (e.g. A-101), badgeNumber, or admin id
   password?: string;
   gateId?: string;
+  /** 6-digit authenticator code, only needed when the colony has two factor on. */
+  code?: string;
 }
 
 export interface SignupPayload {

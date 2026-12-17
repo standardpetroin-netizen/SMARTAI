@@ -1358,6 +1358,9 @@ export const SocietyPanel: React.FC = () => {
               </div>
             )}
           </div>
+          {/* Two factor for the committee login */}
+          <TwoFactorCard societyId={societyConfig.id} showToast={showToast} />
+
           {/* Quick Shift Management Banner */}
           <div className="bg-gradient-to-r from-indigo-600 to-blue-700 rounded-3xl p-5 text-white shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4 border border-indigo-500/30">
             <div className="flex items-center gap-3">
@@ -2574,6 +2577,173 @@ export const SocietyPanel: React.FC = () => {
               </div>
             </form>
           </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+
+/**
+ * Two factor for the account that can open every gate. Shows the otpauth secret once, asks for a
+ * code from the authenticator app, and only then does the committee login start asking for it.
+ */
+const TwoFactorCard: React.FC<{
+  societyId: string;
+  showToast: (title: string, body: string, type?: 'info' | 'success' | 'alert' | 'warning') => void;
+}> = ({ societyId, showToast }) => {
+  const [status, setStatus] = useState<{ enabled: boolean; pending: boolean; confirmed_at: string | null; recovery_code: string | null } | null>(null);
+  const [setup, setSetup] = useState<{ secret: string; otpauth_url: string; recovery_code: string } | null>(null);
+  const [code, setCode] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const load = React.useCallback(async () => {
+    try {
+      const res = await fetch(`/api/security/2fa?society_id=${encodeURIComponent(societyId)}`);
+      if (res.ok) setStatus(await res.json());
+    } catch {
+      // leave the card empty rather than blocking the panel
+    }
+  }, [societyId]);
+
+  React.useEffect(() => {
+    void load();
+  }, [load]);
+
+  const start = async () => {
+    setBusy(true);
+    try {
+      const res = await fetch(`/api/security/2fa/setup?society_id=${encodeURIComponent(societyId)}`, { method: 'POST' });
+      const data = await res.json();
+      if (res.ok) setSetup(data);
+      else showToast('Could not start setup', String(data?.error || ''), 'warning');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const confirm = async () => {
+    setBusy(true);
+    try {
+      const res = await fetch(`/api/security/2fa/confirm?society_id=${encodeURIComponent(societyId)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        setStatus(data);
+        setSetup(null);
+        setCode('');
+        showToast('Two factor is on', 'The committee login now asks for the authenticator code.', 'success');
+      } else {
+        showToast('Code did not match', String(data?.error || ''), 'warning');
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const disable = async () => {
+    setBusy(true);
+    try {
+      const res = await fetch(`/api/security/2fa/disable?society_id=${encodeURIComponent(societyId)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        setStatus(data);
+        setCode('');
+        showToast('Two factor is off', 'A single admin code is the only door again.', 'info');
+      } else {
+        showToast('Could not switch it off', String(data?.error || ''), 'warning');
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="bg-white rounded-3xl border border-slate-200/80 p-5 shadow-xs">
+      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+        <div>
+          <h3 className="text-sm font-black text-slate-900 flex items-center gap-2">
+            <ShieldCheck className="w-4 h-4 text-slate-700" /> Two factor on the committee login
+          </h3>
+          <p className="text-xs text-slate-500 mt-0.5">
+            This is the account that can open every gate and read the treasury. Add a 6-digit code from Google
+            Authenticator, Authy or Microsoft Authenticator.
+          </p>
+        </div>
+        <span
+          className={`text-[10px] font-mono font-bold px-2.5 py-1 rounded-full ${
+            status?.enabled ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-600'
+          }`}
+        >
+          {status?.enabled ? 'ON' : 'OFF'}
+        </span>
+      </div>
+
+      {!status?.enabled && !setup && (
+        <button
+          onClick={start}
+          disabled={busy}
+          className="mt-3 px-3.5 py-2 bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-bold rounded-xl cursor-pointer"
+        >
+          {busy ? 'Starting…' : 'Set up two factor'}
+        </button>
+      )}
+
+      {setup && (
+        <div className="mt-3 space-y-2">
+          <p className="text-[11px] text-slate-600">
+            Add this secret to your authenticator app (or paste the link), then type the 6-digit code it shows.
+          </p>
+          <code className="block text-[11px] font-mono bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 break-all">
+            {setup.secret}
+          </code>
+          <code className="block text-[10px] font-mono text-slate-500 break-all">{setup.otpauth_url}</code>
+          <p className="text-[11px] text-slate-600">
+            Recovery code, keep it offline: <b className="font-mono">{setup.recovery_code}</b>
+          </p>
+          <div className="flex gap-2">
+            <input
+              value={code}
+              onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+              placeholder="123456"
+              className="w-28 px-3 py-2 text-xs font-mono tracking-widest rounded-xl border border-slate-200"
+            />
+            <button
+              onClick={confirm}
+              disabled={busy || code.length !== 6}
+              className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold rounded-xl cursor-pointer"
+            >
+              {busy ? 'Checking…' : 'Confirm and switch on'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {status?.enabled && (
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <input
+            value={code}
+            onChange={(e) => setCode(e.target.value.replace(/[^\w-]/g, '').slice(0, 9))}
+            placeholder="code or recovery"
+            className="w-36 px-3 py-2 text-xs font-mono rounded-xl border border-slate-200"
+          />
+          <button
+            onClick={disable}
+            disabled={busy || code.length < 6}
+            className="px-3 py-2 bg-slate-100 hover:bg-slate-200 disabled:opacity-50 text-slate-700 text-xs font-bold rounded-xl cursor-pointer"
+          >
+            Switch off
+          </button>
+          <span className="text-[10px] text-slate-400">
+            {status.confirmed_at ? `since ${status.confirmed_at.slice(0, 10)}` : ''}
+          </span>
         </div>
       )}
     </div>

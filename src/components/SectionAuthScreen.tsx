@@ -43,6 +43,8 @@ export const SectionAuthScreen: React.FC<SectionAuthScreenProps> = ({ role, onSu
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('password123');
   const [gateId, setGateId] = useState('Gate 01');
+  // The committee login can carry a second factor: the 6 digit code from an authenticator app.
+  const [totpCode, setTotpCode] = useState('');
 
   // Sign Up Form States
   const [signupName, setSignupName] = useState('');
@@ -152,6 +154,7 @@ export const SectionAuthScreen: React.FC<SectionAuthScreenProps> = ({ role, onSu
         role,
         identifier: idToUse,
         password: password || config.demoPreset.password,
+        code: totpCode.trim() || undefined,
         gateId: role === 'guard' ? gateId : undefined
       });
       showToast(`Welcome back, ${user.name}!`, `Authenticated for ${config.title}.`, 'success');
@@ -350,6 +353,22 @@ export const SectionAuthScreen: React.FC<SectionAuthScreenProps> = ({ role, onSu
                   </button>
                 </div>
               </div>
+
+              {role === 'society_panel' && (
+                <div>
+                  <label className="block text-[10px] font-mono font-bold text-slate-500 uppercase tracking-wider mb-1.5">
+                    Authenticator code (only if two factor is on)
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={totpCode}
+                    onChange={(e) => setTotpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                    placeholder="123456"
+                    className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-sm font-mono tracking-[0.3em] text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-500/30"
+                  />
+                </div>
+              )}
 
               <button
                 type="submit"
