@@ -45,15 +45,20 @@ class _ColonyGateScreenState extends State<ColonyGateScreen> {
     _codeController.text = colonyParam.toUpperCase();
 
     // Residents get their own share link: ?colony=CODE&role=resident
+    // OWNER 17 Dec: three kinds of people, three doors. A guard share link opens the gate
+    // console, a resident link opens the resident portal, and only the admin asks for the
+    // society access code.
     final roleParam = (params['role'] ?? params['as'] ?? '').toLowerCase();
-    if (roleParam == 'resident' || roleParam == 'viewer' || roleParam == 'guard') {
-      _role = 'viewer';
+    if (roleParam == 'guard' || roleParam == 'security') {
+      _role = 'guard';
+    } else if (roleParam == 'resident' || roleParam == 'viewer' || roleParam == 'owner' || roleParam == 'tenant') {
+      _role = 'resident';
     }
 
     final codeParam = (params['code'] ?? '').trim();
     await _lookup();
     if (!mounted) return;
-    if (_role == 'viewer') {
+    if (_role != 'admin') {
       await _unlock();
       return;
     }
@@ -123,6 +128,13 @@ class _ColonyGateScreenState extends State<ColonyGateScreen> {
       await ColonySession.save(info, '${result['token'] ?? ''}', userRole: '${result['role'] ?? _role}');
       if (!mounted) return;
       setState(() => _busy = false);
+      // OWNER 17 Dec: "resident ke paas resident ka hota hai" - a resident token has to say
+      // WHICH flat, or every flat's dues would be readable by every resident. The flat is
+      // proved against the phone the society already has on file.
+      if (ColonySession.isResident && ColonySession.unit.isEmpty) {
+        await _linkFlat();
+      }
+      if (!mounted) return;
       widget.onUnlocked();
     } on ApiException catch (err) {
       setState(() {
@@ -130,6 +142,70 @@ class _ColonyGateScreenState extends State<ColonyGateScreen> {
         _error = err.status == 401 ? 'gate.err_code_wrong'.tr : err.message;
       });
     }
+  }
+
+  /// One-time link between this device and the resident's own flat.
+  Future<void> _linkFlat() async {
+    final unitCtrl = TextEditingController();
+    final phoneCtrl = TextEditingController();
+    bool busy = false;
+    String? err;
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) => AlertDialog(
+          backgroundColor: AppColors.surface,
+          title: Text('gate.link_title'.tr),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('gate.link_sub'.tr, style: AppText.bodyStyle.copyWith(color: AppColors.muted)),
+              const SizedBox(height: 12),
+              TextField(
+                controller: unitCtrl,
+                textCapitalization: TextCapitalization.characters,
+                decoration: InputDecoration(labelText: 'gate.link_unit'.tr),
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: phoneCtrl,
+                keyboardType: TextInputType.phone,
+                decoration: InputDecoration(labelText: 'gate.link_phone'.tr),
+              ),
+              if (err != null) ...[
+                const SizedBox(height: 10),
+                Text(err!, style: const TextStyle(color: AppColors.red, fontSize: 12)),
+              ],
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: busy ? null : () => Navigator.of(ctx).pop(),
+              child: Text('gate.link_skip'.tr),
+            ),
+            ElevatedButton(
+              onPressed: busy
+                  ? null
+                  : () async {
+                      setLocal(() { busy = true; err = null; });
+                      try {
+                        final res = await Api.bindResidentFlat(unitCtrl.text.trim(), phoneCtrl.text.trim());
+                        await ColonySession.bindUnit('${res['unit'] ?? ''}'.toUpperCase(), '${res['token'] ?? ''}');
+                        if (ctx.mounted) Navigator.of(ctx).pop();
+                      } on ApiException catch (e) {
+                        setLocal(() { busy = false; err = e.message; });
+                      }
+                    },
+              child: Text('gate.link_save'.tr),
+            ),
+          ],
+        ),
+      ),
+    );
+    unitCtrl.dispose();
+    phoneCtrl.dispose();
   }
 
   void _useColony(String code) {
@@ -360,14 +436,24 @@ class _ColonyGateScreenState extends State<ColonyGateScreen> {
                 onTap: _busy ? null : () => setState(() => _role = 'admin'),
               ),
             ),
-            const SizedBox(width: 10),
+            const SizedBox(width: 8),
             Expanded(
               child: _RoleTile(
-                selected: _role == 'viewer',
-                icon: Icons.visibility_rounded,
+                selected: _role == 'guard',
+                icon: Icons.shield_rounded,
+                title: 'gate.role_guard'.tr,
+                subtitle: 'gate.role_guard_sub'.tr,
+                onTap: _busy ? null : () => setState(() => _role = 'guard'),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: _RoleTile(
+                selected: _role == 'resident',
+                icon: Icons.apartment_rounded,
                 title: 'gate.role_resident'.tr,
                 subtitle: 'gate.role_resident_sub'.tr,
-                onTap: _busy ? null : () => setState(() => _role = 'viewer'),
+                onTap: _busy ? null : () => setState(() => _role = 'resident'),
               ),
             ),
           ],

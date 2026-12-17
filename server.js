@@ -1167,23 +1167,47 @@ var import_crypto2 = __toESM(require("crypto"));
 
 // src/server/authority.ts
 var import_crypto = __toESM(require("crypto"));
-var TOKEN_SECRET = process.env.COLONY_TOKEN_SECRET || "smartaisociety-colony-ledger-v1";
-function digest(societyId, role, accessCode) {
-  return import_crypto.default.createHash("sha256").update(`${societyId}:${role}:${accessCode}:${TOKEN_SECRET}`).digest("hex").slice(0, 32);
+function normalizeRole(input) {
+  const raw = String(input || "").trim().toLowerCase();
+  if (raw === "viewer" || raw === "user" || raw === "tenant" || raw === "owner") return "resident";
+  if (raw === "guard" || raw === "security") return "guard";
+  if (raw === "admin" || raw === "committee") return "admin";
+  return "resident";
 }
-function issueColonyToken(societyId, role, accessCode) {
-  return `${societyId}.${role}.${digest(societyId, role, accessCode)}`;
+var TOKEN_SECRET = process.env.COLONY_TOKEN_SECRET || "smartaisociety-colony-ledger-v1";
+function digest(societyId, role, accessCode, unit = "") {
+  return import_crypto.default.createHash("sha256").update(`${societyId}:${role}:${unit}:${accessCode}:${TOKEN_SECRET}`).digest("hex").slice(0, 32);
+}
+function encodeUnit(unit) {
+  const clean = String(unit || "").trim().toUpperCase();
+  return clean ? Buffer.from(clean, "utf8").toString("base64url") : "";
+}
+function decodeUnit(encoded) {
+  try {
+    return encoded ? Buffer.from(encoded, "base64url").toString("utf8").trim().toUpperCase() : "";
+  } catch {
+    return "";
+  }
+}
+function issueColonyToken(societyId, role, accessCode, unit = "") {
+  const bound = role === "admin" ? "" : unit;
+  const unitPart = encodeUnit(bound);
+  const sig = digest(societyId, role, accessCode, String(bound || "").trim().toUpperCase());
+  return unitPart ? `${societyId}.${role}.${unitPart}.${sig}` : `${societyId}.${role}.${sig}`;
 }
 async function readColonyToken(token2) {
   const parts = String(token2 || "").split(".");
-  if (parts.length !== 3) return null;
-  const [societyId, role, sig] = parts;
-  if (role !== "admin" && role !== "viewer") return null;
+  if (parts.length !== 3 && parts.length !== 4) return null;
+  const [societyId, role, third, fourth] = parts;
+  if (role !== "admin" && role !== "guard" && role !== "resident" && role !== "viewer") return null;
+  const unitPart = parts.length === 4 ? third : "";
+  const sig = parts.length === 4 ? fourth : third;
+  const unit = parts.length === 4 ? decodeUnit(unitPart) : "";
   const rows = await querySql(`SELECT access_code FROM societies WHERE id = ? LIMIT 1`, [societyId]);
   const accessCode = String(rows[0]?.access_code || "");
   if (!accessCode) return null;
-  if (digest(societyId, role, accessCode) !== sig) return null;
-  return { societyId, role };
+  if (digest(societyId, role, accessCode, unit) !== sig) return null;
+  return { societyId, role: normalizeRole(role), unit };
 }
 function rawToken(req) {
   const header = req.headers["x-colony-token"];
@@ -1195,7 +1219,12 @@ async function roleOf(req) {
   const token2 = rawToken(req);
   if (!token2) return "admin";
   const claim = await readColonyToken(token2);
-  return claim ? claim.role : "viewer";
+  return claim ? claim.role : "resident";
+}
+async function claimOf(req) {
+  const token2 = rawToken(req);
+  if (!token2) return { societyId: "", role: "admin", unit: "" };
+  return readColonyToken(token2);
 }
 async function denyControl(req) {
   const role = await roleOf(req);
@@ -1811,7 +1840,7 @@ async function unlockColony(code, accessCode, role = "admin") {
   return {
     ok: true,
     society: colony,
-    role,
+    role: normalizeRole(role),
     token: issueColonyToken(String(colony.id), role, String(colony.access_code || ""))
   };
 }
@@ -2030,6 +2059,109 @@ async function activeAlarms(societyId) {
     `SELECT * FROM security_alerts WHERE society_id = ? AND status = 'ACTIVE' ORDER BY created_at DESC LIMIT 6`,
     [societyId]
   );
+}
+
+// src/server/permissions.ts
+var PUBLIC_PREFIXES = [
+  "health",
+  "ping",
+  "auth/",
+  "colonies/lookup",
+  "colonies/unlock",
+  "societies"
+];
+var RESIDENT = {
+  colony: { methods: ["GET"] },
+  notices: { methods: ["GET"] },
+  complaints: { methods: ["GET", "POST"] },
+  invoices: { methods: ["GET", "POST"] },
+  "facility-bookings": { methods: ["GET", "POST"] },
+  "visitor-invites": { methods: ["GET", "POST"] },
+  visitors: { methods: ["GET"] },
+  deliveries: { methods: ["GET"] },
+  "security/alerts": { methods: ["GET"] },
+  notifications: { methods: ["GET", "POST"] },
+  residents: { methods: ["GET"] },
+  guards: { methods: [] }
+};
+var GUARD = {
+  guard: { methods: ["GET", "POST", "PUT"] },
+  visitors: { methods: ["GET", "POST", "PUT"] },
+  "visitor-invites": { methods: ["GET", "POST"] },
+  deliveries: { methods: ["GET", "POST", "PUT"] },
+  "security/alerts": { methods: ["GET", "POST"] },
+  "security/incidents": { methods: ["GET", "POST"] },
+  cctv: { methods: ["GET"] },
+  notices: { methods: ["GET"] },
+  colony: { methods: ["GET"] },
+  notifications: { methods: ["GET", "POST"] },
+  residents: { methods: ["GET"] },
+  guards: { methods: ["GET"] },
+  "facility-bookings": { methods: ["GET"] }
+};
+var ROLE_TABLE = {
+  resident: RESIDENT,
+  guard: GUARD
+};
+function surfaceOf(path3) {
+  const clean = String(path3 || "").replace(/^\/?api\/?/, "").replace(/^\//, "");
+  const parts = clean.split("/");
+  const first = parts[0] || "";
+  const second = parts[1] || "";
+  if (first === "security" && second) return `security/${second}`;
+  if (first === "colonies" && second) return `colonies/${second}`;
+  return first;
+}
+function isPublicPath(path3) {
+  const clean = String(path3 || "").replace(/^\/?api\/?/, "").replace(/^\//, "");
+  return PUBLIC_PREFIXES.some((p) => clean === p.replace(/\/$/, "") || clean.startsWith(p));
+}
+var ROLE_EXTRA_PATHS = {
+  resident: ["residents/bind"]
+};
+function roleMayUse(role, path3, method) {
+  if (role === "admin") return true;
+  if (isPublicPath(path3)) return true;
+  const clean = String(path3 || "").replace(/^\/?api\/?/, "").replace(/^\//, "");
+  if ((ROLE_EXTRA_PATHS[role] || []).includes(clean)) return true;
+  const rule = ROLE_TABLE[role]?.[surfaceOf(path3)];
+  if (!rule) return false;
+  const verb = String(method || "GET").toUpperCase();
+  if (!(rule.methods.includes("*") || rule.methods.includes(verb))) return false;
+  const sub = String(path3 || "").replace(/^\/?api\/?/, "").split("/").slice(1).join("/");
+  if (rule.deny && rule.deny.some((d) => sub === d.replace(/^\//, ""))) return false;
+  return true;
+}
+function surfacesFor(role) {
+  if (role === "admin") return ["*"];
+  return Object.keys(ROLE_TABLE[role] || {});
+}
+var DENIAL = {
+  admin: "",
+  guard: "This is the gate console. The treasury, the resident directory, the site console and device control belong to the society admin.",
+  resident: "Your portal shows your flat, your dues, your visitors and your tickets. The guard console, the treasury and device control belong to the society admin."
+};
+async function colonyRoleGate(req, res, next) {
+  try {
+    const path3 = String(req.path || "");
+    if (isPublicPath(path3)) {
+      next();
+      return;
+    }
+    const role = await roleOf(req);
+    if (roleMayUse(role, path3, req.method)) {
+      next();
+      return;
+    }
+    res.status(403).json({
+      error: "ROLE_FORBIDDEN",
+      role,
+      surface: surfaceOf(path3),
+      message: DENIAL[role] || "This section is not open to your role."
+    });
+  } catch {
+    res.status(403).json({ error: "ROLE_UNVERIFIED", message: "Could not verify this device's role." });
+  }
 }
 
 // src/server/devices.ts
@@ -3328,6 +3460,17 @@ app.use("/api", (req, res, next) => {
   res.set("Vary", "x-colony-id, x-colony-token");
   next();
 });
+app.use("/api", colonyRoleGate);
+async function residentUnit(req) {
+  const claim = await claimOf(req);
+  if (!claim) return { restricted: true, unit: "", bindNeeded: true };
+  if (claim.role !== "resident") return { restricted: false, unit: "", bindNeeded: false };
+  return { restricted: true, unit: claim.unit, bindNeeded: !claim.unit };
+}
+var BIND_REQUIRED = {
+  error: "FLAT_BIND_REQUIRED",
+  message: "Link your flat first: enter the flat number and the phone number the society has on record."
+};
 function societyOf(req) {
   const query = req.query || {};
   const body = req.body && typeof req.body === "object" ? req.body : {};
@@ -3713,11 +3856,40 @@ app.get("/api/colonies/lookup", async (req, res) => {
     res.status(500).json({ error: String(err) });
   }
 });
+app.post("/api/residents/bind", async (req, res) => {
+  try {
+    const claim = await claimOf(req);
+    if (!claim || claim.role !== "resident") {
+      return res.status(403).json({ error: "RESIDENT_ONLY", message: "Only a resident can link a flat." });
+    }
+    const societyId = claim.societyId || societyOf(req);
+    const unit = String(req.body.unit || req.body.flat || "").trim().toUpperCase();
+    const phone = String(req.body.phone || "").replace(/\D/g, "").slice(-10);
+    if (!unit || phone.length !== 10) {
+      return res.status(400).json({ error: "UNIT_AND_PHONE_REQUIRED", message: "Flat number and the registered 10-digit phone are both needed." });
+    }
+    const rows = await querySql(
+      `SELECT unit, owner_name, phone FROM residents WHERE society_id = ? AND UPPER(unit) = ? LIMIT 1`,
+      [societyId, unit]
+    );
+    const row = rows[0];
+    const onFile = String(row?.phone || "").replace(/\D/g, "").slice(-10);
+    if (!row || !onFile || onFile !== phone) {
+      return res.status(401).json({ error: "FLAT_NOT_VERIFIED", message: "That flat and phone do not match the society record." });
+    }
+    const societies = await querySql(`SELECT access_code FROM societies WHERE id = ? LIMIT 1`, [societyId]);
+    const accessCode = String(societies[0]?.access_code || "");
+    const token2 = issueColonyToken(societyId, "resident", accessCode, unit);
+    res.json({ success: true, token: token2, role: "resident", unit, resident_name: String(row.owner_name || "") });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
 app.post("/api/colonies/unlock", async (req, res) => {
   try {
     const code = String(req.body.colony_code || req.body.code || "").trim();
     const accessCode = String(req.body.access_code || req.body.code_admin || "").trim();
-    const role = String(req.body.role || "admin").toLowerCase() === "viewer" ? "viewer" : "admin";
+    const role = normalizeRole(req.body.role || "admin");
     if (!code) {
       return res.status(400).json({ error: "colony_code is required" });
     }
@@ -3737,7 +3909,12 @@ app.post("/api/colonies/unlock", async (req, res) => {
         controlDevices: role === "admin",
         controlDrone: role === "admin",
         viewAlarms: true,
-        receiveNotifications: true
+        receiveNotifications: true,
+        gateConsole: role === "admin" || role === "guard",
+        residentPortal: role === "admin" || role === "resident",
+        treasury: role === "admin",
+        siteConsole: role === "admin",
+        surfaces: surfacesFor(result.role || role)
       },
       profile
     });
@@ -4349,12 +4526,15 @@ app.get("/api/residents", async (req, res) => {
 });
 app.get("/api/invoices", async (req, res) => {
   try {
+    const scope = await residentUnit(req);
+    if (scope.bindNeeded) return res.status(403).json(BIND_REQUIRED);
     const { unit, status } = req.query;
+    const unitFilter = scope.restricted ? scope.unit : unit ? String(unit) : "";
     let sql = `SELECT * FROM utility_invoices WHERE society_id = ?`;
     const params = [societyOf(req)];
-    if (unit) {
-      sql += ` AND unit = ?`;
-      params.push(String(unit));
+    if (unitFilter) {
+      sql += ` AND UPPER(unit) = ?`;
+      params.push(unitFilter);
     }
     if (status) {
       sql += ` AND status = ?`;
@@ -4399,12 +4579,15 @@ app.post("/api/invoices/pay", async (req, res) => {
 });
 app.get("/api/deliveries", async (req, res) => {
   try {
+    const scope = await residentUnit(req);
+    if (scope.bindNeeded) return res.status(403).json(BIND_REQUIRED);
     const { unit } = req.query;
+    const unitFilter = scope.restricted ? scope.unit : unit ? String(unit) : "";
     let sql = `SELECT * FROM deliveries WHERE society_id = ?`;
     const params = [societyOf(req)];
-    if (unit) {
-      sql += ` AND unit = ?`;
-      params.push(String(unit));
+    if (unitFilter) {
+      sql += ` AND UPPER(unit) = ?`;
+      params.push(unitFilter);
     }
     sql += ` ORDER BY created_at DESC`;
     const list = await querySql(sql, params);
@@ -4449,7 +4632,12 @@ app.put("/api/deliveries/:id/admit", async (req, res) => {
 });
 app.get("/api/visitors", async (req, res) => {
   try {
-    const visitors = await querySql(
+    const scope = await residentUnit(req);
+    if (scope.bindNeeded) return res.status(403).json(BIND_REQUIRED);
+    const visitors = scope.restricted ? await querySql(
+      `SELECT * FROM premises_visitors WHERE society_id = ? AND UPPER(unit) = ? ORDER BY entry_time DESC`,
+      [societyOf(req), scope.unit]
+    ) : await querySql(
       `SELECT * FROM premises_visitors WHERE society_id = ? ORDER BY entry_time DESC`,
       [societyOf(req)]
     );
@@ -4600,12 +4788,15 @@ app.post("/api/water/pumps/toggle", async (req, res) => {
 });
 app.get("/api/complaints", async (req, res) => {
   try {
+    const scope = await residentUnit(req);
+    if (scope.bindNeeded) return res.status(403).json(BIND_REQUIRED);
     const { unit, status } = req.query;
+    const unitFilter = scope.restricted ? scope.unit : unit ? String(unit) : "";
     let sql = `SELECT * FROM complaints WHERE society_id = ?`;
     const params = [societyOf(req)];
-    if (unit) {
-      sql += ` AND unit = ?`;
-      params.push(String(unit));
+    if (unitFilter) {
+      sql += ` AND UPPER(unit) = ?`;
+      params.push(unitFilter);
     }
     if (status) {
       sql += ` AND status = ?`;
@@ -4702,12 +4893,15 @@ app.delete("/api/notices/:id", async (req, res) => {
 });
 app.get("/api/facility-bookings", async (req, res) => {
   try {
+    const scope = await residentUnit(req);
+    if (scope.bindNeeded) return res.status(403).json(BIND_REQUIRED);
     const { unit } = req.query;
+    const unitFilter = scope.restricted ? scope.unit : unit ? String(unit) : "";
     let sql = `SELECT * FROM facility_bookings WHERE society_id = ?`;
     const params = [societyOf(req)];
-    if (unit) {
-      sql += ` AND unit = ?`;
-      params.push(String(unit));
+    if (unitFilter) {
+      sql += ` AND UPPER(unit) = ?`;
+      params.push(unitFilter);
     }
     sql += ` ORDER BY booking_date DESC`;
     const bookings = await querySql(sql, params);

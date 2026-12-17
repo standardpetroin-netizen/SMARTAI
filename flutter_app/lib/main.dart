@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 
 import 'l10n/l10n.dart';
+import 'services/session.dart';
 
 import 'screens/cctv_screen.dart';
 import 'screens/devices_screen.dart';
@@ -103,25 +104,32 @@ class _SmartAiSocietyAppState extends State<SmartAiSocietyApp> {
         GlobalCupertinoLocalizations.delegate,
       ],
       initialRoute: '/',
+      // OWNER 17 Dec: the role decides which screens exist for this device. A guard share
+      // link opens the gate console, a resident link opens the resident portal, and an admin
+      // link opens everything. Anything else falls back to the launcher, never to a screen.
       routes: {
         '/': (_) => SplashScreen(onResolved: _afterSplash),
         '/language': (_) => LanguagePickerScreen(onDone: _continueOnboarding),
         '/colony': (_) => ColonyGateScreen(onUnlocked: _afterUnlock),
         '/home': (_) => const LauncherScreen(),
-        '/resident': (_) => const ResidentScreen(),
-        '/gate': (_) => const GateTerminalScreen(),
-        '/drone': (_) => const DroneCommandScreen(),
-        '/water': (_) => const WaterOpsScreen(),
-        '/committee': (_) => const SocietyAdminScreen(),
-        '/master': (_) => const SiteAdminScreen(),
-        '/cctv': (_) => const CctvScreen(),
-        '/devices': (_) => const DevicesScreen(),
-        '/devices/add': (_) => const DevicesScreen(autoAdd: true),
+        '/resident': (_) => _roleRoute('resident', const ResidentScreen()),
+        '/gate': (_) => _roleRoute('gate', const GateTerminalScreen()),
+        '/drone': (_) => _roleRoute('drone', const DroneCommandScreen()),
+        '/water': (_) => _roleRoute('water', const WaterOpsScreen()),
+        '/committee': (_) => _roleRoute('committee', const SocietyAdminScreen()),
+        '/master': (_) => _roleRoute('master', const SiteAdminScreen()),
+        '/cctv': (_) => _roleRoute('cctv', const CctvScreen()),
+        '/devices': (_) => _roleRoute('devices', const DevicesScreen()),
+        '/devices/add': (_) => _roleRoute('devices', const DevicesScreen(autoAdd: true)),
       },
       ),
     );
   }
 }
+
+/// A screen the signed-in role may not open is replaced by the launcher.
+Widget _roleRoute(String moduleId, Widget screen) =>
+    ColonySession.canOpen(moduleId) ? screen : const LauncherScreen();
 
 /// Lets the app be dragged with a mouse on web as well as touch.
 class _AppScrollBehavior extends MaterialScrollBehavior {

@@ -9,7 +9,7 @@
  */
 import crypto from 'crypto';
 import { querySql, executeSql } from './db.js';
-import { issueColonyToken } from './authority.js';
+import { issueColonyToken, normalizeRole, ColonyRole, WireRole } from './authority.js';
 
 export const DEMO_SOCIETY_ID = 'soc_nyc_indore';
 export const DEMO_COLONY_CODE = 'NYC-INDORE';
@@ -619,16 +619,16 @@ export async function lookupColony(code: string): Promise<ColonyRow | null> {
 export async function unlockColony(
   code: string,
   accessCode: string,
-  role: 'admin' | 'viewer' = 'admin'
-): Promise<{ ok: boolean; society?: ColonyRow; token?: string; role?: 'admin' | 'viewer'; error?: string }> {
+  role: WireRole = 'admin'
+): Promise<{ ok: boolean; society?: ColonyRow; token?: string; role?: ColonyRole; error?: string }> {
   const colony = await lookupColony(code);
   if (!colony) return { ok: false, error: 'COLONY_NOT_FOUND' };
   const expected = String(colony.access_code || '').trim().toUpperCase();
   const given = String(accessCode || '').trim().toUpperCase();
 
-  // The admin code is the only secret. Residents and guards join with the
-  // colony code alone and get a view-only token: they see every result, alarm
-  // and notification, but they can never move the colony's hardware.
+  // OWNER 17 Dec: the admin code is the only secret. A guard and a resident join with the
+  // colony code alone, and the token they get now names THEIR role, so the server can hold
+  // each device to its own features instead of handing everyone the admin's reach.
   if (role === 'admin' && (!expected || expected !== given)) {
     return { ok: false, error: 'INVALID_ACCESS_CODE' };
   }
@@ -636,7 +636,7 @@ export async function unlockColony(
   return {
     ok: true,
     society: colony,
-    role,
+    role: normalizeRole(role),
     token: issueColonyToken(String(colony.id), role, String(colony.access_code || '')),
   };
 }

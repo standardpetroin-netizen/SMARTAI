@@ -71,17 +71,43 @@ class ColonySession {
   static const _kLogo = 'colony_logo';
   static const _kToken = 'colony_token';
   static const _kUserRole = 'colony_user_role';
+  static const _kUnit = 'colony_unit';
 
   static final ValueNotifier<ColonyInfo?> colony = ValueNotifier<ColonyInfo?>(null);
   static String token = '';
 
-  /// 'admin' holds the society's access code and may move hardware.
-  /// 'viewer' is a resident or guard: same live results, alarms and
-  /// notifications, but every control stays with the admin.
+  /// OWNER 17 Dec: three roles, three sets of features.
+  /// 'admin'  - the society admin: everything, including hardware and the treasury.
+  /// 'guard'  - the gate console: visitors, deliveries, checkpoints, alarms, cameras.
+  /// 'resident' - their own flat: dues, visitors, tickets, notices, amenities.
   static String role = 'admin';
 
+  /// The flat a resident is bound to ('' until they link it).
+  static String unit = '';
+
   static bool get isAdmin => role == 'admin';
+  static bool get isGuard => role == 'guard';
+  static bool get isResident => role == 'resident';
   static bool get isViewer => !isAdmin;
+
+  /// The only screens this device may open. A deep link to anything else is refused.
+  static const Map<String, List<String>> _allowed = {
+    'admin': ['resident', 'gate', 'drone', 'water', 'cctv', 'devices', 'committee', 'master'],
+    'guard': ['gate', 'cctv'],
+    'resident': ['resident'],
+  };
+
+  static bool canOpen(String moduleId) => (_allowed[role] ?? const ['resident']).contains(moduleId);
+
+  static List<String> get modules => _allowed[role] ?? const ['resident'];
+
+  static Future<void> bindUnit(String flat, String freshToken) async {
+    unit = flat;
+    if (freshToken.isNotEmpty) token = freshToken;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_kUnit, unit);
+    if (freshToken.isNotEmpty) await prefs.setString(_kToken, freshToken);
+  }
 
   static bool get isUnlocked => colony.value != null && token.isNotEmpty;
 
@@ -91,6 +117,7 @@ class ColonySession {
     if (id == null || id.isEmpty) return;
     token = prefs.getString(_kToken) ?? '';
     role = prefs.getString(_kUserRole) ?? 'admin';
+    unit = prefs.getString(_kUnit) ?? '';
     colony.value = ColonyInfo(
       id: id,
       name: prefs.getString(_kName) ?? id,
@@ -106,9 +133,10 @@ class ColonySession {
     );
   }
 
-  static Future<void> save(ColonyInfo info, String sessionToken, {String userRole = 'admin'}) async {
+  static Future<void> save(ColonyInfo info, String sessionToken, {String userRole = 'admin', String flat = ''}) async {
     token = sessionToken;
     role = userRole;
+    unit = flat;
     colony.value = info;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_kId, info.id);
@@ -124,6 +152,7 @@ class ColonySession {
     await prefs.setString(_kLogo, info.logoUrl);
     await prefs.setString(_kToken, sessionToken);
     await prefs.setString(_kUserRole, userRole);
+    await prefs.setString(_kUnit, flat);
   }
 
   /// Updates the branding of the unlocked colony without a re-login.
@@ -155,6 +184,7 @@ class ColonySession {
     colony.value = null;
     final prefs = await SharedPreferences.getInstance();
     role = 'admin';
+    unit = '';
     for (final key in [_kId, _kName, _kCode, _kCity, _kEmblem, _kTagline, _kAdmin, _kRole, _kReg, _kLogo, _kToken, _kUserRole]) {
       await prefs.remove(key);
     }

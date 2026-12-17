@@ -4,6 +4,7 @@ import 'package:intl/intl.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import '../services/api_service.dart';
+import '../services/session.dart';
 import '../l10n/l10n.dart';
 import '../theme.dart';
 import '../widgets/kit.dart';
@@ -19,7 +20,11 @@ class _ResidentScreenState extends State<ResidentScreen> {
   static const _tabs = ['Bills', 'Gate & Deliveries', 'Notices', 'Tickets', 'Amenities'];
 
   int _tab = 0;
-  String _unit = 'B-402';
+  // OWNER 17 Dec: a resident token is bound to ONE flat, so the portal opens on that flat
+  // and cannot be pointed at a neighbour's. An admin still picks any flat to inspect.
+  String _unit = ColonySession.unit.isNotEmpty ? ColonySession.unit : 'B-402';
+
+  bool get _unitLocked => ColonySession.isResident && ColonySession.unit.isNotEmpty;
   late Future<_ResidentData> _future = _load();
 
   Future<_ResidentData> _load() async {
@@ -85,7 +90,7 @@ class _ResidentScreenState extends State<ResidentScreen> {
                 data: data,
                 unit: _unit,
                 residentName: _residentName,
-                onUnitChanged: (u) => setState(() => _unit = u),
+                onUnitChanged: _unitLocked ? null : (u) => setState(() => _unit = u),
               ),
               const SizedBox(height: 14),
               _AlarmFeed(feed: data.feed),
@@ -174,7 +179,8 @@ class _ResidentHeader extends StatelessWidget {
   final _ResidentData data;
   final String unit;
   final String residentName;
-  final ValueChanged<String> onUnitChanged;
+  /// Null when this device is locked to its own flat (a resident's token).
+  final ValueChanged<String>? onUnitChanged;
 
   @override
   Widget build(BuildContext context) {
@@ -250,9 +256,12 @@ class _ResidentHeader extends StatelessWidget {
                                 child: Text('Unit $u', style: AppText.bodyStyle.copyWith(fontSize: 13, color: AppColors.text)),
                               ))
                           .toList(),
-                      onChanged: (v) {
-                        if (v != null) onUnitChanged(v);
-                      },
+                      // A resident's dropdown is read-only: the token already names the flat.
+                      onChanged: onUnitChanged == null
+                          ? null
+                          : (v) {
+                              if (v != null) onUnitChanged!(v);
+                            },
                     ),
                   ),
                 ),

@@ -131,23 +131,46 @@ class _LauncherScreenState extends State<LauncherScreen> {
   }
 
   Future<_LauncherData> _load() async {
+    // OWNER 17 Dec: the launcher used to ask for the treasury, the drone and the tanks no
+    // matter who was holding the phone. The server now refuses those for a guard and a
+    // resident, so asking would only paint errors - each role loads its own pulse.
+    if (ColonySession.isAdmin) {
+      final results = await Future.wait([
+        Api.stats(),
+        Api.society(),
+        Api.droneTelemetry(),
+        Api.tanks(),
+        Api.alerts(),
+      ]);
+      return _LauncherData(
+        stats: asMap(results[0]),
+        society: asMap(results[1]),
+        drone: asMap(results[2]),
+        tanks: asList(results[3]),
+        alerts: asList(results[4]),
+      );
+    }
     final results = await Future.wait([
-      Api.stats(),
       Api.society(),
-      Api.droneTelemetry(),
-      Api.tanks(),
       Api.alerts(),
     ]);
     return _LauncherData(
-      stats: asMap(results[0]),
-      society: asMap(results[1]),
-      drone: asMap(results[2]),
-      tanks: asList(results[3]),
-      alerts: asList(results[4]),
+      stats: const <String, dynamic>{},
+      society: asMap(results[0]),
+      drone: const <String, dynamic>{},
+      tanks: const <dynamic>[],
+      alerts: asList(results[1]),
     );
   }
 
   void _open(SocietyModule module) {
+    // A deep link or an old bookmark must not walk past the role either.
+    if (!ColonySession.canOpen(module.id)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('home.role_blocked'.tr)),
+      );
+      return;
+    }
     Navigator.of(context).pushNamed('/${module.id}');
   }
 
@@ -197,7 +220,9 @@ class _LauncherScreenState extends State<LauncherScreen> {
                   return Wrap(
                     spacing: 12,
                     runSpacing: 12,
-                    children: modules.map((module) {
+                    children: modules
+                        .where((m) => ColonySession.canOpen(m.id))
+                        .map((module) {
                       final width = wide ? (constraints.maxWidth - 12) / 2 : constraints.maxWidth;
                       return SizedBox(width: width, child: _ModuleCard(module: module, onTap: () => _open(module)));
                     }).toList(),
@@ -362,12 +387,20 @@ class _LiveStrip extends StatelessWidget {
             spacing: 8,
             runSpacing: 8,
             children: [
-              StatChip(label: 'home.flats'.tr, value: '${data.flats}', color: AppColors.cyan, icon: Icons.home_work_rounded),
-              StatChip(label: 'home.pending'.tr, value: compactMoney(data.pending), color: AppColors.amber, icon: Icons.receipt_long_rounded),
-              StatChip(label: 'home.tickets'.tr, value: '${data.openTickets} open', color: AppColors.red, icon: Icons.support_agent_rounded),
-              StatChip(label: 'home.inside'.tr, value: '${data.visitorsInside}', color: AppColors.violet, icon: Icons.directions_walk_rounded),
-              StatChip(label: 'home.water'.tr, value: '${data.waterAvg.round()}%', color: AppColors.blue, icon: Icons.water_drop_rounded),
-              StatChip(label: 'home.drone'.tr, value: '${data.battery.round()}%', color: AppColors.emerald, icon: Icons.flight_rounded),
+              if (ColonySession.isAdmin) ...[
+                StatChip(label: 'home.flats'.tr, value: '${data.flats}', color: AppColors.cyan, icon: Icons.home_work_rounded),
+                StatChip(label: 'home.pending'.tr, value: compactMoney(data.pending), color: AppColors.amber, icon: Icons.receipt_long_rounded),
+                StatChip(label: 'home.tickets'.tr, value: '${data.openTickets} open', color: AppColors.red, icon: Icons.support_agent_rounded),
+                StatChip(label: 'home.inside'.tr, value: '${data.visitorsInside}', color: AppColors.violet, icon: Icons.directions_walk_rounded),
+                StatChip(label: 'home.water'.tr, value: '${data.waterAvg.round()}%', color: AppColors.blue, icon: Icons.water_drop_rounded),
+                StatChip(label: 'home.drone'.tr, value: '${data.battery.round()}%', color: AppColors.emerald, icon: Icons.flight_rounded),
+              ] else
+                StatChip(
+                  label: ColonySession.isGuard ? 'home.inside'.tr : 'home.alerts'.tr,
+                  value: ColonySession.isGuard ? '${data.activeAlerts} alert' : '${data.activeAlerts}',
+                  color: AppColors.red,
+                  icon: ColonySession.isGuard ? Icons.directions_walk_rounded : Icons.notifications_active_rounded,
+                ),
             ],
           ),
         ],

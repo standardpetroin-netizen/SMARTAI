@@ -328,6 +328,12 @@ class Api {
         'role': role,
       }));
 
+  /// OWNER 17 Dec: links this device to the resident's own flat. The society's own
+  /// record must match the flat and the phone, and the token that comes back is scoped
+  /// to that flat, so the portal cannot read the whole colony's dues.
+  static Future<Map<String, dynamic>> bindResidentFlat(String unit, String phone) async =>
+      asMap(await post('/api/residents/bind', {'unit': unit, 'phone': phone}));
+
   /* ---------------------- alarms, notifications, policy ---------------------- */
 
   static Future<Map<String, dynamic>> notifications({int limit = 30}) async =>

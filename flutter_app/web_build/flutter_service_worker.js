@@ -1,3 +1,4 @@
+// Self-destruct worker: it clears every cache, unregisters itself and never serves a stale bundle.
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (event) => {
   event.waitUntil((async () => {

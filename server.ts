@@ -33,7 +33,8 @@ import {
   listNotifications,
   activeAlarms,
 } from './src/server/incidents.js';
-import { readColonyToken, roleOf, denyControl } from './src/server/authority.js';
+import { readColonyToken, roleOf, denyControl, normalizeRole, claimOf, issueColonyToken } from './src/server/authority.js';
+import { colonyRoleGate, surfacesFor } from './src/server/permissions.js';
 import {
   ensureDeviceLayer,
   ensureDemoDevices,
@@ -76,9 +77,34 @@ app.use('/api', (req: Request, res: Response, next) => {
 });
 
 /**
+ * OWNER 17 Dec: every /api request is now held to the role on its colony token - the
+ * admin reaches everything, the guard reaches the gate, the resident reaches their own
+ * flat. The table lives in src/server/permissions.ts and is deny-by-default, so a route
+ * nobody granted is refused for a guard or a resident instead of quietly opening.
+ */
+app.use('/api', colonyRoleGate);
+
+/**
  * Active colony for this request. The app sends x-colony-id after a colony is
  * unlocked; explicit society_id (query or body) always wins.
  */
+/**
+ * OWNER 17 Dec: a resident reads only their own flat. The flat is bound into the token
+ * (POST /api/residents/bind proves it against the phone the society has on file), so these
+ * lists cannot be used to read the whole colony. An unbound resident is asked to link first.
+ */
+async function residentUnit(req: Request): Promise<{ restricted: boolean; unit: string; bindNeeded: boolean }> {
+  const claim = await claimOf(req);
+  if (!claim) return { restricted: true, unit: '', bindNeeded: true };
+  if (claim.role !== 'resident') return { restricted: false, unit: '', bindNeeded: false };
+  return { restricted: true, unit: claim.unit, bindNeeded: !claim.unit };
+}
+
+const BIND_REQUIRED = {
+  error: 'FLAT_BIND_REQUIRED',
+  message: 'Link your flat first: enter the flat number and the phone number the society has on record.',
+};
+
 function societyOf(req: Request): string {
   const query = (req.query || {}) as Record<string, unknown>;
   const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
@@ -557,11 +583,48 @@ app.get('/api/colonies/lookup', async (req: Request, res: Response) => {
   }
 });
 
+/**
+ * OWNER 17 Dec: a resident's token has to say WHICH flat is theirs, or "resident" only means
+ * "not an admin" and every flat's dues are visible to every resident. The flat is proved
+ * against the phone number the society already has on file for it, then signed into the
+ * token, so the server can scope every read to that one flat.
+ */
+app.post('/api/residents/bind', async (req: Request, res: Response) => {
+  try {
+    const claim = await claimOf(req);
+    if (!claim || claim.role !== 'resident') {
+      return res.status(403).json({ error: 'RESIDENT_ONLY', message: 'Only a resident can link a flat.' });
+    }
+    const societyId = claim.societyId || societyOf(req);
+    const unit = String(req.body.unit || req.body.flat || '').trim().toUpperCase();
+    const phone = String(req.body.phone || '').replace(/\D/g, '').slice(-10);
+    if (!unit || phone.length !== 10) {
+      return res.status(400).json({ error: 'UNIT_AND_PHONE_REQUIRED', message: 'Flat number and the registered 10-digit phone are both needed.' });
+    }
+    const rows = await querySql(
+      `SELECT unit, owner_name, phone FROM residents WHERE society_id = ? AND UPPER(unit) = ? LIMIT 1`,
+      [societyId, unit]
+    );
+    const row = rows[0];
+    const onFile = String(row?.phone || '').replace(/\D/g, '').slice(-10);
+    if (!row || !onFile || onFile !== phone) {
+      return res.status(401).json({ error: 'FLAT_NOT_VERIFIED', message: 'That flat and phone do not match the society record.' });
+    }
+    const societies = await querySql(`SELECT access_code FROM societies WHERE id = ? LIMIT 1`, [societyId]);
+    const accessCode = String(societies[0]?.access_code || '');
+    const token = issueColonyToken(societyId, 'resident', accessCode, unit);
+    res.json({ success: true, token, role: 'resident', unit, resident_name: String(row.owner_name || '') });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
 app.post('/api/colonies/unlock', async (req: Request, res: Response) => {
   try {
     const code = String(req.body.colony_code || req.body.code || '').trim();
     const accessCode = String(req.body.access_code || req.body.code_admin || '').trim();
-    const role: 'admin' | 'viewer' = String(req.body.role || 'admin').toLowerCase() === 'viewer' ? 'viewer' : 'admin';
+    // OWNER 17 Dec: the app now asks WHO is holding the phone, and the token carries it.
+    const role = normalizeRole(req.body.role || 'admin');
     if (!code) {
       return res.status(400).json({ error: 'colony_code is required' });
     }
@@ -582,6 +645,11 @@ app.post('/api/colonies/unlock', async (req: Request, res: Response) => {
         controlDrone: role === 'admin',
         viewAlarms: true,
         receiveNotifications: true,
+        gateConsole: role === 'admin' || role === 'guard',
+        residentPortal: role === 'admin' || role === 'resident',
+        treasury: role === 'admin',
+        siteConsole: role === 'admin',
+        surfaces: surfacesFor(result.role || role),
       },
       profile,
     });
@@ -1245,13 +1313,16 @@ app.get('/api/residents', async (req: Request, res: Response) => {
    ========================================================================= */
 app.get('/api/invoices', async (req: Request, res: Response) => {
   try {
+    const scope = await residentUnit(req);
+    if (scope.bindNeeded) return res.status(403).json(BIND_REQUIRED);
     const { unit, status } = req.query;
+    const unitFilter = scope.restricted ? scope.unit : (unit ? String(unit) : '');
     let sql = `SELECT * FROM utility_invoices WHERE society_id = ?`;
     const params: (string | number | null)[] = [societyOf(req)];
 
-    if (unit) {
-      sql += ` AND unit = ?`;
-      params.push(String(unit));
+    if (unitFilter) {
+      sql += ` AND UPPER(unit) = ?`;
+      params.push(unitFilter);
     }
     if (status) {
       sql += ` AND status = ?`;
@@ -1306,13 +1377,16 @@ app.post('/api/invoices/pay', async (req: Request, res: Response) => {
    ========================================================================= */
 app.get('/api/deliveries', async (req: Request, res: Response) => {
   try {
+    const scope = await residentUnit(req);
+    if (scope.bindNeeded) return res.status(403).json(BIND_REQUIRED);
     const { unit } = req.query;
+    const unitFilter = scope.restricted ? scope.unit : (unit ? String(unit) : '');
     let sql = `SELECT * FROM deliveries WHERE society_id = ?`;
     const params: (string | number | null)[] = [societyOf(req)];
 
-    if (unit) {
-      sql += ` AND unit = ?`;
-      params.push(String(unit));
+    if (unitFilter) {
+      sql += ` AND UPPER(unit) = ?`;
+      params.push(unitFilter);
     }
 
     sql += ` ORDER BY created_at DESC`;
@@ -1364,10 +1438,17 @@ app.put('/api/deliveries/:id/admit', async (req: Request, res: Response) => {
 
 app.get('/api/visitors', async (req: Request, res: Response) => {
   try {
-    const visitors = await querySql(
-      `SELECT * FROM premises_visitors WHERE society_id = ? ORDER BY entry_time DESC`,
-      [societyOf(req)]
-    );
+    const scope = await residentUnit(req);
+    if (scope.bindNeeded) return res.status(403).json(BIND_REQUIRED);
+    const visitors = scope.restricted
+      ? await querySql(
+          `SELECT * FROM premises_visitors WHERE society_id = ? AND UPPER(unit) = ? ORDER BY entry_time DESC`,
+          [societyOf(req), scope.unit]
+        )
+      : await querySql(
+          `SELECT * FROM premises_visitors WHERE society_id = ? ORDER BY entry_time DESC`,
+          [societyOf(req)]
+        );
     res.json(visitors);
   } catch (err: unknown) {
     res.status(500).json({ error: String(err) });
@@ -1549,13 +1630,16 @@ app.post('/api/water/pumps/toggle', async (req: Request, res: Response) => {
    ========================================================================= */
 app.get('/api/complaints', async (req: Request, res: Response) => {
   try {
+    const scope = await residentUnit(req);
+    if (scope.bindNeeded) return res.status(403).json(BIND_REQUIRED);
     const { unit, status } = req.query;
+    const unitFilter = scope.restricted ? scope.unit : (unit ? String(unit) : '');
     let sql = `SELECT * FROM complaints WHERE society_id = ?`;
     const params: (string | number | null)[] = [societyOf(req)];
 
-    if (unit) {
-      sql += ` AND unit = ?`;
-      params.push(String(unit));
+    if (unitFilter) {
+      sql += ` AND UPPER(unit) = ?`;
+      params.push(unitFilter);
     }
     if (status) {
       sql += ` AND status = ?`;
@@ -1673,13 +1757,16 @@ app.delete('/api/notices/:id', async (req: Request, res: Response) => {
    ========================================================================= */
 app.get('/api/facility-bookings', async (req: Request, res: Response) => {
   try {
+    const scope = await residentUnit(req);
+    if (scope.bindNeeded) return res.status(403).json(BIND_REQUIRED);
     const { unit } = req.query;
+    const unitFilter = scope.restricted ? scope.unit : (unit ? String(unit) : '');
     let sql = `SELECT * FROM facility_bookings WHERE society_id = ?`;
     const params: (string | number | null)[] = [societyOf(req)];
 
-    if (unit) {
-      sql += ` AND unit = ?`;
-      params.push(String(unit));
+    if (unitFilter) {
+      sql += ` AND UPPER(unit) = ?`;
+      params.push(unitFilter);
     }
 
     sql += ` ORDER BY booking_date DESC`;
