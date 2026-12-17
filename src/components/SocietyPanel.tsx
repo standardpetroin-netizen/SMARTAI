@@ -16,6 +16,7 @@ import {
   Zap, 
   Trash2, 
   FileSpreadsheet, 
+  Gavel,
   TrendingUp,
   CreditCard,
   UserCheck,
@@ -51,6 +52,7 @@ import { DroneSurveillanceView } from './DroneSurveillanceView';
 import { SectionAuthScreen } from './SectionAuthScreen';
 import { ImageManagementSection } from './ImageManagementSection';
 import { BillingBooks } from './BillingBooks';
+import { OpsDesk, ComplianceDesk } from './OpsAndCompliance';
 
 export const SocietyPanel: React.FC = () => {
   const { 
@@ -95,7 +97,7 @@ export const SocietyPanel: React.FC = () => {
     return <SectionAuthScreen role="society_panel" />;
   }
 
-  const [activeTab, setActiveTab] = useState<'overview' | 'residents' | 'billing' | 'books' | 'complaints' | 'notices' | 'security' | 'shifts' | 'water' | 'drone' | 'images'>(() => {
+  const [activeTab, setActiveTab] = useState<'overview' | 'residents' | 'billing' | 'books' | 'complaints' | 'notices' | 'security' | 'shifts' | 'water' | 'drone' | 'images' | 'ops' | 'compliance'>(() => {
     return activeSocietyPanelTab || 'overview';
   });
   // The alarm chain: every active alarm carries a 60s acknowledgement clock and escalates if
@@ -576,6 +578,8 @@ export const SocietyPanel: React.FC = () => {
           { id: 'complaints', label: 'Helpdesk & SLA Tickets', icon: AlertCircle, count: complaints.length },
           { id: 'notices', label: 'Circulars & Notices', icon: Bell, count: notices.length },
           { id: 'security', label: 'Gate Security & Access', icon: ShieldCheck, count: visitors.length },
+          { id: 'ops', label: 'Daily Ops & Staff', icon: Users, count: undefined },
+          { id: 'compliance', label: 'Compliance & AGM', icon: Gavel, count: undefined },
           { id: 'drone', label: 'Autonomous Aerial Drone', icon: Radio, count: droneFlightLogs.length },
           { id: 'shifts', label: 'Guard Roster & GPS Shifts', icon: Calendar, count: guardRoster.length },
           { id: 'water', label: 'IoT Water Controls', icon: Droplet, count: tanks.length },
@@ -1297,6 +1301,10 @@ export const SocietyPanel: React.FC = () => {
       {/* =========================================================================
           TAB 6: SECURITY, GUARD GEOFENCING & BIOMETRIC FACE VERIFICATION
           ========================================================================= */}
+      {activeTab === 'ops' && <OpsDesk societyId={societyConfig.id} showToast={showToast} />}
+
+      {activeTab === 'compliance' && <ComplianceDesk societyId={societyConfig.id} showToast={showToast} />}
+
       {activeTab === 'security' && (
         <div className="space-y-6">
           {/* Alarm chain: acknowledgement clock + escalation */}
