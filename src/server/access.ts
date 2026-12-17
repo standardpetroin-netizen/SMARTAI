@@ -2,6 +2,7 @@ import crypto from 'crypto';
 
 import { executeSql, querySql } from './db.js';
 import { ColonyRole, issueColonyToken } from './authority.js';
+import { signatureOfDataUrl } from './face.js';
 
 /**
  * Colony credentials and unit bills.
@@ -134,6 +135,12 @@ export interface IssuedCredential {
  * Issues (or re-issues) the ID a resident or a guard signs in with. The PIN is returned once,
  * in this response only; the row keeps a hash.
  */
+/** Signature of the enrolment photo, so the guard's live capture can be compared with it. */
+function faceSignatureJson(dataUrl: string): string | null {
+  const signature = signatureOfDataUrl(dataUrl);
+  return signature ? JSON.stringify(signature) : null;
+}
+
 export async function issueCredential(input: {
   societyId: string;
   colonyCode: string;
@@ -144,6 +151,8 @@ export async function issueCredential(input: {
   phone?: string;
   photoUrl?: string;
   idProofUrl?: string;
+  /** PNG thumbnail of the face, used for the guard's vigilance match. */
+  photoPng?: string;
   issuedBy?: string;
   existingId?: string;
 }): Promise<IssuedCredential> {
@@ -151,8 +160,8 @@ export async function issueCredential(input: {
   const loginId = input.existingId || makeLoginId(input.role, input.colonyCode, input.unit || '');
   const id = `cred_${crypto.randomBytes(8).toString('hex')}`;
   await executeSql(
-    `INSERT INTO colony_credentials (id, society_id, role, subject_id, unit, name, phone, login_id, pin_hash, photo_url, id_proof_url, status, issued_by)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)`,
+    `INSERT INTO colony_credentials (id, society_id, role, subject_id, unit, name, phone, login_id, pin_hash, photo_url, id_proof_url, face_png, status, issued_by)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)`,
     [
       id,
       input.societyId,
@@ -165,6 +174,7 @@ export async function issueCredential(input: {
       hashCode(input.societyId, loginId, pin),
       input.photoUrl || null,
       input.idProofUrl || null,
+      input.photoPng ? faceSignatureJson(input.photoPng) : null,
       input.issuedBy || 'admin',
     ]
   );

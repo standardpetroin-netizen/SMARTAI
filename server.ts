@@ -36,6 +36,14 @@ import {
 import { readColonyToken, roleOf, denyControl, normalizeRole, claimOf, issueColonyToken } from './src/server/authority.js';
 import { colonyRoleGate, surfacesFor } from './src/server/permissions.js';
 import {
+  ensureGuardLayer,
+  geofenceOf,
+  saveGeofence,
+  recordGuardLocation,
+  saveGuardMasterPhoto,
+  verifyGuardFace,
+} from './src/server/guard.js';
+import {
   ensureAccessLayer,
   loginWithIssuedId,
   tokenForLogin,
@@ -138,6 +146,7 @@ async function initDatabase(): Promise<void> {
     await ensureColonyDevices();
     await ensureIncidentLayer();
     await ensureAccessLayer();
+    await ensureGuardLayer();
     console.log('[smartaisociety] Database ready (colony + device fabric + issued IDs active)');
   } catch (err) {
     console.error('[smartaisociety] Database init failed, starting in degraded mode:', err);
@@ -746,6 +755,7 @@ app.post('/api/society-panel/enroll', async (req: Request, res: Response) => {
       phone,
       photoUrl: photo,
       idProofUrl: idProof,
+      photoPng: String(req.body.photo_png || '').trim(),
       issuedBy: String((req as any).adminName || 'admin'),
     });
     res.json({
@@ -2545,45 +2555,15 @@ app.post('/api/guard/duty-status', async (req: Request, res: Response) => {
 
 app.post('/api/guard/location', async (req: Request, res: Response) => {
   try {
-    const {
-      guard_id = 'guard_01',
-      lat,
-      lng,
-      is_within_geofence,
-      distance_from_post_meters
-    } = req.body;
-
-    const withinGeoVal = is_within_geofence ? 1 : 0;
-    await executeSql(`
-      UPDATE guard_duty_profiles
-      SET current_lat = ?, current_lng = ?, is_within_geofence = ?,
-          distance_from_post_meters = ?, last_gps_ping = CURRENT_TIMESTAMP
-      WHERE id = ?
-    `, [lat, lng, withinGeoVal, distance_from_post_meters, guard_id]);
-
-    // If out of bounds during on-duty, auto-alert Society Panel
-    if (!is_within_geofence) {
-      const [guard] = await querySql(`SELECT * FROM guard_duty_profiles WHERE id = ?`, [guard_id]);
-      if (guard && (guard.is_online as number) === 1) {
-        const altId = `alt_geo_${Date.now()}`;
-        await executeSql(`
-          INSERT INTO security_alerts (
-            id, society_id, guard_id, guard_name, alert_type, severity,
-            location, description, status
-          ) VALUES (?, ?, ?, ?, 'GEOFENCE_BREACH', 'WARNING', ?, ?, 'ACTIVE')
-        `, [
-          altId,
-          guard.society_id as string,
-          guard_id,
-          guard.name as string,
-          (guard.assigned_gate as string) || 'Gate 01',
-          `Guard drifted ${distance_from_post_meters}m away from designated perimeter!`
-        ]);
-      }
+    const guardId = String(req.body.guard_id || req.body.guardId || 'guard_01');
+    const lat = Number(req.body.lat);
+    const lng = Number(req.body.lng);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0)) {
+      return res.status(400).json({ error: 'A real GPS latitude and longitude are required.' });
     }
-
-    const [updated] = await querySql(`SELECT * FROM guard_duty_profiles WHERE id = ?`, [guard_id]);
-    res.json({ success: true, guard: updated });
+    // The phone's own is_within_geofence flag is ignored on purpose: the server measures.
+    const verdict = await recordGuardLocation(societyOf(req), guardId, lat, lng);
+    res.json({ success: true, guard_id: guardId, ...verdict });
   } catch (err: unknown) {
     res.status(500).json({ error: String(err) });
   }
@@ -2591,139 +2571,63 @@ app.post('/api/guard/location', async (req: Request, res: Response) => {
 
 app.post('/api/guard/master-photo', async (req: Request, res: Response) => {
   try {
-    const guard_id = req.body.guard_id || req.body.guardId || 'guard_01';
-    const master_photo_url = req.body.master_photo_url || req.body.masterPhotoUrl || req.body.photoUrl;
-    if (!master_photo_url) {
-      return res.status(400).json({ error: 'master_photo_url is required' });
-    }
-
-    await executeSql(`
-      UPDATE guard_duty_profiles
-      SET master_photo_url = ?
-      WHERE id = ?
-    `, [master_photo_url, guard_id]);
-
-    const [updated] = await querySql(`SELECT * FROM guard_duty_profiles WHERE id = ?`, [guard_id]);
-    res.json({ success: true, guard: updated, message: 'Master reference photo updated successfully.' });
+    const guardId = String(req.body.guard_id || req.body.guardId || 'guard_01');
+    const photo = String(req.body.photo || req.body.master_photo_url || req.body.masterPhotoUrl || '').trim();
+    if (!photo) return res.status(400).json({ error: 'photo is required' });
+    const saved = await saveGuardMasterPhoto(societyOf(req), guardId, photo);
+    if (!saved.ok) return res.status(400).json({ error: saved.message });
+    res.json({ success: true, message: saved.message });
   } catch (err: unknown) {
     res.status(500).json({ error: String(err) });
   }
 });
 
+/**
+ * OWNER 17 Dec: the guard's vigilance round. The photo is compared with the enrolment photo
+ * on the server; a mismatch raises a CRITICAL alarm. There is no "pretend" switch any more.
+ */
 app.post('/api/guard/verify-face', async (req: Request, res: Response) => {
   try {
-    const guard_id = req.body.guard_id || req.body.guardId || 'guard_01';
-    const captured_photo_url = req.body.captured_photo_url || req.body.capturedPhotoUrl || 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=400';
-    const facial_landmarks = req.body.facial_landmarks || req.body.facialLandmarks;
-    const simulate_mismatch = Boolean(req.body.simulate_mismatch ?? req.body.simulateMismatch ?? false);
-
-    const [guard] = await querySql(`SELECT * FROM guard_duty_profiles WHERE id = ?`, [guard_id]);
-    if (!guard) {
-      return res.status(404).json({ error: 'Guard not found' });
-    }
-
-    // Biometric AI Facial Feature Matcher (Ignoring clothes & hair, analyzing facial geometric landmarks)
-    // Computes match score based on ocular ratio, nasal-chin bridge, facial symmetry
-    let matchScore = 95.4;
-    let isMatch = true;
-
-    if (simulate_mismatch) {
-      matchScore = 48.2;
-      isMatch = false;
-    } else if (facial_landmarks) {
-      // Dynamic feature distance computation
-      const eyeDist = facial_landmarks.eyeDistance || 0.42;
-      const noseChin = facial_landmarks.noseToChinRatio || 0.58;
-      const symmetry = facial_landmarks.confidenceScore || 0.92;
-      matchScore = Math.min(99.4, Math.max(75.0, Number((symmetry * 96 + (eyeDist / 0.45) * 2).toFixed(1))));
-      isMatch = matchScore >= 80.0;
-    }
-
-    const logId = `fvl_${Date.now()}`;
-    const nowTime = new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
-
-    if (isMatch) {
-      // Passed: set status VERIFIED, reset next verification due in 60 minutes, keep guard online
-      await executeSql(`
-        UPDATE guard_duty_profiles
-        SET is_online = 1,
-            face_verification_status = 'VERIFIED',
-            last_face_verified_at = ?,
-            next_verification_due_minutes = 60,
-            last_verification_confidence = ?
-        WHERE id = ?
-      `, [nowTime, matchScore, guard_id]);
-
-      await executeSql(`
-        INSERT INTO guard_face_verification_logs (
-          id, society_id, guard_id, guard_name, captured_photo_url,
-          master_photo_url, match_score, status, verification_notes, operator_type
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'PASSED', 'Biometric facial geometric landmarks (pupillary distance, nasal-chin bridge) verified. Dress/hair ignored.', 'AUTO_AI_MATCH')
-      `, [
-        logId,
-        guard.society_id as string,
-        guard_id,
-        guard.name as string,
-        captured_photo_url || (guard.master_photo_url as string),
-        guard.master_photo_url as string,
-        matchScore
-      ]);
-
-      const [updated] = await querySql(`SELECT * FROM guard_duty_profiles WHERE id = ?`, [guard_id]);
-      res.json({
-        verified: true,
-        matchScore,
-        message: `✓ Facial feature verified (${matchScore}% match). Guard confirmed ON DUTY for 60 mins.`,
-        guard: updated
-      });
-    } else {
-      // Failed: trigger alert to Society Panel
-      await executeSql(`
-        UPDATE guard_duty_profiles
-        SET face_verification_status = 'FAILED',
-            last_verification_confidence = ?
-        WHERE id = ?
-      `, [matchScore, guard_id]);
-
-      await executeSql(`
-        INSERT INTO guard_face_verification_logs (
-          id, society_id, guard_id, guard_name, captured_photo_url,
-          master_photo_url, match_score, status, verification_notes, operator_type
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'FAILED', 'Facial feature geometry mismatch with master reference photo. Alerting Society Panel.', 'AUTO_AI_MATCH')
-      `, [
-        logId,
-        guard.society_id as string,
-        guard_id,
-        guard.name as string,
-        captured_photo_url || (guard.master_photo_url as string),
-        guard.master_photo_url as string,
-        matchScore
-      ]);
-
-      // Raise Critical Alert for Society Panel
-      const altId = `alt_face_${Date.now()}`;
-      await executeSql(`
-        INSERT INTO security_alerts (
-          id, society_id, guard_id, guard_name, alert_type, severity,
-          location, description, status
-        ) VALUES (?, ?, ?, ?, 'FACIAL_VERIFICATION_FAILED', 'HIGH', ?, ?, 'ACTIVE')
-      `, [
-        altId,
-        guard.society_id as string,
-        guard_id,
-        guard.name as string,
-        (guard.assigned_gate as string) || 'Gate 01',
-        `Guard facial verification failed (Score: ${matchScore}%). Possible unauthorized proxy or unattended post!`
-      ]);
-
-      const [updated] = await querySql(`SELECT * FROM guard_duty_profiles WHERE id = ?`, [guard_id]);
-      res.status(403).json({
+    const guardId = String(req.body.guard_id || req.body.guardId || 'guard_01');
+    const photo = String(req.body.photo || req.body.captured_photo_url || '').trim();
+    if (!photo) {
+      return res.status(400).json({
         verified: false,
-        matchScore,
-        error: `Face verification failed (${matchScore}% match). Emergency vigilance alert sent to Society Panel!`,
-        guard: updated
+        error: 'PHOTO_REQUIRED',
+        message: 'Take a live photo for the vigilance round.',
       });
     }
+    const verdict = await verifyGuardFace(societyOf(req), guardId, photo);
+    if (verdict.status === 'NO_REFERENCE') {
+      return res.status(409).json({ verified: false, error: 'NO_REFERENCE_PHOTO', message: verdict.message });
+    }
+    if (verdict.status === 'FAILED') {
+      return res.status(403).json({ verified: false, matchScore: verdict.score, error: verdict.message });
+    }
+    const [guard] = await querySql(`SELECT * FROM guard_duty_profiles WHERE id = ?`, [guardId]);
+    res.json({ verified: true, matchScore: verdict.score, message: verdict.message, guard });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.get('/api/colony/geofence', async (req: Request, res: Response) => {
+  try {
+    res.json(await geofenceOf(societyOf(req)));
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.put('/api/colony/geofence', async (req: Request, res: Response) => {
+  try {
+    const lat = Number(req.body.lat);
+    const lng = Number(req.body.lng);
+    const radius = Number(req.body.radius_m || req.body.radius || 150);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+      return res.status(400).json({ error: 'lat and lng are required' });
+    }
+    res.json(await saveGeofence(societyOf(req), lat, lng, radius));
   } catch (err: unknown) {
     res.status(500).json({ error: String(err) });
   }

@@ -181,11 +181,32 @@ class Api {
         'distance_from_post_meters': 42,
       }));
 
-  static Future<Map<String, dynamic>> verifyFace({String guardId = 'guard_01', bool mismatch = false}) async =>
+  /// The vigilance round: a live photo, compared on the server with the enrolment photo.
+  static Future<Map<String, dynamic>> verifyFace({
+    required String photo,
+    String guardId = 'guard_01',
+  }) async =>
       asMap(await post('/api/guard/verify-face', {
         'guard_id': guardId,
-        'simulate_mismatch': mismatch,
+        'photo': photo,
       }));
+
+  /// Sends a real GPS ping. The server measures the distance to the post and raises the alarm.
+  static Future<Map<String, dynamic>> pingLocation({
+    required double lat,
+    required double lng,
+    String guardId = 'guard_01',
+  }) async =>
+      asMap(await post('/api/guard/location', {
+        'guard_id': guardId,
+        'lat': lat,
+        'lng': lng,
+      }));
+
+  static Future<Map<String, dynamic>> geofence() async => asMap(await get('/api/colony/geofence'));
+
+  static Future<Map<String, dynamic>> setGeofence({required double lat, required double lng, int radiusM = 150}) async =>
+      asMap(await put('/api/colony/geofence', {'lat': lat, 'lng': lng, 'radius_m': radiusM}));
 
   static Future<Map<String, dynamic>> rotateShifts() async => asMap(await post('/api/guard/shifts/rotate'));
 
@@ -344,6 +365,7 @@ class Api {
     String block = '',
     String gate = '',
     String photo = '',
+    String photoPng = '',
     String idProof = '',
   }) async =>
       asMap(await post('/api/society-panel/enroll', {
@@ -354,6 +376,7 @@ class Api {
         'block': block,
         'gate': gate,
         'photo': photo,
+        'photo_png': photoPng,
         'id_proof': idProof,
       }));
 

@@ -2171,6 +2171,456 @@ async function colonyRoleGate(req, res, next) {
   }
 }
 
+// src/server/face.ts
+var import_zlib = __toESM(require("zlib"));
+var PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+function dataUrlBytes(value) {
+  const raw = String(value || "").trim();
+  if (!raw) return null;
+  const comma = raw.indexOf(",");
+  if (raw.startsWith("data:") && comma > 0) {
+    const header = raw.slice(0, comma);
+    const body = raw.slice(comma + 1);
+    if (/;base64/i.test(header)) {
+      try {
+        return Buffer.from(body, "base64");
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+  if (raw.startsWith("http://") || raw.startsWith("https://")) return null;
+  try {
+    return Buffer.from(raw, "base64");
+  } catch {
+    return null;
+  }
+}
+function paeth(a, b, c) {
+  const p = a + b - c;
+  const pa = Math.abs(p - a);
+  const pb = Math.abs(p - b);
+  const pc = Math.abs(p - c);
+  if (pa <= pb && pa <= pc) return a;
+  if (pb <= pc) return b;
+  return c;
+}
+function decodePng(bytes) {
+  if (!bytes || bytes.length < 8 || !bytes.subarray(0, 8).equals(PNG_SIGNATURE)) return null;
+  let offset = 8;
+  let width = 0;
+  let height = 0;
+  let bitDepth = 0;
+  let colorType = 0;
+  let interlace = 0;
+  const idat = [];
+  while (offset + 8 <= bytes.length) {
+    const length = bytes.readUInt32BE(offset);
+    const type = bytes.toString("ascii", offset + 4, offset + 8);
+    const dataStart = offset + 8;
+    const dataEnd = dataStart + length;
+    if (dataEnd > bytes.length) return null;
+    const data = bytes.subarray(dataStart, dataEnd);
+    if (type === "IHDR") {
+      width = data.readUInt32BE(0);
+      height = data.readUInt32BE(4);
+      bitDepth = data[8];
+      colorType = data[9];
+      interlace = data[12];
+    } else if (type === "IDAT") {
+      idat.push(Buffer.from(data));
+    } else if (type === "IEND") {
+      break;
+    }
+    offset = dataEnd + 4;
+  }
+  if (!width || !height || bitDepth !== 8 || interlace !== 0) return null;
+  const channels = colorType === 6 ? 4 : colorType === 2 ? 3 : colorType === 0 ? 1 : 0;
+  if (!channels) return null;
+  let inflated;
+  try {
+    inflated = import_zlib.default.inflateSync(Buffer.concat(idat));
+  } catch {
+    return null;
+  }
+  const stride = width * channels;
+  if (inflated.length < (stride + 1) * height) return null;
+  const out = new Uint8Array(width * height * 4);
+  const previous = new Uint8Array(stride);
+  const current = new Uint8Array(stride);
+  for (let y = 0; y < height; y++) {
+    const rowStart = y * (stride + 1);
+    const filter = inflated[rowStart];
+    inflated.copy(current, 0, rowStart + 1, rowStart + 1 + stride);
+    for (let i = 0; i < stride; i++) {
+      const left = i >= channels ? current[i - channels] : 0;
+      const up = previous[i];
+      const upLeft = i >= channels ? previous[i - channels] : 0;
+      let value = current[i];
+      if (filter === 1) value = value + left & 255;
+      else if (filter === 2) value = value + up & 255;
+      else if (filter === 3) value = value + (left + up >> 1) & 255;
+      else if (filter === 4) value = value + paeth(left, up, upLeft) & 255;
+      current[i] = value;
+    }
+    for (let x = 0; x < width; x++) {
+      const src = x * channels;
+      const dst = (y * width + x) * 4;
+      if (channels === 1) {
+        out[dst] = current[src];
+        out[dst + 1] = current[src];
+        out[dst + 2] = current[src];
+      } else {
+        out[dst] = current[src];
+        out[dst + 1] = current[src + 1];
+        out[dst + 2] = current[src + 2];
+      }
+      out[dst + 3] = channels === 4 ? current[src + 3] : 255;
+    }
+    previous.set(current);
+  }
+  return { width, height, pixels: out };
+}
+function greyGrid(image, size, box) {
+  const crop = box || { x: 0, y: 0, w: image.width, h: image.height };
+  const grid = [];
+  for (let gy = 0; gy < size; gy++) {
+    for (let gx = 0; gx < size; gx++) {
+      const x0 = Math.floor(crop.x + gx * crop.w / size);
+      const x1 = Math.max(x0 + 1, Math.floor(crop.x + (gx + 1) * crop.w / size));
+      const y0 = Math.floor(crop.y + gy * crop.h / size);
+      const y1 = Math.max(y0 + 1, Math.floor(crop.y + (gy + 1) * crop.h / size));
+      let sum = 0;
+      let count = 0;
+      for (let y = y0; y < y1 && y < image.height; y++) {
+        for (let x = x0; x < x1 && x < image.width; x++) {
+          const p = (y * image.width + x) * 4;
+          sum += 0.299 * image.pixels[p] + 0.587 * image.pixels[p + 1] + 0.114 * image.pixels[p + 2];
+          count++;
+        }
+      }
+      grid.push(count ? sum / count : 0);
+    }
+  }
+  return grid;
+}
+function faceBoxes(image) {
+  const side = Math.min(image.width, image.height);
+  const boxes = [];
+  for (const scale of [1, 0.86, 0.72]) {
+    const s = side * scale;
+    const x = (image.width - s) / 2;
+    const y = Math.max(0, (image.height - s) * 0.18);
+    boxes.push({ x, y, w: s, h: Math.min(s, image.height - y) });
+  }
+  return boxes;
+}
+function dHash(grid, size) {
+  let bits = "";
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size - 1; x++) {
+      bits += grid[y * size + x] > grid[y * size + x + 1] ? "1" : "0";
+    }
+  }
+  let hex = "";
+  for (let i = 0; i < bits.length; i += 4) hex += parseInt(bits.slice(i, i + 4).padEnd(4, "0"), 2).toString(16);
+  return hex;
+}
+function hamming(a, b) {
+  if (a.length !== b.length) return 64;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    let x = parseInt(a[i], 16) ^ parseInt(b[i], 16);
+    while (x) {
+      diff += x & 1;
+      x >>= 1;
+    }
+  }
+  return diff;
+}
+function correlation(a, b) {
+  const n = Math.min(a.length, b.length);
+  if (!n) return 0;
+  let ma = 0;
+  let mb = 0;
+  for (let i = 0; i < n; i++) {
+    ma += a[i];
+    mb += b[i];
+  }
+  ma /= n;
+  mb /= n;
+  let num = 0;
+  let da = 0;
+  let db2 = 0;
+  for (let i = 0; i < n; i++) {
+    const x = a[i] - ma;
+    const y = b[i] - mb;
+    num += x * y;
+    da += x * x;
+    db2 += y * y;
+  }
+  if (da === 0 || db2 === 0) return 0;
+  return num / Math.sqrt(da * db2);
+}
+function signatureOf(image) {
+  const crops = faceBoxes(image).map((box) => ({
+    hash: dHash(greyGrid(image, 9, box), 9),
+    tone: greyGrid(image, 24, box)
+  }));
+  return { crops };
+}
+function signatureOfDataUrl(value) {
+  const bytes = dataUrlBytes(value);
+  if (!bytes) return null;
+  const image = decodePng(bytes);
+  if (!image) return null;
+  return signatureOf(image);
+}
+function compareFace(master, captured) {
+  let best = { score: 0, passed: false, structure: 0, tone: 0 };
+  for (const a of master.crops) {
+    for (const b of captured.crops) {
+      const structure = Math.max(0, 1 - hamming(a.hash, b.hash) / 32);
+      const tone = Math.max(0, correlation(a.tone, b.tone));
+      const score = Number((100 * (structure * 0.65 + tone * 0.35)).toFixed(1));
+      if (score > best.score) best = { score, passed: false, structure, tone };
+    }
+  }
+  best.passed = best.structure >= 0.62 && best.tone >= 0.58 && best.score >= 70;
+  return best;
+}
+
+// src/server/guard.ts
+async function tableColumns2(table) {
+  const rows = await querySql(`PRAGMA table_info(${table})`);
+  return rows.map((r) => String(r.name));
+}
+async function addColumn2(table, column, ddl, existing) {
+  if (existing.includes(column)) return;
+  await executeSql(`ALTER TABLE ${table} ADD COLUMN ${column} ${ddl}`);
+}
+async function ensureGuardLayer() {
+  const dutyCols = await tableColumns2("guard_duty_profiles");
+  await addColumn2("guard_duty_profiles", "master_face", "TEXT", dutyCols);
+  await addColumn2("guard_duty_profiles", "post_lat", "REAL", dutyCols);
+  await addColumn2("guard_duty_profiles", "post_lng", "REAL", dutyCols);
+  const credCols = await tableColumns2("colony_credentials");
+  await addColumn2("colony_credentials", "face_png", "TEXT", credCols);
+  await executeSql(`
+    CREATE TABLE IF NOT EXISTS colony_geofence (
+      society_id TEXT PRIMARY KEY,
+      lat REAL NOT NULL,
+      lng REAL NOT NULL,
+      radius_m INTEGER NOT NULL DEFAULT 150,
+      updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+}
+async function geofenceOf(societyId) {
+  const rows = await querySql(
+    `SELECT lat, lng, radius_m FROM colony_geofence WHERE society_id = ? LIMIT 1`,
+    [societyId]
+  );
+  const row = rows[0];
+  if (!row) return { lat: 0, lng: 0, radius_m: 150, configured: false };
+  return {
+    lat: Number(row.lat),
+    lng: Number(row.lng),
+    radius_m: Number(row.radius_m) || 150,
+    configured: true
+  };
+}
+async function saveGeofence(societyId, lat, lng, radiusM) {
+  const radius = Math.min(5e3, Math.max(25, Math.round(radiusM || 150)));
+  await executeSql(
+    `INSERT INTO colony_geofence (society_id, lat, lng, radius_m, updated_at)
+     VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+     ON CONFLICT(society_id) DO UPDATE SET lat = excluded.lat, lng = excluded.lng,
+       radius_m = excluded.radius_m, updated_at = CURRENT_TIMESTAMP`,
+    [societyId, lat, lng, radius]
+  );
+  return { lat, lng, radius_m: radius, configured: true };
+}
+function distanceMetres(lat1, lng1, lat2, lng2) {
+  const R = 6371e3;
+  const toRad = (v) => v * Math.PI / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a = Math.sin(dLat / 2) * Math.sin(dLat / 2) + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+  return Math.round(2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
+}
+async function recordGuardLocation(societyId, guardId, lat, lng) {
+  const fence = await geofenceOf(societyId);
+  const distance = fence.configured ? distanceMetres(fence.lat, fence.lng, lat, lng) : 0;
+  const within = fence.configured ? distance <= fence.radius_m : true;
+  const rows = await querySql(
+    `SELECT id, name, assigned_gate, is_online FROM guard_duty_profiles WHERE id = ? AND society_id = ? LIMIT 1`,
+    [guardId, societyId]
+  );
+  const guard = rows[0];
+  if (!guard) {
+    return {
+      distance_m: distance,
+      radius_m: fence.radius_m,
+      is_within_geofence: within,
+      geofence_configured: fence.configured,
+      alerted: false
+    };
+  }
+  await executeSql(
+    `UPDATE guard_duty_profiles
+     SET current_lat = ?, current_lng = ?, is_within_geofence = ?,
+         distance_from_post_meters = ?, last_gps_ping = CURRENT_TIMESTAMP
+     WHERE id = ?`,
+    [lat, lng, within ? 1 : 0, distance, guardId]
+  );
+  let alerted = false;
+  const onDuty = Number(guard.is_online || 0) === 1;
+  if (fence.configured && !within && onDuty) {
+    const open = await querySql(
+      `SELECT id FROM security_alerts
+       WHERE society_id = ? AND guard_id = ? AND alert_type = 'GEOFENCE_BREACH' AND status = 'ACTIVE'
+       LIMIT 1`,
+      [societyId, guardId]
+    );
+    if (!open[0]) {
+      await executeSql(
+        `INSERT INTO security_alerts
+           (id, society_id, guard_id, guard_name, alert_type, severity, location, description, status)
+         VALUES (?, ?, ?, ?, 'GEOFENCE_BREACH', 'WARNING', ?, ?, 'ACTIVE')`,
+        [
+          `alt_geo_${Date.now()}`,
+          societyId,
+          guardId,
+          String(guard.name || "Guard"),
+          String(guard.assigned_gate || "Gate 01"),
+          `Guard ${distance}m from the post (limit ${fence.radius_m}m). Live location on the security tab.`
+        ]
+      );
+      alerted = true;
+    }
+  }
+  return {
+    distance_m: distance,
+    radius_m: fence.radius_m,
+    is_within_geofence: within,
+    geofence_configured: fence.configured,
+    alerted
+  };
+}
+function signatureJson(sig) {
+  return JSON.stringify(sig);
+}
+function parseSignature(raw) {
+  try {
+    const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
+    if (parsed && Array.isArray(parsed.crops) && parsed.crops.length) {
+      return parsed;
+    }
+  } catch {
+  }
+  return null;
+}
+async function saveGuardMasterPhoto(societyId, guardId, dataUrl) {
+  const signature = signatureOfDataUrl(dataUrl);
+  if (!signature) {
+    return { ok: false, message: "Send the photo as a PNG data URL; other formats cannot be matched." };
+  }
+  await executeSql(`UPDATE guard_duty_profiles SET master_face = ?, master_photo_url = ? WHERE id = ? AND society_id = ?`, [
+    signatureJson(signature),
+    dataUrl,
+    guardId,
+    societyId
+  ]);
+  await executeSql(
+    `UPDATE colony_credentials SET face_png = ? WHERE society_id = ? AND subject_id = ? AND role = 'guard'`,
+    [signatureJson(signature), societyId, guardId]
+  );
+  return { ok: true, message: "Reference photo saved." };
+}
+async function masterSignature(societyId, guardId) {
+  const cred = await querySql(
+    `SELECT face_png FROM colony_credentials
+     WHERE society_id = ? AND subject_id = ? AND role = 'guard' AND status = 'active'
+     ORDER BY issued_at DESC LIMIT 1`,
+    [societyId, guardId]
+  );
+  const fromCred = parseSignature(cred[0]?.face_png);
+  if (fromCred) return fromCred;
+  const duty = await querySql(`SELECT master_face FROM guard_duty_profiles WHERE id = ? AND society_id = ? LIMIT 1`, [
+    guardId,
+    societyId
+  ]);
+  return parseSignature(duty[0]?.master_face);
+}
+async function verifyGuardFace(societyId, guardId, capturedDataUrl) {
+  const captured = signatureOfDataUrl(capturedDataUrl);
+  if (!captured) {
+    return { status: "FAILED", score: 0, message: "The capture could not be read. Take the photo again." };
+  }
+  const master = await masterSignature(societyId, guardId);
+  if (!master) {
+    return {
+      status: "NO_REFERENCE",
+      score: 0,
+      message: "No enrolment photo on file for this guard. The society admin has to capture it in Access first."
+    };
+  }
+  const match = compareFace(master, captured);
+  const nowTime = (/* @__PURE__ */ new Date()).toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" });
+  await executeSql(
+    `INSERT INTO guard_face_verification_logs
+       (id, society_id, guard_id, guard_name, captured_photo_url, master_photo_url, match_score, status, verification_notes, operator_type)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'AUTO_PHOTO_MATCH')`,
+    [
+      `fvl_${Date.now()}`,
+      societyId,
+      guardId,
+      String((await querySql(`SELECT name FROM guard_duty_profiles WHERE id = ? LIMIT 1`, [guardId]))[0]?.name || "Guard"),
+      capturedDataUrl,
+      String((await querySql(`SELECT master_photo_url FROM guard_duty_profiles WHERE id = ? LIMIT 1`, [guardId]))[0]?.master_photo_url || ""),
+      match.score,
+      match.passed ? "PASSED" : "FAILED",
+      match.passed ? `Live photo matched the enrolment photo (${match.score}%).` : `Live photo did not match the enrolment photo (${match.score}%). Alarm raised for the society admin.`
+    ]
+  );
+  if (match.passed) {
+    await executeSql(
+      `UPDATE guard_duty_profiles
+       SET is_online = 1, face_verification_status = 'VERIFIED', last_face_verified_at = ?,
+           next_verification_due_minutes = 60, last_verification_confidence = ?
+       WHERE id = ?`,
+      [nowTime, match.score, guardId]
+    );
+    return { status: "PASSED", score: match.score, message: `Face verified (${match.score}% match). On duty for the next hour.` };
+  }
+  await executeSql(
+    `UPDATE guard_duty_profiles
+     SET face_verification_status = 'FAILED', last_verification_confidence = ?
+     WHERE id = ?`,
+    [match.score, guardId]
+  );
+  await executeSql(
+    `INSERT INTO security_alerts
+       (id, society_id, guard_id, guard_name, alert_type, severity, location, description, status)
+     VALUES (?, ?, ?, ?, 'FACE_MISMATCH', 'CRITICAL', ?, ?, 'ACTIVE')`,
+    [
+      `alt_face_${Date.now()}`,
+      societyId,
+      guardId,
+      String((await querySql(`SELECT name FROM guard_duty_profiles WHERE id = ? LIMIT 1`, [guardId]))[0]?.name || "Guard"),
+      "Guard post",
+      `Vigilance photo did not match the guard on file (${match.score}%). Check the post.`
+    ]
+  );
+  return {
+    status: "FAILED",
+    score: match.score,
+    message: `Face did not match (${match.score}%). The society admin has been alerted.`
+  };
+}
+
 // src/server/access.ts
 var import_crypto4 = __toESM(require("crypto"));
 function hashCode(societyId, loginId, pin) {
@@ -2235,13 +2685,17 @@ function makeLoginId(role, colonyCode, unit) {
   const tag = role === "guard" ? "GRD" : String(unit || "RES").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6) || "RES";
   return `${code}-${tag}-${randomDigits(4)}`;
 }
+function faceSignatureJson(dataUrl) {
+  const signature = signatureOfDataUrl(dataUrl);
+  return signature ? JSON.stringify(signature) : null;
+}
 async function issueCredential(input) {
   const pin = randomDigits(4);
   const loginId = input.existingId || makeLoginId(input.role, input.colonyCode, input.unit || "");
   const id = `cred_${import_crypto4.default.randomBytes(8).toString("hex")}`;
   await executeSql(
-    `INSERT INTO colony_credentials (id, society_id, role, subject_id, unit, name, phone, login_id, pin_hash, photo_url, id_proof_url, status, issued_by)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)`,
+    `INSERT INTO colony_credentials (id, society_id, role, subject_id, unit, name, phone, login_id, pin_hash, photo_url, id_proof_url, face_png, status, issued_by)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)`,
     [
       id,
       input.societyId,
@@ -2254,6 +2708,7 @@ async function issueCredential(input) {
       hashCode(input.societyId, loginId, pin),
       input.photoUrl || null,
       input.idProofUrl || null,
+      input.photoPng ? faceSignatureJson(input.photoPng) : null,
       input.issuedBy || "admin"
     ]
   );
@@ -3708,6 +4163,7 @@ async function initDatabase() {
     await ensureColonyDevices();
     await ensureIncidentLayer();
     await ensureAccessLayer();
+    await ensureGuardLayer();
     console.log("[smartaisociety] Database ready (colony + device fabric + issued IDs active)");
   } catch (err) {
     console.error("[smartaisociety] Database init failed, starting in degraded mode:", err);
@@ -4206,6 +4662,7 @@ app.post("/api/society-panel/enroll", async (req, res) => {
       phone,
       photoUrl: photo,
       idProofUrl: idProof,
+      photoPng: String(req.body.photo_png || "").trim(),
       issuedBy: String(req.adminName || "admin")
     });
     res.json({
@@ -5805,161 +6262,70 @@ app.post("/api/guard/duty-status", async (req, res) => {
 });
 app.post("/api/guard/location", async (req, res) => {
   try {
-    const {
-      guard_id = "guard_01",
-      lat,
-      lng,
-      is_within_geofence,
-      distance_from_post_meters
-    } = req.body;
-    const withinGeoVal = is_within_geofence ? 1 : 0;
-    await executeSql(`
-      UPDATE guard_duty_profiles
-      SET current_lat = ?, current_lng = ?, is_within_geofence = ?,
-          distance_from_post_meters = ?, last_gps_ping = CURRENT_TIMESTAMP
-      WHERE id = ?
-    `, [lat, lng, withinGeoVal, distance_from_post_meters, guard_id]);
-    if (!is_within_geofence) {
-      const [guard] = await querySql(`SELECT * FROM guard_duty_profiles WHERE id = ?`, [guard_id]);
-      if (guard && guard.is_online === 1) {
-        const altId = `alt_geo_${Date.now()}`;
-        await executeSql(`
-          INSERT INTO security_alerts (
-            id, society_id, guard_id, guard_name, alert_type, severity,
-            location, description, status
-          ) VALUES (?, ?, ?, ?, 'GEOFENCE_BREACH', 'WARNING', ?, ?, 'ACTIVE')
-        `, [
-          altId,
-          guard.society_id,
-          guard_id,
-          guard.name,
-          guard.assigned_gate || "Gate 01",
-          `Guard drifted ${distance_from_post_meters}m away from designated perimeter!`
-        ]);
-      }
+    const guardId = String(req.body.guard_id || req.body.guardId || "guard_01");
+    const lat = Number(req.body.lat);
+    const lng = Number(req.body.lng);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat === 0 && lng === 0) {
+      return res.status(400).json({ error: "A real GPS latitude and longitude are required." });
     }
-    const [updated] = await querySql(`SELECT * FROM guard_duty_profiles WHERE id = ?`, [guard_id]);
-    res.json({ success: true, guard: updated });
+    const verdict = await recordGuardLocation(societyOf(req), guardId, lat, lng);
+    res.json({ success: true, guard_id: guardId, ...verdict });
   } catch (err) {
     res.status(500).json({ error: String(err) });
   }
 });
 app.post("/api/guard/master-photo", async (req, res) => {
   try {
-    const guard_id = req.body.guard_id || req.body.guardId || "guard_01";
-    const master_photo_url = req.body.master_photo_url || req.body.masterPhotoUrl || req.body.photoUrl;
-    if (!master_photo_url) {
-      return res.status(400).json({ error: "master_photo_url is required" });
-    }
-    await executeSql(`
-      UPDATE guard_duty_profiles
-      SET master_photo_url = ?
-      WHERE id = ?
-    `, [master_photo_url, guard_id]);
-    const [updated] = await querySql(`SELECT * FROM guard_duty_profiles WHERE id = ?`, [guard_id]);
-    res.json({ success: true, guard: updated, message: "Master reference photo updated successfully." });
+    const guardId = String(req.body.guard_id || req.body.guardId || "guard_01");
+    const photo = String(req.body.photo || req.body.master_photo_url || req.body.masterPhotoUrl || "").trim();
+    if (!photo) return res.status(400).json({ error: "photo is required" });
+    const saved = await saveGuardMasterPhoto(societyOf(req), guardId, photo);
+    if (!saved.ok) return res.status(400).json({ error: saved.message });
+    res.json({ success: true, message: saved.message });
   } catch (err) {
     res.status(500).json({ error: String(err) });
   }
 });
 app.post("/api/guard/verify-face", async (req, res) => {
   try {
-    const guard_id = req.body.guard_id || req.body.guardId || "guard_01";
-    const captured_photo_url = req.body.captured_photo_url || req.body.capturedPhotoUrl || "https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=400";
-    const facial_landmarks = req.body.facial_landmarks || req.body.facialLandmarks;
-    const simulate_mismatch = Boolean(req.body.simulate_mismatch ?? req.body.simulateMismatch ?? false);
-    const [guard] = await querySql(`SELECT * FROM guard_duty_profiles WHERE id = ?`, [guard_id]);
-    if (!guard) {
-      return res.status(404).json({ error: "Guard not found" });
-    }
-    let matchScore = 95.4;
-    let isMatch = true;
-    if (simulate_mismatch) {
-      matchScore = 48.2;
-      isMatch = false;
-    } else if (facial_landmarks) {
-      const eyeDist = facial_landmarks.eyeDistance || 0.42;
-      const noseChin = facial_landmarks.noseToChinRatio || 0.58;
-      const symmetry = facial_landmarks.confidenceScore || 0.92;
-      matchScore = Math.min(99.4, Math.max(75, Number((symmetry * 96 + eyeDist / 0.45 * 2).toFixed(1))));
-      isMatch = matchScore >= 80;
-    }
-    const logId = `fvl_${Date.now()}`;
-    const nowTime = (/* @__PURE__ */ new Date()).toLocaleTimeString("en-US", { hour: "2-digit", minute: "2-digit" });
-    if (isMatch) {
-      await executeSql(`
-        UPDATE guard_duty_profiles
-        SET is_online = 1,
-            face_verification_status = 'VERIFIED',
-            last_face_verified_at = ?,
-            next_verification_due_minutes = 60,
-            last_verification_confidence = ?
-        WHERE id = ?
-      `, [nowTime, matchScore, guard_id]);
-      await executeSql(`
-        INSERT INTO guard_face_verification_logs (
-          id, society_id, guard_id, guard_name, captured_photo_url,
-          master_photo_url, match_score, status, verification_notes, operator_type
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'PASSED', 'Biometric facial geometric landmarks (pupillary distance, nasal-chin bridge) verified. Dress/hair ignored.', 'AUTO_AI_MATCH')
-      `, [
-        logId,
-        guard.society_id,
-        guard_id,
-        guard.name,
-        captured_photo_url || guard.master_photo_url,
-        guard.master_photo_url,
-        matchScore
-      ]);
-      const [updated] = await querySql(`SELECT * FROM guard_duty_profiles WHERE id = ?`, [guard_id]);
-      res.json({
-        verified: true,
-        matchScore,
-        message: `\u2713 Facial feature verified (${matchScore}% match). Guard confirmed ON DUTY for 60 mins.`,
-        guard: updated
-      });
-    } else {
-      await executeSql(`
-        UPDATE guard_duty_profiles
-        SET face_verification_status = 'FAILED',
-            last_verification_confidence = ?
-        WHERE id = ?
-      `, [matchScore, guard_id]);
-      await executeSql(`
-        INSERT INTO guard_face_verification_logs (
-          id, society_id, guard_id, guard_name, captured_photo_url,
-          master_photo_url, match_score, status, verification_notes, operator_type
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'FAILED', 'Facial feature geometry mismatch with master reference photo. Alerting Society Panel.', 'AUTO_AI_MATCH')
-      `, [
-        logId,
-        guard.society_id,
-        guard_id,
-        guard.name,
-        captured_photo_url || guard.master_photo_url,
-        guard.master_photo_url,
-        matchScore
-      ]);
-      const altId = `alt_face_${Date.now()}`;
-      await executeSql(`
-        INSERT INTO security_alerts (
-          id, society_id, guard_id, guard_name, alert_type, severity,
-          location, description, status
-        ) VALUES (?, ?, ?, ?, 'FACIAL_VERIFICATION_FAILED', 'HIGH', ?, ?, 'ACTIVE')
-      `, [
-        altId,
-        guard.society_id,
-        guard_id,
-        guard.name,
-        guard.assigned_gate || "Gate 01",
-        `Guard facial verification failed (Score: ${matchScore}%). Possible unauthorized proxy or unattended post!`
-      ]);
-      const [updated] = await querySql(`SELECT * FROM guard_duty_profiles WHERE id = ?`, [guard_id]);
-      res.status(403).json({
+    const guardId = String(req.body.guard_id || req.body.guardId || "guard_01");
+    const photo = String(req.body.photo || req.body.captured_photo_url || "").trim();
+    if (!photo) {
+      return res.status(400).json({
         verified: false,
-        matchScore,
-        error: `Face verification failed (${matchScore}% match). Emergency vigilance alert sent to Society Panel!`,
-        guard: updated
+        error: "PHOTO_REQUIRED",
+        message: "Take a live photo for the vigilance round."
       });
     }
+    const verdict = await verifyGuardFace(societyOf(req), guardId, photo);
+    if (verdict.status === "NO_REFERENCE") {
+      return res.status(409).json({ verified: false, error: "NO_REFERENCE_PHOTO", message: verdict.message });
+    }
+    if (verdict.status === "FAILED") {
+      return res.status(403).json({ verified: false, matchScore: verdict.score, error: verdict.message });
+    }
+    const [guard] = await querySql(`SELECT * FROM guard_duty_profiles WHERE id = ?`, [guardId]);
+    res.json({ verified: true, matchScore: verdict.score, message: verdict.message, guard });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+app.get("/api/colony/geofence", async (req, res) => {
+  try {
+    res.json(await geofenceOf(societyOf(req)));
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+app.put("/api/colony/geofence", async (req, res) => {
+  try {
+    const lat = Number(req.body.lat);
+    const lng = Number(req.body.lng);
+    const radius = Number(req.body.radius_m || req.body.radius || 150);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+      return res.status(400).json({ error: "lat and lng are required" });
+    }
+    res.json(await saveGeofence(societyOf(req), lat, lng, radius));
   } catch (err) {
     res.status(500).json({ error: String(err) });
   }

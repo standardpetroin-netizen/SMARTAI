@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:geolocator/geolocator.dart';
 
 import '../../services/api_service.dart';
 import '../../theme.dart';
@@ -75,6 +76,8 @@ class SecurityTab extends StatelessWidget {
                   ],
                 ),
               )),
+        const SizedBox(height: 18),
+        const _GeofenceCard(),
         const SizedBox(height: 18),
         const SectionTitle(title: 'Guard roster & geofence', kicker: 'Duty tracking'),
         ...data.roster.map((g) {
@@ -213,6 +216,154 @@ class SecurityTab extends StatelessWidget {
               ),
             )),
       ],
+    );
+  }
+}
+
+/// Where the post is. The guard's phone sends GPS; the server measures the distance from
+/// this centre and raises the alarm, so the area has to be set once by the society admin.
+class _GeofenceCard extends StatefulWidget {
+  const _GeofenceCard();
+
+  @override
+  State<_GeofenceCard> createState() => _GeofenceCardState();
+}
+
+class _GeofenceCardState extends State<_GeofenceCard> {
+  final _radius = TextEditingController(text: '150');
+  bool _loading = true;
+  bool _busy = false;
+  Map<String, dynamic> _fence = const {};
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void dispose() {
+    _radius.dispose();
+    super.dispose();
+  }
+
+  Future<void> _load() async {
+    try {
+      final fence = await Api.geofence();
+      if (!mounted) return;
+      setState(() {
+        _fence = fence;
+        _loading = false;
+        final r = numOf(fence, 'radius_m', 150).toInt();
+        if (r > 0) _radius.text = '$r';
+      });
+    } catch (_) {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  Future<void> _save({bool useCurrent = false}) async {
+    setState(() => _busy = true);
+    try {
+      double lat = numOf(_fence, 'lat', 0).toDouble();
+      double lng = numOf(_fence, 'lng', 0).toDouble();
+      if (useCurrent) {
+        var permission = await Geolocator.checkPermission();
+        if (permission == LocationPermission.denied) {
+          permission = await Geolocator.requestPermission();
+        }
+        if (permission == LocationPermission.denied || permission == LocationPermission.deniedForever) {
+          if (mounted) {
+            setState(() => _busy = false);
+            toastWarn(context, 'Location permission is needed to read the post.');
+          }
+          return;
+        }
+        final position = await Geolocator.getCurrentPosition(
+          locationSettings: const LocationSettings(accuracy: LocationAccuracy.high, timeLimit: Duration(seconds: 20)),
+        );
+        lat = position.latitude;
+        lng = position.longitude;
+      }
+      if (lat == 0 && lng == 0) {
+        if (mounted) {
+          setState(() => _busy = false);
+          toastWarn(context, 'Stand at the gate and tap "Use my location" first.');
+        }
+        return;
+      }
+      final saved = await Api.setGeofence(lat: lat, lng: lng, radiusM: int.tryParse(_radius.text.trim()) ?? 150);
+      if (!mounted) return;
+      setState(() {
+        _fence = saved;
+        _busy = false;
+      });
+      toastOk(context, 'Post area saved. Guard phones now alarm outside it.');
+    } catch (err) {
+      if (!mounted) return;
+      setState(() => _busy = false);
+      toastErr(context, '$err');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final configured = _fence['configured'] == true;
+    return Glass(
+      padding: const EdgeInsets.all(14),
+      radius: AppRadius.md,
+      accent: configured ? AppColors.emerald : AppColors.amber,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.my_location_rounded, size: 18, color: configured ? AppColors.emerald : AppColors.amber),
+              const SizedBox(width: 8),
+              Text('Guard post area', style: AppText.h3.copyWith(fontSize: 14)),
+              const Spacer(),
+              Pill(configured ? 'SET' : 'NOT SET', dense: true),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text(
+            configured
+                ? 'Centre ${numOf(_fence, 'lat', 0).toStringAsFixed(5)}, ${numOf(_fence, 'lng', 0).toStringAsFixed(5)} · radius ${numOf(_fence, 'radius_m', 150).toInt()}m'
+                : 'Stand at the gate and tap "Use my location". A guard phone outside this radius raises a geofence alarm.',
+            style: AppText.bodySmall.copyWith(fontSize: 11.5, height: 1.5),
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              SizedBox(
+                width: 96,
+                child: TextField(
+                  controller: _radius,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(labelText: 'Radius (m)'),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: GhostButton(
+                  label: _loading ? 'Loading' : 'Use my location',
+                  icon: Icons.gps_fixed_rounded,
+                  dense: true,
+                  expand: true,
+                  onPressed: _busy || _loading ? null : () => _save(useCurrent: true),
+                ),
+              ),
+              const SizedBox(width: 8),
+              GhostButton(
+                label: 'Save',
+                icon: Icons.save_rounded,
+                dense: true,
+                onPressed: _busy || _loading ? null : () => _save(),
+              ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 }

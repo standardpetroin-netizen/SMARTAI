@@ -5,6 +5,7 @@ import 'package:image_picker/image_picker.dart';
 
 import '../../l10n/l10n.dart';
 import '../../services/api_service.dart';
+import '../../services/photo.dart';
 import '../../theme.dart';
 import '../../widgets/kit.dart';
 
@@ -225,6 +226,7 @@ class _EnrolSheetState extends State<_EnrolSheet> {
   final _unit = TextEditingController();
   final _gate = TextEditingController(text: 'Gate 01');
   String _photo = '';
+  String _photoPng = '';
   String _idProof = '';
   bool _busy = false;
   String? _error;
@@ -241,11 +243,22 @@ class _EnrolSheetState extends State<_EnrolSheet> {
       if (picked == null) return;
       final bytes = await picked.readAsBytes();
       final b64 = 'data:image/jpeg;base64,${base64Encode(bytes)}';
+      // The same photo is also kept as a square PNG: that is the copy the guard's
+      // vigilance round is matched against, because the server can decode PNG directly.
+      String png = '';
+      if (!proof) {
+        try {
+          png = await PhotoBytes.squarePng(bytes);
+        } catch (_) {
+          png = '';
+        }
+      }
       setState(() {
         if (proof) {
           _idProof = b64;
         } else {
           _photo = b64;
+          _photoPng = png;
         }
       });
     } catch (e) {
@@ -272,6 +285,7 @@ class _EnrolSheetState extends State<_EnrolSheet> {
         unit: _unit.text.trim().toUpperCase(),
         gate: _gate.text.trim(),
         photo: _photo,
+        photoPng: _photoPng,
         idProof: _idProof,
       );
       if (!mounted) return;

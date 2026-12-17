@@ -3,8 +3,11 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:geolocator/geolocator.dart';
+import 'package:image_picker/image_picker.dart';
 
 import '../services/api_service.dart';
+import '../services/photo.dart';
 import '../services/session.dart';
 import '../l10n/l10n.dart';
 import '../theme.dart';
@@ -131,7 +134,7 @@ class _GateTerminalScreenState extends State<GateTerminalScreen> {
             _GuardCard(
               profile: data.profile,
               onDutyToggle: () => _toggleDuty(data),
-              onDrift: () => _simulateDrift(data),
+              onDrift: () => _pingLocation(data),
               onFaceVerify: () => _verifyFace(data),
             ),
             const SizedBox(height: 12),
@@ -418,43 +421,49 @@ class _GateTerminalScreenState extends State<GateTerminalScreen> {
     }
   }
 
-  Future<void> _simulateDrift(_GateData data) async {
-    try {
-      await Api.simulateDrift(lat: numOf(data.profile, 'current_lat', 12.9279).toDouble() + 0.0004, lng: numOf(data.profile, 'current_lng', 77.6828).toDouble());
-      _refresh();
-      if (mounted) toastWarn(context, 'GPS drift simulated. Post supervisor notified.');
-    } catch (err) {
-      if (mounted) toastErr(context, '$err');
-    }
-  }
-
+  /// The vigilance round: take a live photo, let the server compare it with the guard on file.
   Future<void> _verifyFace(_GateData data) async {
+    final guardId = s(data.profile, 'id', 'guard_01');
+    XFile? shot;
     try {
-      final result = await Api.verifyFace();
+      shot = await ImagePicker().pickImage(
+        source: ImageSource.camera,
+        preferredCameraDevice: CameraDevice.front,
+        maxWidth: 640,
+        maxHeight: 640,
+        imageQuality: 80,
+      );
+    } catch (err) {
+      if (mounted) toastErr(context, 'Could not open the camera: $err');
+      return;
+    }
+    if (shot == null) return;
+    if (mounted) toastOk(context, 'Checking the photo against the guard on file...');
+    try {
+      final png = await PhotoBytes.squarePng(await shot.readAsBytes());
+      final result = await Api.verifyFace(photo: png, guardId: guardId);
       _refresh();
       if (!mounted) return;
-      final passed = s(result, 'status', 'PASSED') == 'PASSED';
+      final score = numOf(result, 'matchScore', 0).toStringAsFixed(1);
       await showAppSheet<void>(
         context,
-        title: passed ? 'Face verified' : 'Face mismatch',
-        subtitle: passed ? 'Biometric vigilance check cleared.' : 'Supervisor review required.',
+        title: 'Face verified',
+        subtitle: 'Vigilance round cleared. On duty for the next hour.',
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
               children: [
-                Icon(passed ? Icons.verified_user_rounded : Icons.gpp_bad_rounded,
-                    size: 22, color: passed ? AppColors.emerald : AppColors.red),
+                const Icon(Icons.verified_user_rounded, size: 22, color: AppColors.emerald),
                 const SizedBox(width: 10),
-                Text('${numOf(result, 'match_score', 0).toStringAsFixed(1)}% match',
-                    style: AppText.metric.copyWith(fontSize: 22)),
+                Text('$score% match', style: AppText.metric.copyWith(fontSize: 22)),
               ],
             ),
             const SizedBox(height: 12),
-            KeyValue(label: 'Guard', value: s(result, 'guard_name', 'Ram Singh'), mono: false),
-            KeyValue(label: 'Operator', value: s(result, 'operator_type', 'AUTO_AI_MATCH')),
+            KeyValue(label: 'Guard', value: s(data.profile, 'name', _guardName), mono: false),
+            KeyValue(label: 'Matched against', value: 'enrolment photo on file'),
             const SizedBox(height: 8),
-            Text(s(result, 'verification_notes', 'Facial landmarks matched against the master reference photo.'),
+            Text(s(result, 'message', 'Live photo matched the enrolment photo.'),
                 style: AppText.bodySmall.copyWith(fontSize: 11, height: 1.5)),
             const SizedBox(height: 14),
             AppButton(label: 'Close', expand: true, onPressed: () => Navigator.of(context).pop()),
@@ -462,7 +471,69 @@ class _GateTerminalScreenState extends State<GateTerminalScreen> {
         ),
       );
     } catch (err) {
-      if (mounted) toastErr(context, '$err');
+      _refresh();
+      if (!mounted) return;
+      final message = '$err';
+      final noReference = message.contains('NO_REFERENCE') || message.contains('enrolment photo on file');
+      await showAppSheet<void>(
+        context,
+        title: noReference ? 'No photo on file' : 'Face did not match',
+        subtitle: noReference
+            ? 'Ask the society admin to capture this guard photo in Access.'
+            : 'The society admin has been alerted. Stand at the post and try again in better light.',
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Icon(Icons.gpp_bad_rounded, size: 22, color: AppColors.red),
+                const SizedBox(width: 10),
+                Text(noReference ? 'Setup needed' : 'Alarm raised',
+                    style: AppText.metric.copyWith(fontSize: 20)),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Text(message, style: AppText.bodySmall.copyWith(fontSize: 11, height: 1.5)),
+            const SizedBox(height: 14),
+            AppButton(label: 'Close', expand: true, onPressed: () => Navigator.of(context).pop()),
+          ],
+        ),
+      );
+    }
+  }
+
+  /// Real GPS, measured on the server against the colony's post centre.
+  Future<void> _pingLocation(_GateData data) async {
+    final guardId = s(data.profile, 'id', 'guard_01');
+    try {
+      final permission = await Geolocator.checkPermission();
+      var granted = permission;
+      if (permission == LocationPermission.denied) {
+        granted = await Geolocator.requestPermission();
+      }
+      if (granted == LocationPermission.denied || granted == LocationPermission.deniedForever) {
+        if (mounted) toastWarn(context, 'Location permission is needed for the geofence.');
+        return;
+      }
+      final position = await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(accuracy: LocationAccuracy.high, timeLimit: Duration(seconds: 20)),
+      );
+      final result = await Api.pingLocation(lat: position.latitude, lng: position.longitude, guardId: guardId);
+      _refresh();
+      if (!mounted) return;
+      final inside = result['is_within_geofence'] == true;
+      final distance = numOf(result, 'distance_m', 0).toInt();
+      final radius = numOf(result, 'radius_m', 0).toInt();
+      final configured = result['geofence_configured'] == true;
+      if (!configured) {
+        toastWarn(context, 'Location sent. The society admin still has to set the post area.');
+      } else if (inside) {
+        toastOk(context, 'At the post: ${distance}m from centre (limit ${radius}m).');
+      } else {
+        toastErr(context, 'Outside the post by ${distance}m. Alarm sent to the society admin.');
+      }
+    } catch (err) {
+      if (mounted) toastErr(context, 'Could not read the GPS: $err');
     }
   }
 
@@ -832,9 +903,8 @@ class _GuardCard extends StatelessWidget {
               ),
               const SizedBox(width: 8),
               GhostButton(
-                label: 'Drift',
-                icon: Icons.gps_off_rounded,
-                color: AppColors.red,
+                label: 'My post',
+                icon: Icons.my_location_rounded,
                 dense: true,
                 onPressed: onDrift,
               ),
