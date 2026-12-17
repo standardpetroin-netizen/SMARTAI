@@ -8,6 +8,7 @@ import '../l10n/l10n.dart';
 import '../theme.dart';
 import '../widgets/kit.dart';
 import '../widgets/live_feed.dart';
+import '../widgets/tamper_replay.dart';
 
 /// Colony CCTV wall: every camera the admin has mapped, live.
 class CctvScreen extends StatefulWidget {
@@ -79,6 +80,10 @@ class _CctvScreenState extends State<CctvScreen> {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            // The evidence film: a covered camera is not a blind spot, and everyone on this
+            // terminal can watch what the drone saw.
+            const TamperReplay(),
+            const SizedBox(height: 16),
             Row(
               children: [
                 Metric(label: 'CAMERAS', value: '${cameras.length}', sub: 'mapped in ${colony?.name ?? 'colony'}'),
