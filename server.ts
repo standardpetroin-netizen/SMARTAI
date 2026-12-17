@@ -48,6 +48,18 @@ import {
   receiptsForSociety,
 } from './src/server/payments.js';
 import {
+  ensureFacilitiesLayer,
+  saveAmenity,
+  listAmenities,
+  amenityAvailability,
+  bookAmenity,
+  payBooking,
+  cancelBooking,
+  listBookings,
+  logTanker,
+  tankerLog,
+} from './src/server/facilities.js';
+import {
   ensureOpsLayer,
   createStaffPass,
   listStaffPasses,
@@ -278,6 +290,7 @@ async function initDatabase(): Promise<void> {
     await ensureTwoFactorLayer();
     await ensureComplianceLayer();
     await ensureOpsLayer();
+    await ensureFacilitiesLayer();
     console.log('[smartaisociety] Database ready (colony + device fabric + issued IDs active)');
   } catch (err) {
     console.error('[smartaisociety] Database init failed, starting in degraded mode:', err);
@@ -1253,6 +1266,105 @@ app.post('/api/society-panel/bills', async (req: Request, res: Response) => {
 /* =========================================================================
    Society daily ops: staff passes, vehicles, parcels, documents, AMC, camera health.
    ========================================================================= */
+
+/* =========================================================================
+   Amenities with money attached, and the water a tanker actually delivers.
+   ========================================================================= */
+
+app.get('/api/amenities', async (req: Request, res: Response) => {
+  try {
+    res.json({ amenities: await listAmenities(societyOf(req)) });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/amenities', async (req: Request, res: Response) => {
+  try {
+    const societyId = societyOf(req);
+    const out = await saveAmenity(societyId, req.body || {});
+    if (!out.ok) return res.status(400).json({ error: out.error });
+    await logAdminAction({ societyId, method: 'POST', path: '/api/amenities', summary: `amenity saved ${req.body?.name}` });
+    res.json({ success: true, amenity: out.amenity });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.get('/api/amenities/:id/availability', async (req: Request, res: Response) => {
+  try {
+    const date = String(req.query.date || new Date().toISOString().slice(0, 10));
+    res.json(await amenityAvailability(societyOf(req), String(req.params.id), date));
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.get('/api/amenity-bookings', async (req: Request, res: Response) => {
+  try {
+    const claim = await claimOf(req);
+    const unit = req.query.unit ? String(req.query.unit) : claim?.unit;
+    res.json({ bookings: await listBookings(societyOf(req), unit) });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/amenity-bookings', async (req: Request, res: Response) => {
+  try {
+    const societyId = societyOf(req);
+    const claim = await claimOf(req);
+    const body = { ...(req.body || {}) };
+    if (claim?.unit) body.unit = claim.unit;
+    const out = await bookAmenity(societyId, body);
+    if (!out.ok) return res.status(400).json({ error: out.error });
+    res.status(201).json({ success: true, booking: out.booking, needs_payment: out.needs_payment });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/amenity-bookings/:id/pay', async (req: Request, res: Response) => {
+  try {
+    const out = await payBooking(societyOf(req), String(req.params.id), req.body || {});
+    if (!out.ok) return res.status(400).json({ error: out.error });
+    res.json({ success: true, booking: out.booking });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/amenity-bookings/:id/cancel', async (req: Request, res: Response) => {
+  try {
+    const out = await cancelBooking(societyOf(req), String(req.params.id));
+    if (!out.ok) return res.status(400).json({ error: out.error });
+    res.json({ success: true, refund_inr: out.refund_inr, rule: out.rule, booking: out.booking });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.get(['/api/ops/water-tankers', '/api/water-tankers'], async (req: Request, res: Response) => {
+  try {
+    res.json(await tankerLog(societyOf(req)));
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post(['/api/ops/water-tankers', '/api/water-tankers'], async (req: Request, res: Response) => {
+  try {
+    const societyId = societyOf(req);
+    const claim = await claimOf(req);
+    const body = { ...(req.body || {}) };
+    if (!body.logged_by && claim?.unit) body.logged_by = claim.unit;
+    const out = await logTanker(societyId, body);
+    if (!out.ok) return res.status(400).json({ error: out.error });
+    res.status(201).json({ success: true, tanker: out.tanker, verdict: out.verdict });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
 
 app.get('/api/ops/staff', async (req: Request, res: Response) => {
   try {

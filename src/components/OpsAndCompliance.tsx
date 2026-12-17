@@ -11,6 +11,8 @@ import {
   Users,
   Video,
   Wrench,
+  Droplets,
+  CalendarCheck,
 } from 'lucide-react';
 
 /**
@@ -93,16 +95,27 @@ export const OpsDesk: React.FC<{ societyId: string; showToast: Toast }> = ({ soc
   const [docs, setDocs] = useState<{ documents: any[]; expiring: any[] }>({ documents: [], expiring: [] });
   const [amc, setAmc] = useState<{ contracts: any[]; due: any[] }>({ contracts: [], due: [] });
   const [cameras, setCameras] = useState<any[]>([]);
+  const [amenities, setAmenities] = useState<any[]>([]);
+  const [bookings, setBookings] = useState<any[]>([]);
+  const [tankers, setTankers] = useState<{ entries: any[]; litres_accepted: number; litres_rejected: number; billed_inr: number }>({
+    entries: [],
+    litres_accepted: 0,
+    litres_rejected: 0,
+    billed_inr: 0,
+  });
   const [busy, setBusy] = useState('');
 
   const load = useCallback(async () => {
-    const [a, b, c, d, e, f] = await Promise.all([
+    const [a, b, c, d, e, f, g, h, i] = await Promise.all([
       getJson(`/api/ops/staff?${q(societyId)}`).catch(() => ({ passes: [] })),
       getJson(`/api/ops/vehicles?${q(societyId)}`).catch(() => ({ vehicles: [] })),
       getJson(`/api/ops/parcels?${q(societyId)}`).catch(() => ({ parcels: [] })),
       getJson(`/api/ops/documents?${q(societyId)}`).catch(() => ({ documents: [], expiring: [] })),
       getJson(`/api/ops/amc?${q(societyId)}`).catch(() => ({ contracts: [], due: [] })),
       getJson(`/api/ops/cameras/offline?${q(societyId)}&minutes=5`).catch(() => ({ offline: [] })),
+      getJson(`/api/amenities?${q(societyId)}`).catch(() => ({ amenities: [] })),
+      getJson(`/api/amenity-bookings?${q(societyId)}`).catch(() => ({ bookings: [] })),
+      getJson(`/api/water-tankers?${q(societyId)}`).catch(() => ({ entries: [], litres_accepted: 0, litres_rejected: 0, billed_inr: 0 })),
     ]);
     setPasses(a.passes || []);
     setVehicles(b.vehicles || []);
@@ -110,6 +123,9 @@ export const OpsDesk: React.FC<{ societyId: string; showToast: Toast }> = ({ soc
     setDocs({ documents: d.documents || [], expiring: d.expiring || [] });
     setAmc({ contracts: e.contracts || [], due: e.due || [] });
     setCameras(f.offline || []);
+    setAmenities(g.amenities || []);
+    setBookings(h.bookings || []);
+    setTankers({ entries: i.entries || [], litres_accepted: i.litres_accepted || 0, litres_rejected: i.litres_rejected || 0, billed_inr: i.billed_inr || 0 });
   }, [societyId]);
 
   useEffect(() => {
@@ -121,6 +137,8 @@ export const OpsDesk: React.FC<{ societyId: string; showToast: Toast }> = ({ soc
   const [parcel, setParcel] = useState({ unit: '', courier: '', awb: '' });
   const [doc, setDoc] = useState({ unit: '', kind: 'TENANT_NOC', title: '', expires_on: '' });
   const [contract, setContract] = useState({ asset: '', vendor: '', amount_inr: '', ends_on: '' });
+  const [amenity, setAmenity] = useState({ name: '', fee_inr: '2500', capacity: '1', refund_hours: '24' });
+  const [tanker, setTanker] = useState({ tanker_no: '', supplier: '', litres: '6000', tds_ppm: '', ph: '7.2', billed_inr: '' });
 
   const run = async (key: string, fn: () => Promise<void>) => {
     setBusy(key);
@@ -170,6 +188,47 @@ export const OpsDesk: React.FC<{ societyId: string; showToast: Toast }> = ({ soc
       await sendJson(`/api/ops/amc?${q(societyId)}`, { ...contract, amount_inr: Number(contract.amount_inr || 0) });
       showToast('AMC recorded', `${contract.asset} watched until ${contract.ends_on}`, 'success');
       setContract({ asset: '', vendor: '', amount_inr: '', ends_on: '' });
+      await load();
+    });
+
+  const addAmenity = () =>
+    run('amenity', async () => {
+      await sendJson(`/api/amenities?${q(societyId)}`, {
+        name: amenity.name,
+        fee_inr: Number(amenity.fee_inr || 0),
+        capacity: Number(amenity.capacity || 1),
+        refund_hours: Number(amenity.refund_hours || 24),
+      });
+      showToast('Amenity saved', `${amenity.name} · ₹${amenity.fee_inr} per slot`, 'success');
+      setAmenity({ name: '', fee_inr: '2500', capacity: '1', refund_hours: '24' });
+      await load();
+    });
+
+  const logTankerEntry = () =>
+    run('tanker', async () => {
+      const out = await sendJson(`/api/water-tankers?${q(societyId)}`, {
+        ...tanker,
+        litres: Number(tanker.litres || 0),
+        tds_ppm: Number(tanker.tds_ppm || 0),
+        ph: Number(tanker.ph || 0),
+        billed_inr: Number(tanker.billed_inr || 0),
+      });
+      showToast(`Tanker ${out.verdict.verdict.toLowerCase()}`, out.verdict.reason, out.verdict.verdict === 'REJECTED' ? 'warning' : 'success');
+      setTanker({ tanker_no: '', supplier: '', litres: '6000', tds_ppm: '', ph: '7.2', billed_inr: '' });
+      await load();
+    });
+
+  const payBooking = (id: string) =>
+    run(id, async () => {
+      const out = await sendJson(`/api/amenity-bookings/${id}/pay?${q(societyId)}`, { method: 'UPI' });
+      showToast('Slot confirmed', `Receipt ${out.booking.receipt_no}`, 'success');
+      await load();
+    });
+
+  const cancelBooking = (id: string) =>
+    run(id, async () => {
+      const out = await sendJson(`/api/amenity-bookings/${id}/cancel?${q(societyId)}`, {});
+      showToast('Booking cancelled', out.rule, 'info');
       await load();
     });
 
@@ -287,6 +346,76 @@ export const OpsDesk: React.FC<{ societyId: string; showToast: Toast }> = ({ soc
               </div>
             ))}
             {docs.documents.length === 0 && <p className="py-2 text-xs text-slate-400">Vault is empty.</p>}
+          </div>
+        </Card>
+      </div>
+
+      <div className="grid lg:grid-cols-2 gap-6">
+        <Card icon={CalendarCheck} title="Amenities with money attached" hint="A slot is only held once it is paid, and the refund follows the rule the colony set, not a favour." right={<Pill tone="mute">{bookings.length} bookings</Pill>}>
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-2 items-end">
+            <Field label="Amenity"><input className={inputCls} value={amenity.name} onChange={(e) => setAmenity({ ...amenity, name: e.target.value })} placeholder="Clubhouse Hall" /></Field>
+            <Field label="Fee ₹"><input className={inputCls} value={amenity.fee_inr} onChange={(e) => setAmenity({ ...amenity, fee_inr: e.target.value })} /></Field>
+            <Field label="Places"><input className={inputCls} value={amenity.capacity} onChange={(e) => setAmenity({ ...amenity, capacity: e.target.value })} /></Field>
+            <Field label="Refund cut-off h"><input className={inputCls} value={amenity.refund_hours} onChange={(e) => setAmenity({ ...amenity, refund_hours: e.target.value })} /></Field>
+          </div>
+          <button onClick={addAmenity} disabled={busy === 'amenity' || !amenity.name} className="mt-2 px-3.5 py-2 bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-bold rounded-xl cursor-pointer">
+            {busy === 'amenity' ? 'Saving…' : 'Save amenity'}
+          </button>
+          <div className="mt-3 divide-y divide-slate-100">
+            {bookings.slice(0, 6).map((b) => (
+              <div key={b.id} className="py-2 flex items-center gap-2">
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs text-slate-800 truncate">{b.amenity_name} · {b.unit} · {b.booked_for} {b.slot}</p>
+                  <p className="text-[10px] text-slate-500 truncate">
+                    ₹{b.fee_inr} {b.receipt_no ? `· ${b.receipt_no}` : ''} {b.refund_rule ? `· ${b.refund_rule}` : ''}
+                  </p>
+                </div>
+                <Pill tone={b.status === 'CONFIRMED' ? 'ok' : b.status === 'CANCELLED' ? 'mute' : 'warn'}>{b.status}</Pill>
+                {b.status === 'PENDING_PAYMENT' && (
+                  <button onClick={() => payBooking(b.id)} disabled={busy === b.id} className="px-2 py-1 bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold rounded-lg cursor-pointer">
+                    Pay
+                  </button>
+                )}
+                {b.status === 'CONFIRMED' && (
+                  <button onClick={() => cancelBooking(b.id)} disabled={busy === b.id} className="px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-bold rounded-lg cursor-pointer">
+                    Cancel
+                  </button>
+                )}
+              </div>
+            ))}
+            {bookings.length === 0 && <p className="py-2 text-xs text-slate-400">No booking yet.</p>}
+          </div>
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {amenities.map((a) => (
+              <span key={a.id} className="text-[10px] font-mono bg-slate-50 border border-slate-200 rounded-lg px-2 py-1">
+                {a.name} · ₹{a.fee_inr} · {a.capacity} place(s)
+              </span>
+            ))}
+          </div>
+        </Card>
+
+        <Card icon={Droplets} title="Water tankers" hint="IS 10500: up to 500 mg/L is accepted, up to 2,000 is conditional, above that the load is refused and not billed." right={<Pill tone={tankers.litres_rejected ? 'warn' : 'ok'}>{Math.round(tankers.litres_accepted / 1000)}k L in</Pill>}>
+          <div className="grid grid-cols-2 md:grid-cols-3 gap-2 items-end">
+            <Field label="Tanker no"><input className={inputCls} value={tanker.tanker_no} onChange={(e) => setTanker({ ...tanker, tanker_no: e.target.value })} placeholder="KA01-T4521" /></Field>
+            <Field label="Litres"><input className={inputCls} value={tanker.litres} onChange={(e) => setTanker({ ...tanker, litres: e.target.value })} /></Field>
+            <Field label="TDS ppm"><input className={inputCls} value={tanker.tds_ppm} onChange={(e) => setTanker({ ...tanker, tds_ppm: e.target.value })} placeholder="450" /></Field>
+            <Field label="pH"><input className={inputCls} value={tanker.ph} onChange={(e) => setTanker({ ...tanker, ph: e.target.value })} /></Field>
+            <Field label="Bill ₹"><input className={inputCls} value={tanker.billed_inr} onChange={(e) => setTanker({ ...tanker, billed_inr: e.target.value })} placeholder="4500" /></Field>
+            <button onClick={logTankerEntry} disabled={busy === 'tanker' || !tanker.tds_ppm} className="px-3 py-2 bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-xs font-bold rounded-xl cursor-pointer">
+              {busy === 'tanker' ? 'Logging…' : 'Log tanker'}
+            </button>
+          </div>
+          <div className="mt-3 divide-y divide-slate-100">
+            {tankers.entries.slice(0, 6).map((t) => (
+              <div key={t.id} className="py-2 flex items-center gap-2">
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs text-slate-800 truncate">{t.tanker_no || 'tanker'} · {t.litres} L · TDS {t.tds_ppm} · pH {t.ph ?? '—'}</p>
+                  <p className="text-[10px] text-slate-500">{String(t.logged_at).slice(0, 16).replace('T', ' ')} · billed ₹{t.billed_inr}</p>
+                </div>
+                <Pill tone={t.verdict === 'ACCEPTED' ? 'ok' : t.verdict === 'CONDITIONAL' ? 'warn' : 'bad'}>{t.verdict}</Pill>
+              </div>
+            ))}
+            {tankers.entries.length === 0 && <p className="py-2 text-xs text-slate-400">No tanker logged yet.</p>}
           </div>
         </Card>
       </div>

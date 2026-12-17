@@ -70,6 +70,10 @@ const RESIDENT: Record<string, Rule> = {
     methods: ['GET', 'POST'],
     deny: ['staff', 'staff/scan', 'staff/entries', 'amc', 'cameras/heartbeat', 'cameras/offline'],
   },
+  // Booking a clubhouse slot is a resident act, and paying for it is theirs too. The amenity price
+  // list stays an admin decision, so writing it is not in this table.
+  amenities: { methods: ['GET'] },
+  'amenity-bookings': { methods: ['GET', 'POST'] },
   // Consent and voting are the resident's own acts; the drone logbook and evidence exports are not.
   compliance: {
     methods: ['GET', 'POST'],
@@ -95,6 +99,8 @@ const GUARD: Record<string, Rule> = {
   alarms: { methods: ['GET', 'POST'] },
   // The gate's daily work: release a parcel against its code, scan a staff pass, log camera pings.
   ops: { methods: ['GET', 'POST'], deny: ['amc', 'documents'] },
+  // The guard is the one who takes the TDS reading when the tanker arrives.
+  'water-tankers': { methods: ['GET', 'POST'] },
   cctv: { methods: ['GET'] },
   notices: { methods: ['GET'] },
   colony: { methods: ['GET'] },

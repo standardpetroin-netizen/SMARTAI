@@ -1335,9 +1335,9 @@ async function ensureColonyLayer() {
     `SELECT id, subdomain FROM societies WHERE colony_code IS NULL OR colony_code = ''`
   );
   for (const row of missing) {
-    const id3 = String(row.id);
-    const code = id3 === DEMO_SOCIETY_ID ? DEMO_COLONY_CODE : String(row.subdomain || id3).toUpperCase().replace(/[^A-Z0-9]+/g, "-");
-    await executeSql(`UPDATE societies SET colony_code = ? WHERE id = ?`, [code, id3]);
+    const id4 = String(row.id);
+    const code = id4 === DEMO_SOCIETY_ID ? DEMO_COLONY_CODE : String(row.subdomain || id4).toUpperCase().replace(/[^A-Z0-9]+/g, "-");
+    await executeSql(`UPDATE societies SET colony_code = ? WHERE id = ?`, [code, id4]);
   }
   await executeSql(
     `UPDATE societies SET is_demo = 0 WHERE is_demo IS NULL`
@@ -1346,10 +1346,10 @@ async function ensureColonyLayer() {
     `SELECT id FROM societies WHERE access_code IS NULL OR access_code = ''`
   );
   for (const row of noAccess) {
-    const id3 = String(row.id);
+    const id4 = String(row.id);
     await executeSql(`UPDATE societies SET access_code = ? WHERE id = ?`, [
-      id3 === DEMO_SOCIETY_ID ? DEMO_ACCESS_CODE : "COLONY-2026",
-      id3
+      id4 === DEMO_SOCIETY_ID ? DEMO_ACCESS_CODE : "COLONY-2026",
+      id4
     ]);
   }
   await seedDemoColony();
@@ -1991,11 +1991,11 @@ async function ensureIncidentLayer() {
   `);
   const societies = await querySql(`SELECT id FROM societies`);
   for (const row of societies) {
-    const id3 = String(row.id);
+    const id4 = String(row.id);
     await executeSql(
       `INSERT OR IGNORE INTO colony_device_policy (society_id, auto_drone, notify_all, auto_deterrent, updated_at)
        VALUES (?, 1, 1, 1, ?)`,
-      [id3, (/* @__PURE__ */ new Date()).toISOString()]
+      [id4, (/* @__PURE__ */ new Date()).toISOString()]
     );
   }
 }
@@ -2115,6 +2115,10 @@ var RESIDENT = {
     methods: ["GET", "POST"],
     deny: ["staff", "staff/scan", "staff/entries", "amc", "cameras/heartbeat", "cameras/offline"]
   },
+  // Booking a clubhouse slot is a resident act, and paying for it is theirs too. The amenity price
+  // list stays an admin decision, so writing it is not in this table.
+  amenities: { methods: ["GET"] },
+  "amenity-bookings": { methods: ["GET", "POST"] },
   // Consent and voting are the resident's own acts; the drone logbook and evidence exports are not.
   compliance: {
     methods: ["GET", "POST"],
@@ -2134,6 +2138,8 @@ var GUARD = {
   alarms: { methods: ["GET", "POST"] },
   // The gate's daily work: release a parcel against its code, scan a staff pass, log camera pings.
   ops: { methods: ["GET", "POST"], deny: ["amc", "documents"] },
+  // The guard is the one who takes the TDS reading when the tanker arrives.
+  "water-tankers": { methods: ["GET", "POST"] },
   cctv: { methods: ["GET"] },
   notices: { methods: ["GET"] },
   colony: { methods: ["GET"] },
@@ -2503,12 +2509,12 @@ function faceSignatureJson(dataUrl) {
 async function issueCredential(input) {
   const pin = randomDigits(4);
   const loginId = input.existingId || makeLoginId(input.role, input.colonyCode, input.unit || "");
-  const id3 = `cred_${import_crypto4.default.randomBytes(8).toString("hex")}`;
+  const id4 = `cred_${import_crypto4.default.randomBytes(8).toString("hex")}`;
   await executeSql(
     `INSERT INTO colony_credentials (id, society_id, role, subject_id, unit, name, phone, login_id, pin_hash, photo_url, id_proof_url, face_png, status, issued_by)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)`,
     [
-      id3,
+      id4,
       input.societyId,
       input.role,
       input.subjectId,
@@ -2523,7 +2529,7 @@ async function issueCredential(input) {
       input.issuedBy || "admin"
     ]
   );
-  return { id: id3, login_id: loginId, pin, role: input.role, unit: input.unit || "", name: input.name };
+  return { id: id4, login_id: loginId, pin, role: input.role, unit: input.unit || "", name: input.name };
 }
 async function reissuePin(societyId, credentialId) {
   const rows = await querySql(`SELECT * FROM colony_credentials WHERE society_id = ? AND id = ? LIMIT 1`, [societyId, credentialId]);
@@ -2606,12 +2612,12 @@ async function billsForUnit(societyId, unit) {
     return String(a.due_date).localeCompare(String(b.due_date));
   });
 }
-async function payBill(societyId, id3, method) {
+async function payBill(societyId, id4, method) {
   const txId = `TXN${Date.now().toString(36).toUpperCase()}`;
-  const receiptHash = import_crypto4.default.createHash("sha256").update(`${societyId}:${id3}:${txId}`).digest("hex").slice(0, 24);
-  const now3 = (/* @__PURE__ */ new Date()).toISOString();
-  if (id3.includes(":")) {
-    const [invoiceId, type] = id3.split(":");
+  const receiptHash = import_crypto4.default.createHash("sha256").update(`${societyId}:${id4}:${txId}`).digest("hex").slice(0, 24);
+  const now4 = (/* @__PURE__ */ new Date()).toISOString();
+  if (id4.includes(":")) {
+    const [invoiceId, type] = id4.split(":");
     const column = type === "electricity" ? "electricity_dg_amount" : type === "water" ? "water_utility_amount" : "society_maintenance_amount";
     const rows2 = await querySql(`SELECT * FROM utility_invoices WHERE society_id = ? AND id = ? LIMIT 1`, [societyId, invoiceId]);
     const inv = rows2[0];
@@ -2620,25 +2626,25 @@ async function payBill(societyId, id3, method) {
     const remaining = Math.max(0, Number(inv.total_amount || 0) - amount2);
     await executeSql(
       `UPDATE utility_invoices SET ${column} = 0, total_amount = ?, status = ?, paid_at = ?, payment_method = ?, transaction_id = ?, receipt_hash = ? WHERE id = ?`,
-      [remaining, remaining <= 0 ? "Paid" : "Partially Paid", now3, method, txId, receiptHash, invoiceId]
+      [remaining, remaining <= 0 ? "Paid" : "Partially Paid", now4, method, txId, receiptHash, invoiceId]
     );
     return { ok: true, transactionId: txId, receiptHash };
   }
-  const rows = await querySql(`SELECT * FROM unit_bills WHERE society_id = ? AND id = ? LIMIT 1`, [societyId, id3]);
+  const rows = await querySql(`SELECT * FROM unit_bills WHERE society_id = ? AND id = ? LIMIT 1`, [societyId, id4]);
   if (!rows[0]) return { ok: false, error: "BILL_NOT_FOUND" };
   await executeSql(
     `UPDATE unit_bills SET status = 'Paid', paid_at = ?, payment_method = ?, transaction_id = ?, receipt_hash = ? WHERE id = ?`,
-    [now3, method, txId, receiptHash, id3]
+    [now4, method, txId, receiptHash, id4]
   );
   return { ok: true, transactionId: txId, receiptHash };
 }
 async function createUnitBill(input) {
-  const id3 = `bill_${import_crypto4.default.randomBytes(6).toString("hex")}`;
+  const id4 = `bill_${import_crypto4.default.randomBytes(6).toString("hex")}`;
   await executeSql(
     `INSERT INTO unit_bills (id, society_id, unit, resident_name, bill_type, provider, reference, amount, due_date, status)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending')`,
     [
-      id3,
+      id4,
       input.societyId,
       String(input.unit || "").toUpperCase(),
       input.residentName || "",
@@ -2649,7 +2655,7 @@ async function createUnitBill(input) {
       input.dueDate || ""
     ]
   );
-  return { id: id3 };
+  return { id: id4 };
 }
 
 // src/server/payments.ts
@@ -2772,8 +2778,8 @@ function upiIntent(input) {
   return `upi://pay?${params.toString()}`;
 }
 function receiptNo() {
-  const now3 = /* @__PURE__ */ new Date();
-  const stamp = `${now3.getFullYear()}${String(now3.getMonth() + 1).padStart(2, "0")}${String(now3.getDate()).padStart(2, "0")}`;
+  const now4 = /* @__PURE__ */ new Date();
+  const stamp = `${now4.getFullYear()}${String(now4.getMonth() + 1).padStart(2, "0")}${String(now4.getDate()).padStart(2, "0")}`;
   return `RCPT-${stamp}-${import_crypto5.default.randomBytes(2).toString("hex").toUpperCase()}`;
 }
 async function mintReceipt(input) {
@@ -2782,7 +2788,7 @@ async function mintReceipt(input) {
     [input.societyId, input.billId]
   );
   if (existing[0]) return toReceipt(existing[0]);
-  const id3 = `rcpt_${import_crypto5.default.randomBytes(6).toString("hex")}`;
+  const id4 = `rcpt_${import_crypto5.default.randomBytes(6).toString("hex")}`;
   const number = receiptNo();
   await executeSql(
     `INSERT INTO payment_receipts
@@ -2790,7 +2796,7 @@ async function mintReceipt(input) {
         amount, method, payment_ref, transaction_id, paid_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
-      id3,
+      id4,
       number,
       input.societyId,
       input.unit || "",
@@ -2808,7 +2814,7 @@ async function mintReceipt(input) {
   );
   return {
     receipt_no: number,
-    id: id3,
+    id: id4,
     society_id: input.societyId,
     unit: input.unit || "",
     resident_name: input.residentName || "",
@@ -3012,8 +3018,259 @@ async function invoicePdf(receipt) {
   return pdf.build();
 }
 
-// src/server/ops.ts
+// src/server/facilities.ts
 var import_crypto6 = __toESM(require("crypto"));
+async function ensureFacilitiesLayer() {
+  await executeSql(`
+    CREATE TABLE IF NOT EXISTS amenity_slots (
+      id TEXT PRIMARY KEY,
+      society_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      fee_inr REAL DEFAULT 0,
+      capacity INTEGER DEFAULT 1,
+      refund_hours INTEGER DEFAULT 24,
+      refund_percent_before REAL DEFAULT 100,
+      refund_percent_after REAL DEFAULT 50,
+      open_from TEXT DEFAULT '06:00',
+      open_to TEXT DEFAULT '23:00',
+      status TEXT DEFAULT 'ACTIVE'
+    )
+  `);
+  await executeSql(`
+    CREATE TABLE IF NOT EXISTS amenity_bookings (
+      id TEXT PRIMARY KEY,
+      society_id TEXT NOT NULL,
+      amenity_id TEXT,
+      amenity_name TEXT,
+      unit TEXT NOT NULL,
+      booked_for TEXT NOT NULL,
+      slot TEXT,
+      guests INTEGER DEFAULT 1,
+      fee_inr REAL DEFAULT 0,
+      paid_inr REAL DEFAULT 0,
+      refund_inr REAL DEFAULT 0,
+      payment_ref TEXT,
+      receipt_no TEXT,
+      status TEXT DEFAULT 'PENDING_PAYMENT',
+      refund_rule TEXT,
+      created_at TEXT,
+      cancelled_at TEXT
+    )
+  `);
+  await executeSql(`
+    CREATE TABLE IF NOT EXISTS water_tankers (
+      id TEXT PRIMARY KEY,
+      society_id TEXT NOT NULL,
+      tanker_no TEXT,
+      supplier TEXT,
+      source TEXT,
+      litres REAL,
+      tds_ppm REAL,
+      ph REAL,
+      verdict TEXT,
+      billed_inr REAL DEFAULT 0,
+      logged_by TEXT,
+      notes TEXT,
+      logged_at TEXT
+    )
+  `);
+}
+var id = (prefix) => `${prefix}_${import_crypto6.default.randomBytes(5).toString("hex")}`;
+var now = () => (/* @__PURE__ */ new Date()).toISOString();
+async function saveAmenity(societyId, input) {
+  if (!String(input.name || "").trim()) return { ok: false, error: "Give the amenity a name." };
+  const amenityId = input.id || id("amn");
+  const values = [
+    String(input.name).trim(),
+    Number(input.fee_inr ?? 0),
+    Math.max(1, Number(input.capacity ?? 1)),
+    Math.max(0, Number(input.refund_hours ?? 24)),
+    Number(input.refund_percent_before ?? 100),
+    Number(input.refund_percent_after ?? 50),
+    String(input.open_from || "06:00"),
+    String(input.open_to || "23:00")
+  ];
+  const existing = await querySql(`SELECT id FROM amenity_slots WHERE society_id = ? AND id = ? LIMIT 1`, [societyId, amenityId]);
+  if (existing[0]) {
+    await executeSql(
+      `UPDATE amenity_slots SET name = ?, fee_inr = ?, capacity = ?, refund_hours = ?, refund_percent_before = ?,
+        refund_percent_after = ?, open_from = ?, open_to = ? WHERE society_id = ? AND id = ?`,
+      [...values, societyId, amenityId]
+    );
+  } else {
+    await executeSql(
+      `INSERT INTO amenity_slots (id, society_id, name, fee_inr, capacity, refund_hours, refund_percent_before,
+        refund_percent_after, open_from, open_to, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE')`,
+      [amenityId, societyId, ...values]
+    );
+  }
+  const rows = await querySql(`SELECT * FROM amenity_slots WHERE id = ? LIMIT 1`, [amenityId]);
+  return { ok: true, amenity: rows[0] };
+}
+async function listAmenities(societyId) {
+  return await querySql(`SELECT * FROM amenity_slots WHERE society_id = ? ORDER BY name LIMIT 50`, [societyId]);
+}
+async function amenityAvailability(societyId, amenityId, bookedFor) {
+  const amenityRows = await querySql(`SELECT * FROM amenity_slots WHERE society_id = ? AND id = ? LIMIT 1`, [societyId, amenityId]);
+  const amenity = amenityRows[0];
+  const capacity = Math.max(1, Number(amenity?.capacity || 1));
+  const bookings = await querySql(
+    `SELECT slot, COALESCE(SUM(guests), 1) AS used FROM amenity_bookings
+      WHERE society_id = ? AND amenity_id = ? AND booked_for = ? AND status != 'CANCELLED' GROUP BY slot`,
+    [societyId, amenityId, bookedFor]
+  );
+  const used = /* @__PURE__ */ new Map();
+  let taken = 0;
+  for (const b of bookings) {
+    used.set(String(b.slot || ""), Number(b.used || 0));
+    taken += Number(b.used || 0);
+  }
+  const openFrom = String(amenity?.open_from || "06:00");
+  const openTo = String(amenity?.open_to || "23:00");
+  const startHour = Number(openFrom.slice(0, 2));
+  const endHour = Number(openTo.slice(0, 2));
+  const slots = [];
+  for (let h = startHour; h < endHour; h += 1) {
+    const slot = `${String(h).padStart(2, "0")}:00-${String(h + 1).padStart(2, "0")}:00`;
+    const inUse = used.get(slot) || 0;
+    slots.push({ slot, taken: inUse, free: Math.max(0, capacity - inUse) });
+  }
+  return { capacity, taken, free: Math.max(0, capacity - taken), slots };
+}
+async function bookAmenity(societyId, input) {
+  const amenityRows = await querySql(`SELECT * FROM amenity_slots WHERE society_id = ? AND id = ? LIMIT 1`, [societyId, input.amenity_id]);
+  const amenity = amenityRows[0];
+  if (!amenity) return { ok: false, error: "No such amenity in this colony." };
+  const availability = await amenityAvailability(societyId, String(input.amenity_id), String(input.booked_for));
+  const slotRow = availability.slots.find((s) => s.slot === String(input.slot));
+  if (!slotRow) return { ok: false, error: "That slot is outside the amenity timings." };
+  const guests = Math.max(1, Number(input.guests || 1));
+  if (slotRow.free < guests) {
+    return { ok: false, error: `${input.slot} has ${slotRow.free} place(s) left on ${input.booked_for}.` };
+  }
+  const bookingId = id("bkg");
+  const fee = Number(amenity.fee_inr || 0);
+  await executeSql(
+    `INSERT INTO amenity_bookings (id, society_id, amenity_id, amenity_name, unit, booked_for, slot, guests, fee_inr,
+       paid_inr, refund_inr, status, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 'PENDING_PAYMENT', ?)`,
+    [
+      bookingId,
+      societyId,
+      String(input.amenity_id),
+      String(amenity.name),
+      String(input.unit || "").toUpperCase(),
+      String(input.booked_for),
+      String(input.slot),
+      guests,
+      fee,
+      now()
+    ]
+  );
+  const rows = await querySql(`SELECT * FROM amenity_bookings WHERE id = ? LIMIT 1`, [bookingId]);
+  return { ok: true, booking: rows[0], needs_payment: fee };
+}
+async function payBooking(societyId, bookingId, input) {
+  const rows = await querySql(`SELECT * FROM amenity_bookings WHERE society_id = ? AND id = ? LIMIT 1`, [societyId, bookingId]);
+  const booking = rows[0];
+  if (!booking) return { ok: false, error: "Booking not found." };
+  if (String(booking.status) === "CANCELLED") return { ok: false, error: "This booking was cancelled." };
+  if (Number(booking.paid_inr || 0) > 0) return { ok: true, booking };
+  const due = Number(booking.fee_inr || 0);
+  const amount2 = Number(input.amount ?? due);
+  if (amount2 + 0.01 < due) return { ok: false, error: `\u20B9${due} is due for this slot.` };
+  const receipt = `AMN-${(/* @__PURE__ */ new Date()).toISOString().slice(0, 10).replace(/-/g, "")}-${import_crypto6.default.randomBytes(2).toString("hex").toUpperCase()}`;
+  await executeSql(
+    `UPDATE amenity_bookings SET paid_inr = ?, payment_ref = ?, receipt_no = ?, status = 'CONFIRMED' WHERE id = ?`,
+    [amount2, String(input.reference || input.method || "UPI"), receipt, bookingId]
+  );
+  const updated = await querySql(`SELECT * FROM amenity_bookings WHERE id = ? LIMIT 1`, [bookingId]);
+  return { ok: true, booking: updated[0] };
+}
+async function cancelBooking(societyId, bookingId, when = /* @__PURE__ */ new Date()) {
+  const rows = await querySql(`SELECT * FROM amenity_bookings WHERE society_id = ? AND id = ? LIMIT 1`, [societyId, bookingId]);
+  const booking = rows[0];
+  if (!booking) return { ok: false, error: "Booking not found." };
+  if (String(booking.status) === "CANCELLED") return { ok: false, error: "Already cancelled." };
+  const amenityRows = await querySql(`SELECT * FROM amenity_slots WHERE id = ? LIMIT 1`, [String(booking.amenity_id)]);
+  const amenity = amenityRows[0] || {};
+  const refundHours = Number(amenity.refund_hours ?? 24);
+  const beforePct = Number(amenity.refund_percent_before ?? 100);
+  const afterPct = Number(amenity.refund_percent_after ?? 50);
+  const startOfBooking = /* @__PURE__ */ new Date(`${String(booking.booked_for)}T${String(booking.slot || "00:00").slice(0, 5)}:00`);
+  const hoursAhead = (startOfBooking.getTime() - when.getTime()) / 36e5;
+  const paid = Number(booking.paid_inr || 0);
+  const percent = hoursAhead >= refundHours ? beforePct : afterPct;
+  const refund = Math.round(paid * percent / 100);
+  const rule = `Cancelled ${hoursAhead >= refundHours ? "more" : "less"} than ${refundHours}h before the slot: ${percent}% of \u20B9${paid}`;
+  await executeSql(
+    `UPDATE amenity_bookings SET status = 'CANCELLED', refund_inr = ?, refund_rule = ?, cancelled_at = ? WHERE id = ?`,
+    [refund, rule, now(), bookingId]
+  );
+  const updated = await querySql(`SELECT * FROM amenity_bookings WHERE id = ? LIMIT 1`, [bookingId]);
+  return { ok: true, refund_inr: refund, rule, booking: updated[0] };
+}
+async function listBookings(societyId, unit) {
+  if (unit) {
+    return await querySql(
+      `SELECT * FROM amenity_bookings WHERE society_id = ? AND UPPER(unit) = UPPER(?) ORDER BY booked_for DESC, slot LIMIT 100`,
+      [societyId, unit]
+    );
+  }
+  return await querySql(`SELECT * FROM amenity_bookings WHERE society_id = ? ORDER BY booked_for DESC, slot LIMIT 200`, [societyId]);
+}
+function judgeTanker(tdsPpm, ph) {
+  if (!Number.isFinite(tdsPpm) || tdsPpm <= 0) return { verdict: "REJECTED", reason: "No TDS reading, so the load cannot be accepted." };
+  if (ph !== void 0 && Number.isFinite(ph) && (ph < 6.5 || ph > 8.5)) {
+    return { verdict: "REJECTED", reason: `pH ${ph} is outside the 6.5 to 8.5 band for drinking water.` };
+  }
+  if (tdsPpm <= 500) return { verdict: "ACCEPTED", reason: `TDS ${tdsPpm} mg/L is within the 500 mg/L limit.` };
+  if (tdsPpm <= 2e3) return { verdict: "CONDITIONAL", reason: `TDS ${tdsPpm} mg/L is above 500 but within the 2,000 outer limit. Accept only if no better source is available.` };
+  return { verdict: "REJECTED", reason: `TDS ${tdsPpm} mg/L is above the 2,000 mg/L outer limit.` };
+}
+async function logTanker(societyId, input) {
+  const verdict = judgeTanker(Number(input.tds_ppm), input.ph !== void 0 ? Number(input.ph) : void 0);
+  const tankerId = id("tnk");
+  const billed = verdict.verdict === "REJECTED" ? 0 : Number(input.billed_inr || 0);
+  await executeSql(
+    `INSERT INTO water_tankers (id, society_id, tanker_no, supplier, source, litres, tds_ppm, ph, verdict, billed_inr,
+       logged_by, notes, logged_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      tankerId,
+      societyId,
+      String(input.tanker_no || ""),
+      String(input.supplier || ""),
+      String(input.source || ""),
+      Number(input.litres || 0),
+      Number(input.tds_ppm || 0),
+      input.ph !== void 0 ? Number(input.ph) : null,
+      verdict.verdict,
+      billed,
+      String(input.logged_by || ""),
+      String(input.notes || ""),
+      now()
+    ]
+  );
+  const rows = await querySql(`SELECT * FROM water_tankers WHERE id = ? LIMIT 1`, [tankerId]);
+  return { ok: true, tanker: rows[0], verdict };
+}
+async function tankerLog(societyId, limit = 60) {
+  const entries = await querySql(`SELECT * FROM water_tankers WHERE society_id = ? ORDER BY logged_at DESC LIMIT ?`, [societyId, limit]);
+  let accepted = 0;
+  let rejected = 0;
+  let billed = 0;
+  for (const e of entries) {
+    const litres = Number(e.litres || 0);
+    if (String(e.verdict) === "REJECTED") rejected += litres;
+    else accepted += litres;
+    billed += Number(e.billed_inr || 0);
+  }
+  return { entries, litres_accepted: accepted, litres_rejected: rejected, billed_inr: billed };
+}
+
+// src/server/ops.ts
+var import_crypto7 = __toESM(require("crypto"));
 async function ensureOpsLayer() {
   await executeSql(`
     CREATE TABLE IF NOT EXISTS staff_passes (
@@ -3117,8 +3374,8 @@ async function ensureOpsLayer() {
     )
   `);
 }
-var id = (prefix) => `${prefix}_${import_crypto6.default.randomBytes(5).toString("hex")}`;
-var now = () => (/* @__PURE__ */ new Date()).toISOString();
+var id2 = (prefix) => `${prefix}_${import_crypto7.default.randomBytes(5).toString("hex")}`;
+var now2 = () => (/* @__PURE__ */ new Date()).toISOString();
 var day = 864e5;
 function passState(pass, today = /* @__PURE__ */ new Date()) {
   const blocked = String(pass.status || "ACTIVE").toUpperCase();
@@ -3139,8 +3396,8 @@ function passState(pass, today = /* @__PURE__ */ new Date()) {
 }
 async function createStaffPass(societyId, input) {
   if (!String(input.name || "").trim()) return { ok: false, error: "A name is required for a staff pass." };
-  const passId = id("stf");
-  const token2 = import_crypto6.default.randomBytes(6).toString("hex").toUpperCase();
+  const passId = id2("stf");
+  const token2 = import_crypto7.default.randomBytes(6).toString("hex").toUpperCase();
   await executeSql(
     `INSERT INTO staff_passes (id, society_id, name, staff_role, phone, works_for, photo_ref, id_proof_type, id_proof_number,
        police_verification_ref, pv_expires_on, valid_to, status, token, created_at)
@@ -3159,7 +3416,7 @@ async function createStaffPass(societyId, input) {
       String(input.pv_expires_on || ""),
       String(input.valid_to || ""),
       token2,
-      now()
+      now2()
     ]
   );
   const rows = await querySql(`SELECT * FROM staff_passes WHERE id = ? LIMIT 1`, [passId]);
@@ -3198,7 +3455,7 @@ async function scanStaffPass(societyId, tokenOrId, direction = "IN", gate = "Gat
   await executeSql(
     `INSERT INTO staff_entries (id, society_id, pass_id, staff_name, direction, allowed, reason, gate, at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [id("sen"), societyId, String(pass.id), String(pass.name), direction, state.allowed ? 1 : 0, state.reason, gate, now()]
+    [id2("sen"), societyId, String(pass.id), String(pass.name), direction, state.allowed ? 1 : 0, state.reason, gate, now2()]
   );
   if (!state.allowed) {
     await notifyColony(societyId, {
@@ -3237,7 +3494,7 @@ async function addVehicle(societyId, input) {
     regNo
   ]);
   if (dup[0]) return { ok: false, error: `${regNo} is already registered to ${String(dup[0].unit)}.` };
-  const vehicleId = id("veh");
+  const vehicleId = id2("veh");
   await executeSql(
     `INSERT INTO vehicles (id, society_id, unit, kind, reg_no, make_model, colour, parking_slot, fastag_ref, status, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?)`,
@@ -3251,7 +3508,7 @@ async function addVehicle(societyId, input) {
       String(input.colour || ""),
       slot,
       String(input.fastag_ref || ""),
-      now()
+      now2()
     ]
   );
   const rows = await querySql(`SELECT * FROM vehicles WHERE id = ? LIMIT 1`, [vehicleId]);
@@ -3263,12 +3520,12 @@ async function listVehicles(societyId) {
 async function receiveParcel(societyId, input) {
   const unit = String(input.unit || "").toUpperCase().trim();
   if (!unit) return { ok: false, error: "Which flat is this parcel for?" };
-  const otp = String(import_crypto6.default.randomInt(1e3, 9999));
-  const parcelId = id("pcl");
+  const otp = String(import_crypto7.default.randomInt(1e3, 9999));
+  const parcelId = id2("pcl");
   await executeSql(
     `INSERT INTO parcels (id, society_id, unit, courier, awb, received_at, otp, collected_at, collected_by, guard_name)
      VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)`,
-    [parcelId, societyId, unit, String(input.courier || ""), String(input.awb || ""), now(), otp, String(input.guard_name || "")]
+    [parcelId, societyId, unit, String(input.courier || ""), String(input.awb || ""), now2(), otp, String(input.guard_name || "")]
   );
   await notifyColony(societyId, {
     kind: "PARCEL_AT_GATE",
@@ -3288,7 +3545,7 @@ async function collectParcel(societyId, parcelId, otp, collectedBy) {
   if (parcel.collected_at) return { ok: false, error: "this parcel was already collected" };
   if (String(parcel.otp) !== String(otp || "").trim()) return { ok: false, error: "wrong code, the parcel stays with the guard" };
   await executeSql(`UPDATE parcels SET collected_at = ?, collected_by = ? WHERE id = ?`, [
-    now(),
+    now2(),
     String(collectedBy || String(parcel.unit)),
     parcelId
   ]);
@@ -3301,8 +3558,8 @@ async function listParcels(societyId, pendingOnly = true) {
 }
 async function storeDocument(societyId, input) {
   if (!String(input.title || "").trim()) return { ok: false, error: "A title is required." };
-  const docId = id("doc");
-  const digest2 = input.content ? import_crypto6.default.createHash("sha256").update(String(input.content)).digest("hex") : "";
+  const docId = id2("doc");
+  const digest2 = input.content ? import_crypto7.default.createHash("sha256").update(String(input.content)).digest("hex") : "";
   await executeSql(
     `INSERT INTO document_vault (id, society_id, unit, kind, title, file_ref, sha256, expires_on, uploaded_by, verified, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
@@ -3316,7 +3573,7 @@ async function storeDocument(societyId, input) {
       digest2,
       String(input.expires_on || ""),
       String(input.uploaded_by || ""),
-      now()
+      now2()
     ]
   );
   const rows = await querySql(`SELECT * FROM document_vault WHERE id = ? LIMIT 1`, [docId]);
@@ -3341,7 +3598,7 @@ async function expiringDocuments(societyId, withinDays = 45) {
 async function addAmc(societyId, input) {
   if (!String(input.asset || "").trim()) return { ok: false, error: "Which asset is this contract for?" };
   if (!String(input.ends_on || "").trim()) return { ok: false, error: "An end date is needed to watch the contract." };
-  const amcId = id("amc");
+  const amcId = id2("amc");
   await executeSql(
     `INSERT INTO amc_contracts (id, society_id, asset, vendor, contract_ref, amount_inr, starts_on, ends_on, reminder_days, status, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?)`,
@@ -3355,7 +3612,7 @@ async function addAmc(societyId, input) {
       String(input.starts_on || ""),
       String(input.ends_on),
       Number(input.reminder_days ?? 30),
-      now()
+      now2()
     ]
   );
   const rows = await querySql(`SELECT * FROM amc_contracts WHERE id = ? LIMIT 1`, [amcId]);
@@ -3383,7 +3640,7 @@ async function heartbeatCamera(societyId, cameraId, label) {
   ]);
   if (existing[0]) {
     await executeSql(`UPDATE camera_health SET last_seen_at = ?, state = 'ONLINE', label = COALESCE(?, label) WHERE society_id = ? AND camera_id = ?`, [
-      now(),
+      now2(),
       label || null,
       societyId,
       cameraId
@@ -3393,7 +3650,7 @@ async function heartbeatCamera(societyId, cameraId, label) {
       societyId,
       cameraId,
       String(label || cameraId),
-      now()
+      now2()
     ]);
   }
 }
@@ -3422,7 +3679,7 @@ async function camerasOffline(societyId, minutes = 5, nowMs = Date.now()) {
 }
 
 // src/server/compliance.ts
-var import_crypto7 = __toESM(require("crypto"));
+var import_crypto8 = __toESM(require("crypto"));
 async function ensureComplianceLayer() {
   await executeSql(`
     CREATE TABLE IF NOT EXISTS drone_flights (
@@ -3504,8 +3761,8 @@ async function ensureComplianceLayer() {
     )
   `);
 }
-var id2 = (prefix) => `${prefix}_${import_crypto7.default.randomBytes(5).toString("hex")}`;
-var now2 = () => (/* @__PURE__ */ new Date()).toISOString();
+var id3 = (prefix) => `${prefix}_${import_crypto8.default.randomBytes(5).toString("hex")}`;
+var now3 = () => (/* @__PURE__ */ new Date()).toISOString();
 function permissionArtifactLooksValid(value) {
   const clean = String(value || "").trim();
   return /^[A-Za-z0-9-]{8,32}$/.test(clean);
@@ -3521,7 +3778,7 @@ async function logDroneTakeoff(societyId, input) {
   if (altitude > 400) {
     return { ok: false, error: "DGCA caps uncontrolled airspace at 400 ft AGL. Lower the altitude or file a permitted zone." };
   }
-  const flightId = id2("drf");
+  const flightId = id3("drf");
   await executeSql(
     `INSERT INTO drone_flights (id, society_id, drone_id, pilot_name, pilot_licence, permission_id, purpose,
        takeoff_at, landing_at, max_altitude_ft, area_label, status, notes, created_at)
@@ -3534,11 +3791,11 @@ async function logDroneTakeoff(societyId, input) {
       String(input.pilot_licence || ""),
       String(input.permission_id || "").trim(),
       String(input.purpose || "SECURITY_PATROL"),
-      now2(),
+      now3(),
       altitude || null,
       String(input.area_label || ""),
       String(input.notes || ""),
-      now2()
+      now3()
     ]
   );
   const rows = await querySql(`SELECT * FROM drone_flights WHERE id = ? LIMIT 1`, [flightId]);
@@ -3548,7 +3805,7 @@ async function logDroneLanding(societyId, flightId, notes) {
   const rows = await querySql(`SELECT * FROM drone_flights WHERE society_id = ? AND id = ? LIMIT 1`, [societyId, flightId]);
   if (!rows[0]) return { ok: false, error: "flight not found in this colony" };
   await executeSql(`UPDATE drone_flights SET landing_at = ?, status = 'LANDED', notes = COALESCE(?, notes) WHERE id = ?`, [
-    now2(),
+    now3(),
     notes || null,
     flightId
   ]);
@@ -3565,7 +3822,7 @@ async function droneHours(societyId) {
   const rows = await querySql(
     `SELECT drone_id, COUNT(*) AS flights, COALESCE(SUM((julianday(COALESCE(landing_at, ?)) - julianday(takeoff_at)) * 1440), 0) AS minutes
        FROM drone_flights WHERE society_id = ? GROUP BY drone_id`,
-    [now2(), societyId]
+    [now3(), societyId]
   );
   return rows.map((r) => ({
     drone_id: String(r.drone_id || ""),
@@ -3574,14 +3831,14 @@ async function droneHours(societyId) {
   }));
 }
 function hashBytes(bytes) {
-  return import_crypto7.default.createHash("sha256").update(bytes).digest("hex");
+  return import_crypto8.default.createHash("sha256").update(bytes).digest("hex");
 }
 async function exportCctvClip(societyId, input) {
   const digest2 = input.content ? hashBytes(String(input.content)) : String(input.sha256 || "").toLowerCase();
   if (!/^[a-f0-9]{64}$/.test(digest2)) {
     return { ok: false, error: "A clip needs its bytes (or a SHA-256 of them) so the chain of custody can be proven later." };
   }
-  const custodyId = id2("coc");
+  const custodyId = id3("coc");
   await executeSql(
     `INSERT INTO cctv_custody (id, society_id, camera_id, incident_id, captured_from, captured_to, sha256, bytes,
        exported_by, handed_to, purpose, exported_at)
@@ -3598,7 +3855,7 @@ async function exportCctvClip(societyId, input) {
       String(input.exported_by || ""),
       String(input.handed_to || ""),
       String(input.purpose || ""),
-      now2()
+      now3()
     ]
   );
   const rows = await querySql(`SELECT * FROM cctv_custody WHERE id = ? LIMIT 1`, [custodyId]);
@@ -3615,7 +3872,7 @@ async function custodyLog(societyId, limit = 40) {
   return await querySql(`SELECT * FROM cctv_custody WHERE society_id = ? ORDER BY exported_at DESC LIMIT ?`, [societyId, limit]);
 }
 async function recordConsent(societyId, input) {
-  const consentId = id2("cns");
+  const consentId = id3("cns");
   await executeSql(
     `INSERT INTO dpdp_consent (id, society_id, subject, subject_type, purpose, notice_version, channel, granted_at, withdrawn_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
@@ -3627,7 +3884,7 @@ async function recordConsent(societyId, input) {
       String(input.purpose || ""),
       String(input.notice_version || "v1"),
       String(input.channel || "app"),
-      now2()
+      now3()
     ]
   );
   const rows = await querySql(`SELECT * FROM dpdp_consent WHERE id = ? LIMIT 1`, [consentId]);
@@ -3636,18 +3893,18 @@ async function recordConsent(societyId, input) {
 async function withdrawConsent(societyId, consentId) {
   const rows = await querySql(`SELECT * FROM dpdp_consent WHERE society_id = ? AND id = ? LIMIT 1`, [societyId, consentId]);
   if (!rows[0]) return { ok: false, error: "consent record not found" };
-  await executeSql(`UPDATE dpdp_consent SET withdrawn_at = ? WHERE id = ?`, [now2(), consentId]);
+  await executeSql(`UPDATE dpdp_consent SET withdrawn_at = ? WHERE id = ?`, [now3(), consentId]);
   return { ok: true };
 }
 async function consentRegister(societyId, limit = 100) {
   return await querySql(`SELECT * FROM dpdp_consent WHERE society_id = ? ORDER BY granted_at DESC LIMIT ?`, [societyId, limit]);
 }
 async function createMeeting(societyId, input) {
-  const meetingId = id2("agm");
+  const meetingId = id3("agm");
   await executeSql(
     `INSERT INTO agm_meetings (id, society_id, title, held_on, quorum_percent, status, closed_at, created_at)
      VALUES (?, ?, ?, ?, ?, 'OPEN', NULL, ?)`,
-    [meetingId, societyId, String(input.title || "General Body Meeting"), String(input.held_on || now2()), Number(input.quorum_percent ?? 50), now2()]
+    [meetingId, societyId, String(input.title || "General Body Meeting"), String(input.held_on || now3()), Number(input.quorum_percent ?? 50), now3()]
   );
   const rows = await querySql(`SELECT * FROM agm_meetings WHERE id = ? LIMIT 1`, [meetingId]);
   return rows[0];
@@ -3657,7 +3914,7 @@ async function addResolution(societyId, meetingId, input) {
   if (!meetings[0]) return { ok: false, error: "meeting not found" };
   if (String(meetings[0].status) !== "OPEN") return { ok: false, error: "meeting is closed, resolutions cannot be added" };
   const kind = String(input.kind || "ORDINARY").toUpperCase();
-  const resolutionId = id2("res");
+  const resolutionId = id3("res");
   await executeSql(
     `INSERT INTO agm_resolutions (id, meeting_id, society_id, text, kind, threshold_percent) VALUES (?, ?, ?, ?, ?, ?)`,
     [
@@ -3686,18 +3943,18 @@ async function castVote(societyId, resolutionId, unit, choice) {
     cleanUnit
   ]);
   if (existing[0]) {
-    await executeSql(`UPDATE agm_votes SET choice = ?, voted_at = ? WHERE id = ?`, [verdict, now2(), String(existing[0].id)]);
+    await executeSql(`UPDATE agm_votes SET choice = ?, voted_at = ? WHERE id = ?`, [verdict, now3(), String(existing[0].id)]);
     const rows2 = await querySql(`SELECT * FROM agm_votes WHERE id = ? LIMIT 1`, [String(existing[0].id)]);
     return { ok: true, vote: rows2[0] };
   }
-  const voteId = id2("vote");
+  const voteId = id3("vote");
   await executeSql(`INSERT INTO agm_votes (id, resolution_id, society_id, unit, choice, voted_at) VALUES (?, ?, ?, ?, ?, ?)`, [
     voteId,
     resolutionId,
     societyId,
     cleanUnit,
     verdict,
-    now2()
+    now3()
   ]);
   const rows = await querySql(`SELECT * FROM agm_votes WHERE id = ? LIMIT 1`, [voteId]);
   return { ok: true, vote: rows[0] };
@@ -3754,7 +4011,7 @@ async function closeMeeting(societyId, meetingId) {
   const meetings = await querySql(`SELECT * FROM agm_meetings WHERE society_id = ? AND id = ? LIMIT 1`, [societyId, meetingId]);
   if (!meetings[0]) return { ok: false, error: "meeting not found" };
   if (String(meetings[0].status) === "CLOSED") return { ok: true };
-  await executeSql(`UPDATE agm_meetings SET status = 'CLOSED', closed_at = ? WHERE id = ?`, [now2(), meetingId]);
+  await executeSql(`UPDATE agm_meetings SET status = 'CLOSED', closed_at = ? WHERE id = ?`, [now3(), meetingId]);
   return { ok: true };
 }
 async function listMeetings(societyId) {
@@ -3762,7 +4019,7 @@ async function listMeetings(societyId) {
 }
 
 // src/server/twofa.ts
-var import_crypto8 = __toESM(require("crypto"));
+var import_crypto9 = __toESM(require("crypto"));
 var DIGITS = 6;
 var PERIOD = 30;
 function base32Encode(buffer) {
@@ -3804,7 +4061,7 @@ function totpFor(secret, at = /* @__PURE__ */ new Date()) {
   const buf = Buffer.alloc(8);
   buf.writeUInt32BE(Math.floor(counter / 2 ** 32), 0);
   buf.writeUInt32BE(counter % 2 ** 32, 4);
-  const hmac = import_crypto8.default.createHmac("sha1", base32Decode(secret)).update(buf).digest();
+  const hmac = import_crypto9.default.createHmac("sha1", base32Decode(secret)).update(buf).digest();
   const offset = hmac[hmac.length - 1] & 15;
   const code = (hmac[offset] & 127) << 24 | (hmac[offset + 1] & 255) << 16 | (hmac[offset + 2] & 255) << 8 | hmac[offset + 3] & 255;
   return String(code % 10 ** DIGITS).padStart(DIGITS, "0");
@@ -3843,8 +4100,8 @@ async function twoFactorStatus(societyId) {
   };
 }
 async function beginTwoFactor(societyId, accountLabel) {
-  const secret = base32Encode(import_crypto8.default.randomBytes(20));
-  const recovery = `${import_crypto8.default.randomBytes(2).toString("hex").toUpperCase()}-${import_crypto8.default.randomBytes(2).toString("hex").toUpperCase()}`;
+  const secret = base32Encode(import_crypto9.default.randomBytes(20));
+  const recovery = `${import_crypto9.default.randomBytes(2).toString("hex").toUpperCase()}-${import_crypto9.default.randomBytes(2).toString("hex").toUpperCase()}`;
   const label = encodeURIComponent(`SMARTAI:${accountLabel || societyId}`);
   const url = `otpauth://totp/${label}?secret=${secret}&issuer=SMARTAI&algorithm=SHA1&digits=${DIGITS}&period=${PERIOD}`;
   const existing = await querySql(`SELECT society_id FROM colony_two_factor WHERE society_id = ? LIMIT 1`, [societyId]);
@@ -3891,9 +4148,9 @@ async function checkTwoFactor(societyId, code) {
   if (!row || Number(row.enabled) !== 1) return { required: false, ok: true };
   if (!code) return { required: true, ok: false, error: "TWO_FACTOR_REQUIRED" };
   const secret = String(row.secret);
-  const now3 = /* @__PURE__ */ new Date();
-  const counter = Math.floor(now3.getTime() / 1e3 / PERIOD);
-  if (verifyTotp(secret, code, now3)) {
+  const now4 = /* @__PURE__ */ new Date();
+  const counter = Math.floor(now4.getTime() / 1e3 / PERIOD);
+  if (verifyTotp(secret, code, now4)) {
     if (Number(row.last_used_counter || 0) === counter) {
       return { required: true, ok: false, error: "TWO_FACTOR_REPLAYED" };
     }
@@ -3902,7 +4159,7 @@ async function checkTwoFactor(societyId, code) {
   }
   if (String(code || "").toUpperCase() === String(row.recovery_code || "")) {
     await executeSql(`UPDATE colony_two_factor SET enabled = 0, updated_at = ? WHERE society_id = ?`, [
-      now3.toISOString(),
+      now4.toISOString(),
       societyId
     ]);
     return { required: true, ok: true };
@@ -3965,20 +4222,20 @@ async function saveAlarmSettings(societyId, patch) {
 }
 async function trackAlarm(societyId, alarmId) {
   const settings = await alarmSettings(societyId);
-  const now3 = /* @__PURE__ */ new Date();
-  const deadline = new Date(now3.getTime() + settings.ack_seconds * 1e3);
+  const now4 = /* @__PURE__ */ new Date();
+  const deadline = new Date(now4.getTime() + settings.ack_seconds * 1e3);
   const existing = await querySql(`SELECT * FROM alarm_state WHERE alarm_id = ? LIMIT 1`, [alarmId]);
   if (!existing[0]) {
     await executeSql(
       `INSERT INTO alarm_state (alarm_id, society_id, raised_at, deadline_at, acked_at, acked_by, escalated_at, escalations)
        VALUES (?, ?, ?, ?, NULL, NULL, NULL, 0)`,
-      [alarmId, societyId, now3.toISOString(), deadline.toISOString()]
+      [alarmId, societyId, now4.toISOString(), deadline.toISOString()]
     );
   }
   const row = (await querySql(`SELECT * FROM alarm_state WHERE alarm_id = ? LIMIT 1`, [alarmId]))[0] || {};
   return row;
 }
-async function alarmBoard(societyId, now3 = /* @__PURE__ */ new Date()) {
+async function alarmBoard(societyId, now4 = /* @__PURE__ */ new Date()) {
   const alerts = await querySql(
     `SELECT * FROM security_alerts WHERE society_id = ? AND UPPER(COALESCE(status, 'ACTIVE')) = 'ACTIVE'
       ORDER BY created_at DESC LIMIT 12`,
@@ -3986,14 +4243,14 @@ async function alarmBoard(societyId, now3 = /* @__PURE__ */ new Date()) {
   );
   const out = [];
   for (const alert of alerts) {
-    const id3 = String(alert.id);
-    let state = (await querySql(`SELECT * FROM alarm_state WHERE alarm_id = ? LIMIT 1`, [id3]))[0];
-    if (!state) state = await trackAlarm(societyId, id3);
+    const id4 = String(alert.id);
+    let state = (await querySql(`SELECT * FROM alarm_state WHERE alarm_id = ? LIMIT 1`, [id4]))[0];
+    if (!state) state = await trackAlarm(societyId, id4);
     const deadline = state?.deadline_at ? String(state.deadline_at) : "";
     const ackedAt = state?.acked_at ? String(state.acked_at) : null;
-    const secondsLeft = deadline ? Math.max(0, Math.round((new Date(deadline).getTime() - now3.getTime()) / 1e3)) : 0;
+    const secondsLeft = deadline ? Math.max(0, Math.round((new Date(deadline).getTime() - now4.getTime()) / 1e3)) : 0;
     out.push({
-      id: id3,
+      id: id4,
       alert_type: String(alert.alert_type || ""),
       severity: String(alert.severity || "CRITICAL"),
       location: String(alert.location || ""),
@@ -4026,8 +4283,8 @@ async function acknowledgeAlarm(societyId, alarmId, by) {
   if (state?.acked_at) {
     return { ok: true, state };
   }
-  const now3 = (/* @__PURE__ */ new Date()).toISOString();
-  await executeSql(`UPDATE alarm_state SET acked_at = ?, acked_by = ? WHERE alarm_id = ?`, [now3, by, alarmId]);
+  const now4 = (/* @__PURE__ */ new Date()).toISOString();
+  await executeSql(`UPDATE alarm_state SET acked_at = ?, acked_by = ? WHERE alarm_id = ?`, [now4, by, alarmId]);
   const notification = await notifyColony(societyId, {
     kind: "ALARM_ACK",
     severity: "INFO",
@@ -4040,14 +4297,14 @@ async function acknowledgeAlarm(societyId, alarmId, by) {
   const updated = (await querySql(`SELECT * FROM alarm_state WHERE alarm_id = ? LIMIT 1`, [alarmId]))[0];
   return { ok: true, state: updated, notification: notification.title };
 }
-async function escalateDueAlarms(now3 = /* @__PURE__ */ new Date()) {
+async function escalateDueAlarms(now4 = /* @__PURE__ */ new Date()) {
   const open = await querySql(`SELECT * FROM alarm_state WHERE acked_at IS NULL`);
   const steps = [];
   for (const state of open) {
     const alarmId = String(state.alarm_id);
     const societyId = String(state.society_id);
     const deadline = new Date(String(state.deadline_at));
-    const overdue = Math.round((now3.getTime() - deadline.getTime()) / 1e3);
+    const overdue = Math.round((now4.getTime() - deadline.getTime()) / 1e3);
     if (overdue < 0) continue;
     const escalations = Number(state.escalations || 0);
     const alertRows = await querySql(`SELECT * FROM security_alerts WHERE id = ? LIMIT 1`, [alarmId]);
@@ -4065,7 +4322,7 @@ async function escalateDueAlarms(now3 = /* @__PURE__ */ new Date()) {
         audience: settings.escalate_to || "committee"
       });
       await executeSql(`UPDATE alarm_state SET escalations = 1, escalated_at = ? WHERE alarm_id = ?`, [
-        now3.toISOString(),
+        now4.toISOString(),
         alarmId
       ]);
       steps.push({ alarm_id: alarmId, step: 1, audience: settings.escalate_to || "committee", seconds_over: overdue });
@@ -4082,7 +4339,7 @@ async function escalateDueAlarms(now3 = /* @__PURE__ */ new Date()) {
         audience: "all"
       });
       await executeSql(`UPDATE alarm_state SET escalations = 2, escalated_at = ? WHERE alarm_id = ?`, [
-        now3.toISOString(),
+        now4.toISOString(),
         alarmId
       ]);
       steps.push({ alarm_id: alarmId, step: 2, audience: "all", seconds_over: overdue });
@@ -4091,11 +4348,11 @@ async function escalateDueAlarms(now3 = /* @__PURE__ */ new Date()) {
   return { escalated: steps.length, steps };
 }
 async function closeAlarm(alarmId, by) {
-  const now3 = (/* @__PURE__ */ new Date()).toISOString();
+  const now4 = (/* @__PURE__ */ new Date()).toISOString();
   await executeSql(
     `UPDATE alarm_state SET acked_at = COALESCE(acked_at, ?), acked_by = COALESCE(acked_by, ?), escalations = 3
       WHERE alarm_id = ?`,
-    [now3, by, alarmId]
+    [now4, by, alarmId]
   );
 }
 async function sirenFor(societyId) {
@@ -4108,7 +4365,7 @@ async function sirenFor(societyId) {
 }
 
 // src/server/books.ts
-var import_crypto9 = __toESM(require("crypto"));
+var import_crypto10 = __toESM(require("crypto"));
 var import_fs2 = __toESM(require("fs"));
 var import_path2 = __toESM(require("path"));
 var DEFAULTS = {
@@ -4621,7 +4878,7 @@ async function recordOfflinePayment(input) {
   const unit = String(input.unit || "").toUpperCase();
   const method = String(input.method || "Cash");
   const reference = String(input.reference || "");
-  const id3 = `pay_${import_crypto9.default.randomBytes(6).toString("hex")}`;
+  const id4 = `pay_${import_crypto10.default.randomBytes(6).toString("hex")}`;
   let remaining = money(input.amount);
   const allocated = [];
   if (input.billId) {
@@ -4652,7 +4909,7 @@ async function recordOfflinePayment(input) {
        (id, society_id, unit, amount, method, reference, narration, status, bill_id, receipt_no, paid_on, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
-      id3,
+      id4,
       input.societyId,
       unit,
       money(input.amount),
@@ -4667,7 +4924,7 @@ async function recordOfflinePayment(input) {
     ]
   );
   return {
-    id: id3,
+    id: id4,
     unit,
     amount: money(input.amount),
     method,
@@ -4883,7 +5140,7 @@ async function importResidentsCsv(societyId, colonyCode, csv) {
       });
       continue;
     }
-    const residentId = `res_${import_crypto9.default.randomBytes(6).toString("hex")}`;
+    const residentId = `res_${import_crypto10.default.randomBytes(6).toString("hex")}`;
     await executeSql(
       `INSERT INTO residents (id, society_id, unit, block, owner_name, resident_type, phone, email, parking_slot, has_pets, status, area_sqft)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'active', ?)`,
@@ -4934,7 +5191,7 @@ async function logAdminAction(input) {
   await executeSql(
     `INSERT INTO admin_audit_log (id, society_id, actor, role, method, path, summary, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     [
-      `aud_${import_crypto9.default.randomBytes(6).toString("hex")}`,
+      `aud_${import_crypto10.default.randomBytes(6).toString("hex")}`,
       input.societyId,
       input.actor || "admin",
       input.role || "admin",
@@ -5213,7 +5470,7 @@ async function verifyGuardFace(societyId, guardId, capturedDataUrl) {
 }
 
 // src/server/devices.ts
-var import_crypto10 = __toESM(require("crypto"));
+var import_crypto11 = __toESM(require("crypto"));
 var import_net = __toESM(require("net"));
 var DEMO_SOCIETY_ID2 = "soc_nyc_indore";
 var F = (key, label, required = true, placeholder) => ({
@@ -5832,7 +6089,7 @@ function categoryLabel(category) {
   return CATEGORY_LABEL[category] || category;
 }
 function token() {
-  return import_crypto10.default.randomBytes(12).toString("hex");
+  return import_crypto11.default.randomBytes(12).toString("hex");
 }
 function nowIso() {
   return (/* @__PURE__ */ new Date()).toISOString().slice(0, 19).replace("T", " ");
@@ -5841,7 +6098,7 @@ async function logEvent(societyId, deviceId, kind, summary, payload) {
   await executeSql(
     `INSERT INTO iot_device_events (id, society_id, device_id, kind, summary, payload_json)
      VALUES (?, ?, ?, ?, ?, ?)`,
-    [`evt_${import_crypto10.default.randomBytes(8).toString("hex")}`, societyId, deviceId, kind, summary, JSON.stringify(payload ?? {})]
+    [`evt_${import_crypto11.default.randomBytes(8).toString("hex")}`, societyId, deviceId, kind, summary, JSON.stringify(payload ?? {})]
   );
 }
 async function listDevices(societyId) {
@@ -5906,8 +6163,8 @@ async function listEvents(societyId, deviceId, limit = 40) {
     return { ...row, payload };
   });
 }
-async function getDevice(societyId, id3) {
-  const rows = await querySql(`SELECT * FROM iot_devices WHERE society_id = ? AND id = ?`, [societyId, id3]);
+async function getDevice(societyId, id4) {
+  const rows = await querySql(`SELECT * FROM iot_devices WHERE society_id = ? AND id = ?`, [societyId, id4]);
   return rows[0] || null;
 }
 function defaultProtocolFor(category) {
@@ -5981,7 +6238,7 @@ async function createDevice(societyId, input) {
   if (entry.transport !== "inbound" && !host && !input.endpoint_url) {
     throw new Error(`${entry.brand} ${entry.model} needs a host or endpoint to connect to`);
   }
-  const id3 = `dev_${import_crypto10.default.randomBytes(6).toString("hex")}`;
+  const id4 = `dev_${import_crypto11.default.randomBytes(6).toString("hex")}`;
   const ingest = token();
   const mode = String(input.mode || (societyId === DEMO_SOCIETY_ID2 ? "simulated" : "live"));
   const status = mode === "simulated" ? "ONLINE" : "PAIRING";
@@ -5991,7 +6248,7 @@ async function createDevice(societyId, input) {
       mode, status, ingest_token, firmware, latency_ms, last_seen, config_json)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
-      id3,
+      id4,
       societyId,
       name,
       entry.category,
@@ -6018,15 +6275,15 @@ async function createDevice(societyId, input) {
       JSON.stringify(input.config || {})
     ]
   );
-  await logEvent(societyId, id3, "pair", `${name} registered on ${entry.protocol}`, {
+  await logEvent(societyId, id4, "pair", `${name} registered on ${entry.protocol}`, {
     catalog_id: entry.catalogId,
     mode
   });
-  const created = await getDevice(societyId, id3);
+  const created = await getDevice(societyId, id4);
   return { ...created, ingest_url: `/api/iot/ingest/${ingest}`, category_label: categoryLabel(entry.category) };
 }
-async function updateDevice(societyId, id3, patch) {
-  const existing = await getDevice(societyId, id3);
+async function updateDevice(societyId, id4, patch) {
+  const existing = await getDevice(societyId, id4);
   if (!existing) return null;
   const allowed = [
     "name",
@@ -6055,16 +6312,16 @@ async function updateDevice(societyId, id3, patch) {
   if (sets.length === 0) return existing;
   sets.push(`updated_at = ?`);
   values.push(nowIso());
-  values.push(societyId, id3);
+  values.push(societyId, id4);
   await executeSql(`UPDATE iot_devices SET ${sets.join(", ")} WHERE society_id = ? AND id = ?`, values);
-  await logEvent(societyId, id3, "config", `${existing.name} settings updated`, patch);
-  return getDevice(societyId, id3);
+  await logEvent(societyId, id4, "config", `${existing.name} settings updated`, patch);
+  return getDevice(societyId, id4);
 }
-async function deleteDevice(societyId, id3) {
-  const existing = await getDevice(societyId, id3);
+async function deleteDevice(societyId, id4) {
+  const existing = await getDevice(societyId, id4);
   if (!existing) return false;
-  await executeSql(`DELETE FROM iot_devices WHERE society_id = ? AND id = ?`, [societyId, id3]);
-  await logEvent(societyId, id3, "unpair", `${existing.name} disconnected`, {});
+  await executeSql(`DELETE FROM iot_devices WHERE society_id = ? AND id = ?`, [societyId, id4]);
+  await logEvent(societyId, id4, "unpair", `${existing.name} disconnected`, {});
   return true;
 }
 function tcpProbe(host, port, timeout = 2500) {
@@ -6165,8 +6422,8 @@ function modbusProbe(host, port) {
     }
   });
 }
-async function probeDevice(societyId, id3) {
-  const device = await getDevice(societyId, id3);
+async function probeDevice(societyId, id4) {
+  const device = await getDevice(societyId, id4);
   if (!device) return null;
   let result;
   if (String(device.mode) === "simulated") {
@@ -6205,11 +6462,11 @@ async function probeDevice(societyId, id3) {
       result.ok ? null : result.detail,
       nowIso(),
       societyId,
-      id3
+      id4
     ]
   );
-  await logEvent(societyId, id3, result.ok ? "health" : "error", result.detail, result);
-  return { ...result, device_id: id3 };
+  await logEvent(societyId, id4, result.ok ? "health" : "error", result.detail, result);
+  return { ...result, device_id: id4 };
 }
 var COMMANDS = {
   water: [
@@ -6246,8 +6503,8 @@ var COMMANDS = {
 function commandsFor(category) {
   return COMMANDS[category] || [];
 }
-async function runDeviceCommand(societyId, id3, command) {
-  const device = await getDevice(societyId, id3);
+async function runDeviceCommand(societyId, id4, command) {
+  const device = await getDevice(societyId, id4);
   if (!device) return null;
   const allowed = commandsFor(String(device.category)).map((c) => c.key);
   if (!allowed.includes(command)) throw new Error(`Command ${command} not supported by ${device.category}`);
@@ -6299,17 +6556,17 @@ async function runDeviceCommand(societyId, id3, command) {
   const summary = simulated ? `${command.replace(/_/g, " ")} acknowledged by simulated ${device.brand} ${device.model}` : `${command.replace(/_/g, " ")} \u2192 ${detail}`;
   await executeSql(
     `UPDATE iot_devices SET last_seen = ?, status = ?, last_error = ?, updated_at = ? WHERE society_id = ? AND id = ?`,
-    [nowIso(), liveOk ? "ONLINE" : "DEGRADED", liveOk ? null : detail, nowIso(), societyId, id3]
+    [nowIso(), liveOk ? "ONLINE" : "DEGRADED", liveOk ? null : detail, nowIso(), societyId, id4]
   );
-  await logEvent(societyId, id3, "command", summary, { command, simulated, detail });
-  return { ok: liveOk, command, simulated, summary, detail, device_id: id3 };
+  await logEvent(societyId, id4, "command", summary, { command, simulated, detail });
+  return { ok: liveOk, command, simulated, summary, detail, device_id: id4 };
 }
 async function ingestDevicePayload(ingestToken, payload, sourceHint) {
   const rows = await querySql(`SELECT * FROM iot_devices WHERE ingest_token = ?`, [ingestToken]);
   if (rows.length === 0) return { ok: false, error: "Unknown device token" };
   const device = rows[0];
   const societyId = String(device.society_id);
-  const id3 = String(device.id);
+  const id4 = String(device.id);
   const category = String(device.category);
   const body = payload || {};
   const levelPct = body.level_pct ?? body.level ?? body.tank_level ?? body.data?.level_pct;
@@ -6335,7 +6592,7 @@ async function ingestDevicePayload(ingestToken, payload, sourceHint) {
          master_photo_url, match_score, status, verification_notes, verified_at, operator_type)
        VALUES (?, ?, ?, ?, ?, ?, ?, 'VERIFIED', ?, ?, 'BIOMETRIC_TERMINAL_PUSH')`,
       [
-        `bio_${import_crypto10.default.randomBytes(6).toString("hex")}`,
+        `bio_${import_crypto11.default.randomBytes(6).toString("hex")}`,
         societyId,
         String(body.user_id || body.employee_no || body.pin),
         String(body.name || body.guard_name || "Biometric punch"),
@@ -6352,9 +6609,9 @@ async function ingestDevicePayload(ingestToken, payload, sourceHint) {
     const kind = String(body.tamper_kind || body.event || "VIEW_OBSTRUCTED");
     await executeSql(
       `UPDATE iot_devices SET status = 'TAMPERED', last_error = ?, last_seen = ?, updated_at = ? WHERE id = ?`,
-      [`Tamper detected: ${kind}`, nowIso(), nowIso(), id3]
+      [`Tamper detected: ${kind}`, nowIso(), nowIso(), id4]
     );
-    await logEvent(societyId, id3, "error", `${device.name} reported tamper (${kind})`, body);
+    await logEvent(societyId, id4, "error", `${device.name} reported tamper (${kind})`, body);
     return {
       ok: true,
       device: String(device.name),
@@ -6364,11 +6621,11 @@ async function ingestDevicePayload(ingestToken, payload, sourceHint) {
   }
   await executeSql(
     `UPDATE iot_devices SET status = 'ONLINE', last_seen = ?, last_error = NULL, updated_at = ? WHERE id = ?`,
-    [nowIso(), nowIso(), id3]
+    [nowIso(), nowIso(), id4]
   );
   await logEvent(
     societyId,
-    id3,
+    id4,
     "telemetry",
     `${device.name} pushed telemetry${sourceHint ? ` via ${sourceHint}` : ""}`,
     body
@@ -6399,14 +6656,14 @@ async function ensureDemoDevices() {
   for (const item of DEMO_DEVICES) {
     const entry = DEVICE_CATALOG.find((row) => row.catalogId === item.catalogId);
     if (!entry) continue;
-    const id3 = `dev_${import_crypto10.default.randomBytes(6).toString("hex")}`;
+    const id4 = `dev_${import_crypto11.default.randomBytes(6).toString("hex")}`;
     await executeSql(
       `INSERT INTO iot_devices (id, society_id, name, category, brand, model, catalog_id, protocol, transport,
         host, port, serial_number, location, zone, linked_entity, mode, status, ingest_token, firmware,
         latency_ms, last_seen)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'simulated', ?, ?, ?, ?, ?)`,
       [
-        id3,
+        id4,
         DEMO_SOCIETY_ID2,
         item.name,
         entry.category,
@@ -6464,7 +6721,7 @@ async function ensureColonyDevices() {
         latency_ms, last_seen)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'simulated', ?, ?, ?, ?, ?)`,
       [
-        `dev_${import_crypto10.default.randomBytes(6).toString("hex")}`,
+        `dev_${import_crypto11.default.randomBytes(6).toString("hex")}`,
         PALM_GREENS_SOCIETY_ID,
         item.name,
         entry.category,
@@ -6570,6 +6827,7 @@ async function initDatabase() {
     await ensureTwoFactorLayer();
     await ensureComplianceLayer();
     await ensureOpsLayer();
+    await ensureFacilitiesLayer();
     console.log("[smartaisociety] Database ready (colony + device fabric + issued IDs active)");
   } catch (err) {
     console.error("[smartaisociety] Database init failed, starting in degraded mode:", err);
@@ -7164,17 +7422,17 @@ app.post("/api/bills/pay", async (req, res) => {
     const societyId = societyOf(req);
     const scope = await residentUnit(req);
     if (scope.bindNeeded) return res.status(403).json(BIND_REQUIRED);
-    const id3 = String(req.body.id || req.body.bill_id || "").trim();
+    const id4 = String(req.body.id || req.body.bill_id || "").trim();
     const method = String(req.body.method || "UPI").slice(0, 24);
     const paymentRef = String(req.body.payment_ref || req.body.reference || req.body.upi_ref || "").slice(0, 64);
-    if (!id3) return res.status(400).json({ error: "id is required" });
+    if (!id4) return res.status(400).json({ error: "id is required" });
     const unit = scope.restricted ? scope.unit : String(req.body.unit || "").toUpperCase();
     const bills = unit ? await billsForUnit(societyId, unit) : [];
-    const bill = bills.find((b) => b.id === id3);
+    const bill = bills.find((b) => b.id === id4);
     if (scope.restricted && !bill) {
       return res.status(403).json({ error: "NOT_YOUR_BILL", message: "This bill does not belong to your flat." });
     }
-    const out = await payBill(societyId, id3, method);
+    const out = await payBill(societyId, id4, method);
     if (!out.ok) return res.status(404).json({ error: out.error || "BILL_NOT_FOUND" });
     let receipt = null;
     if (bill) {
@@ -7234,10 +7492,10 @@ app.get("/api/bills/:id/upi", async (req, res) => {
     const societyId = societyOf(req);
     const scope = await residentUnit(req);
     if (scope.bindNeeded) return res.status(403).json(BIND_REQUIRED);
-    const id3 = decodeURIComponent(String(req.params.id));
+    const id4 = decodeURIComponent(String(req.params.id));
     const unit = scope.restricted ? scope.unit : String(req.query.unit || "").toUpperCase();
     const bills = unit ? await billsForUnit(societyId, unit) : [];
-    const bill = bills.find((b) => b.id === id3);
+    const bill = bills.find((b) => b.id === id4);
     if (!bill) return res.status(404).json({ error: "BILL_NOT_FOUND" });
     const account = await paymentAccountOf(societyId);
     if (!account.upi_id) {
@@ -7361,6 +7619,92 @@ app.post("/api/society-panel/bills", async (req, res) => {
       reference: String(req.body.reference || "")
     });
     res.json({ success: true, id: out.id });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+app.get("/api/amenities", async (req, res) => {
+  try {
+    res.json({ amenities: await listAmenities(societyOf(req)) });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+app.post("/api/amenities", async (req, res) => {
+  try {
+    const societyId = societyOf(req);
+    const out = await saveAmenity(societyId, req.body || {});
+    if (!out.ok) return res.status(400).json({ error: out.error });
+    await logAdminAction({ societyId, method: "POST", path: "/api/amenities", summary: `amenity saved ${req.body?.name}` });
+    res.json({ success: true, amenity: out.amenity });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+app.get("/api/amenities/:id/availability", async (req, res) => {
+  try {
+    const date = String(req.query.date || (/* @__PURE__ */ new Date()).toISOString().slice(0, 10));
+    res.json(await amenityAvailability(societyOf(req), String(req.params.id), date));
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+app.get("/api/amenity-bookings", async (req, res) => {
+  try {
+    const claim = await claimOf(req);
+    const unit = req.query.unit ? String(req.query.unit) : claim?.unit;
+    res.json({ bookings: await listBookings(societyOf(req), unit) });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+app.post("/api/amenity-bookings", async (req, res) => {
+  try {
+    const societyId = societyOf(req);
+    const claim = await claimOf(req);
+    const body = { ...req.body || {} };
+    if (claim?.unit) body.unit = claim.unit;
+    const out = await bookAmenity(societyId, body);
+    if (!out.ok) return res.status(400).json({ error: out.error });
+    res.status(201).json({ success: true, booking: out.booking, needs_payment: out.needs_payment });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+app.post("/api/amenity-bookings/:id/pay", async (req, res) => {
+  try {
+    const out = await payBooking(societyOf(req), String(req.params.id), req.body || {});
+    if (!out.ok) return res.status(400).json({ error: out.error });
+    res.json({ success: true, booking: out.booking });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+app.post("/api/amenity-bookings/:id/cancel", async (req, res) => {
+  try {
+    const out = await cancelBooking(societyOf(req), String(req.params.id));
+    if (!out.ok) return res.status(400).json({ error: out.error });
+    res.json({ success: true, refund_inr: out.refund_inr, rule: out.rule, booking: out.booking });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+app.get(["/api/ops/water-tankers", "/api/water-tankers"], async (req, res) => {
+  try {
+    res.json(await tankerLog(societyOf(req)));
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+app.post(["/api/ops/water-tankers", "/api/water-tankers"], async (req, res) => {
+  try {
+    const societyId = societyOf(req);
+    const claim = await claimOf(req);
+    const body = { ...req.body || {} };
+    if (!body.logged_by && claim?.unit) body.logged_by = claim.unit;
+    const out = await logTanker(societyId, body);
+    if (!out.ok) return res.status(400).json({ error: out.error });
+    res.status(201).json({ success: true, tanker: out.tanker, verdict: out.verdict });
   } catch (err) {
     res.status(500).json({ error: String(err) });
   }
@@ -8087,7 +8431,7 @@ app.post("/api/cctv/cameras", async (req, res) => {
     if (society.length > 0 && !await colonyTokenValid(req, societyId, String(society[0].access_code || ""))) {
       return res.status(401).json({ error: "INVALID_COLONY_TOKEN" });
     }
-    const id3 = `cam_${Date.now()}`;
+    const id4 = `cam_${Date.now()}`;
     const name = String(req.body.name || "New Camera");
     const location = String(req.body.location || "");
     const zone = String(req.body.zone || "General");
@@ -8098,9 +8442,9 @@ app.post("/api/cctv/cameras", async (req, res) => {
     await executeSql(
       `INSERT INTO cctv_cameras (id, society_id, name, location, zone, stream_url, stream_type, status, is_recording, resolution, ptz_enabled, sort_order, last_seen)
        VALUES (?, ?, ?, ?, ?, ?, ?, 'ONLINE', 1, ?, ?, 99, ?)`,
-      [id3, societyId, name, location, zone, streamUrl, streamType, resolution, ptz, (/* @__PURE__ */ new Date()).toISOString()]
+      [id4, societyId, name, location, zone, streamUrl, streamType, resolution, ptz, (/* @__PURE__ */ new Date()).toISOString()]
     );
-    const rows = await querySql(`SELECT * FROM cctv_cameras WHERE id = ?`, [id3]);
+    const rows = await querySql(`SELECT * FROM cctv_cameras WHERE id = ?`, [id4]);
     res.json({ success: true, camera: rows[0] });
   } catch (err) {
     res.status(500).json({ error: String(err) });
@@ -8109,7 +8453,7 @@ app.post("/api/cctv/cameras", async (req, res) => {
 app.put("/api/cctv/cameras/:id", async (req, res) => {
   try {
     if (!await guardControl(req, res)) return;
-    const { id: id3 } = req.params;
+    const { id: id4 } = req.params;
     const fields = [];
     const params = [];
     const map = {
@@ -8136,9 +8480,9 @@ app.put("/api/cctv/cameras/:id", async (req, res) => {
       params.push(req.body.ptz_enabled ? 1 : 0);
     }
     if (fields.length === 0) return res.status(400).json({ error: "Nothing to update" });
-    params.push(String(id3), societyOf(req));
+    params.push(String(id4), societyOf(req));
     await executeSql(`UPDATE cctv_cameras SET ${fields.join(", ")} WHERE id = ? AND society_id = ?`, params);
-    const rows = await querySql(`SELECT * FROM cctv_cameras WHERE id = ? AND society_id = ?`, [String(id3), societyOf(req)]);
+    const rows = await querySql(`SELECT * FROM cctv_cameras WHERE id = ? AND society_id = ?`, [String(id4), societyOf(req)]);
     if (rows.length === 0) return res.status(404).json({ error: "Camera not found in this colony" });
     res.json({ success: true, camera: rows[0] });
   } catch (err) {
@@ -8512,7 +8856,7 @@ app.post("/api/societies", async (req, res) => {
       admin_role = "President",
       temporary_password = "SOC-PASS-2026!Secured"
     } = req.body;
-    const id3 = `soc_${subdomain}_${Math.floor(100 + Math.random() * 900)}`;
+    const id4 = `soc_${subdomain}_${Math.floor(100 + Math.random() * 900)}`;
     await executeSql(`
       INSERT INTO societies (
         id, name, subdomain, custom_domain, is_custom_domain_active, registration_number,
@@ -8521,7 +8865,7 @@ app.post("/api/societies", async (req, res) => {
         temporary_password, ssl_status, status
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', 'live')
     `, [
-      id3,
+      id4,
       name,
       subdomain,
       custom_domain || null,
@@ -8547,14 +8891,14 @@ app.post("/api/societies", async (req, res) => {
         (?, ?, 'Main Entry Boom Barrier', 'Gate 01 Plaza', ?, 'NFC-GATE-01', 12.9279, 77.6828, 'pending'),
         (?, ?, 'Basement Parking B1', 'Elevator Core A', ?, 'NFC-BASE-01', 12.9282, 77.6831, 'pending')
     `, [
-      `${id3}_cp1`,
-      id3,
+      `${id4}_cp1`,
+      id4,
       `SMARTAISOCIETY:${subdomain.toUpperCase()}:CP-01`,
-      `${id3}_cp2`,
-      id3,
+      `${id4}_cp2`,
+      id4,
       `SMARTAISOCIETY:${subdomain.toUpperCase()}:CP-02`
     ]);
-    const created = await querySql(`SELECT * FROM societies WHERE id = ?`, [id3]);
+    const created = await querySql(`SELECT * FROM societies WHERE id = ?`, [id4]);
     res.status(201).json(created[0]);
   } catch (err) {
     res.status(500).json({ error: String(err) });
@@ -8681,12 +9025,12 @@ app.post("/api/deliveries", async (req, res) => {
       notes = "",
       expected_window = "Expected in 30 mins"
     } = req.body;
-    const id3 = `del_${Date.now()}`;
+    const id4 = `del_${Date.now()}`;
     await executeSql(`
       INSERT INTO deliveries (id, society_id, unit, carrier, passcode, status, permission, notes, expected_window)
       VALUES (?, ?, ?, ?, ?, 'Pre-Approved', ?, ?, ?)
-    `, [id3, society_id, unit, carrier, passcode, permission, notes, expected_window]);
-    const created = await querySql(`SELECT * FROM deliveries WHERE id = ?`, [id3]);
+    `, [id4, society_id, unit, carrier, passcode, permission, notes, expected_window]);
+    const created = await querySql(`SELECT * FROM deliveries WHERE id = ?`, [id4]);
     res.status(201).json(created[0]);
   } catch (err) {
     res.status(500).json({ error: String(err) });
@@ -8744,13 +9088,13 @@ app.post("/api/visitors/admit", async (req, res) => {
     const visitor_type = req.body.visitor_type || req.body.purpose || req.body.visitorType || "Guest";
     const vehicle_number = req.body.vehicle_number || req.body.vehicleNumber || "";
     const entry_gate = req.body.entry_gate || req.body.entryGate || "Gate 01";
-    const id3 = `vis_${Date.now()}`;
+    const id4 = `vis_${Date.now()}`;
     const entryTime = (/* @__PURE__ */ new Date()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
     await executeSql(`
       INSERT INTO premises_visitors (id, society_id, unit, visitor_name, visitor_phone, visitor_type, vehicle_number, status, entry_gate, entry_time)
       VALUES (?, ?, ?, ?, ?, ?, ?, 'Inside', ?, ?)
-    `, [id3, society_id, unit, visitor_name, visitor_phone, visitor_type, vehicle_number, entry_gate, entryTime]);
-    const created = await querySql(`SELECT * FROM premises_visitors WHERE id = ?`, [id3]);
+    `, [id4, society_id, unit, visitor_name, visitor_phone, visitor_type, vehicle_number, entry_gate, entryTime]);
+    const created = await querySql(`SELECT * FROM premises_visitors WHERE id = ?`, [id4]);
     res.status(201).json(created[0]);
   } catch (err) {
     res.status(500).json({ error: String(err) });
@@ -8892,12 +9236,12 @@ app.post("/api/complaints", async (req, res) => {
     const title = req.body.title || "General Maintenance Request";
     const description = req.body.description || "Maintenance assistance needed";
     const priority = req.body.priority || "Medium";
-    const id3 = `cmp_${Date.now()}`;
+    const id4 = `cmp_${Date.now()}`;
     await executeSql(`
       INSERT INTO complaints (id, society_id, unit, resident_name, category, title, description, priority, status)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Open')
-    `, [id3, society_id, unit, resident_name, category, title, description, priority]);
-    const created = await querySql(`SELECT * FROM complaints WHERE id = ?`, [id3]);
+    `, [id4, society_id, unit, resident_name, category, title, description, priority]);
+    const created = await querySql(`SELECT * FROM complaints WHERE id = ?`, [id4]);
     res.status(201).json(created[0]);
   } catch (err) {
     res.status(500).json({ error: String(err) });
@@ -8946,12 +9290,12 @@ app.post("/api/notices", async (req, res) => {
     if (!title || !content) {
       return res.status(400).json({ error: "title and content are required" });
     }
-    const id3 = `not_${Date.now()}`;
+    const id4 = `not_${Date.now()}`;
     await executeSql(`
       INSERT INTO society_notices (id, society_id, title, category, content, priority, posted_by, valid_until)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `, [id3, society_id, title, category, content, priority, posted_by, valid_until]);
-    const created = await querySql(`SELECT * FROM society_notices WHERE id = ?`, [id3]);
+    `, [id4, society_id, title, category, content, priority, posted_by, valid_until]);
+    const created = await querySql(`SELECT * FROM society_notices WHERE id = ?`, [id4]);
     res.status(201).json(created[0]);
   } catch (err) {
     res.status(500).json({ error: String(err) });
@@ -8993,12 +9337,12 @@ app.post("/api/facility-bookings", async (req, res) => {
     const booking_date = req.body.booking_date || req.body.bookingDate || (/* @__PURE__ */ new Date()).toISOString().split("T")[0];
     const time_slot = req.body.time_slot || req.body.timeSlot || "18:00 - 22:00";
     const fee_amount = Number(req.body.fee_amount ?? req.body.feeAmount ?? 0);
-    const id3 = `fb_${Date.now()}`;
+    const id4 = `fb_${Date.now()}`;
     await executeSql(`
       INSERT INTO facility_bookings (id, society_id, unit, resident_name, facility_name, booking_date, time_slot, status, fee_amount)
       VALUES (?, ?, ?, ?, ?, ?, ?, 'Confirmed', ?)
-    `, [id3, society_id, unit, resident_name, facility_name, booking_date, time_slot, fee_amount]);
-    const created = await querySql(`SELECT * FROM facility_bookings WHERE id = ?`, [id3]);
+    `, [id4, society_id, unit, resident_name, facility_name, booking_date, time_slot, fee_amount]);
+    const created = await querySql(`SELECT * FROM facility_bookings WHERE id = ?`, [id4]);
     res.status(201).json(created[0]);
   } catch (err) {
     res.status(500).json({ error: String(err) });
@@ -9064,12 +9408,12 @@ app.post("/api/society-panel/residents", async (req, res) => {
     if (!unit || !owner_name) {
       return res.status(400).json({ error: "unit and owner_name are required" });
     }
-    const id3 = `res_${unit.toLowerCase().replace(/[^a-z0-9]/g, "_")}_${Date.now()}`;
+    const id4 = `res_${unit.toLowerCase().replace(/[^a-z0-9]/g, "_")}_${Date.now()}`;
     await executeSql(`
       INSERT INTO residents (id, society_id, unit, block, owner_name, resident_type, phone, email, parking_slot, has_pets, status)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')
-    `, [id3, society_id, unit, block, owner_name, resident_type, phone, email, parking_slot, has_pets ? 1 : 0]);
-    const created = await querySql(`SELECT * FROM residents WHERE id = ?`, [id3]);
+    `, [id4, society_id, unit, block, owner_name, resident_type, phone, email, parking_slot, has_pets ? 1 : 0]);
+    const created = await querySql(`SELECT * FROM residents WHERE id = ?`, [id4]);
     res.status(201).json(created[0]);
   } catch (err) {
     res.status(500).json({ error: String(err) });
@@ -9095,9 +9439,9 @@ app.post("/api/society-panel/invoices/bulk-generate", async (req, res) => {
     const totalAmount = Number(maintenance_amount) + Number(electricity_dg_amount) + Number(water_utility_amount);
     let insertedCount = 0;
     for (const res2 of residents) {
-      const id3 = `inv_${billing_period.toLowerCase().replace(/\s+/g, "_")}_${res2.unit}`;
-      const receiptHash = `SHA256-${id3}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
-      const existing = await querySql(`SELECT id FROM utility_invoices WHERE id = ?`, [id3]);
+      const id4 = `inv_${billing_period.toLowerCase().replace(/\s+/g, "_")}_${res2.unit}`;
+      const receiptHash = `SHA256-${id4}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
+      const existing = await querySql(`SELECT id FROM utility_invoices WHERE id = ?`, [id4]);
       if (existing.length === 0) {
         await executeSql(`
           INSERT INTO utility_invoices (
@@ -9105,7 +9449,7 @@ app.post("/api/society-panel/invoices/bulk-generate", async (req, res) => {
             society_maintenance_amount, electricity_dg_amount, water_utility_amount, total_amount, receipt_hash
           ) VALUES (?, ?, ?, ?, ?, ?, 'Pending', ?, ?, ?, ?, ?)
         `, [
-          id3,
+          id4,
           society_id,
           String(res2.unit),
           String(res2.owner_name),
@@ -9236,7 +9580,7 @@ app.post("/api/visitor-invites", async (req, res) => {
     const vehicle_number = req.body.vehicle_number || req.body.vehicleNumber || null;
     const valid_from = req.body.valid_from || req.body.validFrom || "Now";
     const valid_until = req.body.valid_until || req.body.validUntil || "Today 11:59 PM";
-    const id3 = `inv_${Date.now()}`;
+    const id4 = `inv_${Date.now()}`;
     await executeSql(`
       INSERT INTO visitor_invites (
         id, society_id, unit, resident_name, resident_phone,
@@ -9244,7 +9588,7 @@ app.post("/api/visitor-invites", async (req, res) => {
         otp_code, vehicle_number, valid_from, valid_until, status
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending_Verification')
     `, [
-      id3,
+      id4,
       society_id,
       unit,
       resident_name,
@@ -9258,7 +9602,7 @@ app.post("/api/visitor-invites", async (req, res) => {
       valid_from,
       valid_until
     ]);
-    const [created] = await querySql(`SELECT * FROM visitor_invites WHERE id = ?`, [id3]);
+    const [created] = await querySql(`SELECT * FROM visitor_invites WHERE id = ?`, [id4]);
     res.status(201).json(created);
   } catch (err) {
     res.status(500).json({ error: String(err) });
@@ -9345,7 +9689,7 @@ app.post("/api/security/alerts", async (req, res) => {
     const location = req.body.location || "Gate 01 - Main Entrance Barrier";
     const description = req.body.description || "Urgent Security Incident Reported";
     const intruder_details = req.body.intruder_details || req.body.intruderDetails;
-    const id3 = `alt_${Date.now()}`;
+    const id4 = `alt_${Date.now()}`;
     const intruderJson = typeof intruder_details === "object" ? JSON.stringify(intruder_details) : intruder_details || "";
     await executeSql(`
       INSERT INTO security_alerts (
@@ -9353,7 +9697,7 @@ app.post("/api/security/alerts", async (req, res) => {
         location, description, intruder_details, status
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE')
     `, [
-      id3,
+      id4,
       society_id,
       guard_id,
       guard_name,
@@ -9363,8 +9707,8 @@ app.post("/api/security/alerts", async (req, res) => {
       description || "Urgent Security Incident Reported at Gate",
       intruderJson
     ]);
-    await trackAlarm(society_id, id3);
-    const [created] = await querySql(`SELECT * FROM security_alerts WHERE id = ?`, [id3]);
+    await trackAlarm(society_id, id4);
+    const [created] = await querySql(`SELECT * FROM security_alerts WHERE id = ?`, [id4]);
     res.status(201).json({
       success: true,
       alert: created,
@@ -9376,16 +9720,16 @@ app.post("/api/security/alerts", async (req, res) => {
 });
 app.post("/api/security/alerts/:id/resolve", async (req, res) => {
   try {
-    const { id: id3 } = req.params;
+    const { id: id4 } = req.params;
     const { resolved_by = "Chief Security Officer", action = "RESOLVED" } = req.body;
-    const now3 = (/* @__PURE__ */ new Date()).toISOString();
+    const now4 = (/* @__PURE__ */ new Date()).toISOString();
     await executeSql(`
       UPDATE security_alerts
       SET status = ?, resolved_at = ?, resolved_by = ?
       WHERE id = ?
-    `, [action, now3, resolved_by, id3]);
-    await closeAlarm(String(id3), String(resolved_by));
-    const [updated] = await querySql(`SELECT * FROM security_alerts WHERE id = ?`, [id3]);
+    `, [action, now4, resolved_by, id4]);
+    await closeAlarm(String(id4), String(resolved_by));
+    const [updated] = await querySql(`SELECT * FROM security_alerts WHERE id = ?`, [id4]);
     res.json(updated);
   } catch (err) {
     res.status(500).json({ error: String(err) });
@@ -9539,7 +9883,7 @@ app.get("/api/guard/shifts", async (req, res) => {
 });
 app.post("/api/guard/shifts/assign", async (req, res) => {
   try {
-    const id3 = req.body.id;
+    const id4 = req.body.id;
     const society_id = societyOf(req);
     const guard_id = req.body.guard_id || req.body.guardId;
     const shift_type = req.body.shift_type || req.body.shiftType;
@@ -9557,7 +9901,7 @@ app.post("/api/guard/shifts/assign", async (req, res) => {
     if (!guard) {
       return res.status(404).json({ error: "Guard profile not found" });
     }
-    const shiftId = id3 || `sft_${Date.now()}`;
+    const shiftId = id4 || `sft_${Date.now()}`;
     const timing = shift_timing || (shift_type === "Morning" ? "06:00 - 14:00" : shift_type === "Evening" ? "14:00 - 22:00" : shift_type === "Night" ? "22:00 - 06:00" : "09:00 - 18:00");
     await executeSql(`
       INSERT OR REPLACE INTO guard_shift_assignments (
@@ -9785,8 +10129,8 @@ function droneStateFor(societyId) {
   return state;
 }
 function simulateTelemetry(state, cfg) {
-  const now3 = Date.now();
-  const t = now3 / 1e3;
+  const now4 = Date.now();
+  const t = now4 / 1e3;
   const status = String(state.status || "DOCKED_CHARGING");
   const airborne = ["PATROLLING_PERIMETER", "RAPID_DISPATCH", "HOVERING_INSPECTION", "RETURNING_TO_DOCK"].includes(status);
   const baseAlt = Number(state.altitudeMeters || 0);
@@ -9797,7 +10141,7 @@ function simulateTelemetry(state, cfg) {
   const speed = airborne ? Math.max(0, baseSpeed + Math.cos(t / 7) * 2.4) : baseSpeed;
   const lat = homeLat + (airborne ? Math.sin(t / 47) * 42e-5 : 0);
   const lng = homeLng + (airborne ? Math.cos(t / 47) * 42e-5 : 0);
-  const battery = airborne ? Math.max(12, Number(state.batteryPct || 0) - now3 % 9e5 / 9e5 * 3.5) : Math.min(100, Number(state.batteryPct || 0) + 0.25);
+  const battery = airborne ? Math.max(12, Number(state.batteryPct || 0) - now4 % 9e5 / 9e5 * 3.5) : Math.min(100, Number(state.batteryPct || 0) + 0.25);
   return {
     ...state,
     callsign: String(cfg?.callsign || state.callsign || "SKY-SENTINEL-01"),
@@ -9868,7 +10212,7 @@ app.post("/api/drone/flight-logs", async (req, res) => {
       rwa_reviewed = 0,
       rwa_remarks = ""
     } = req.body;
-    const id3 = `dlog_${Date.now()}_${Math.floor(100 + Math.random() * 900)}`;
+    const id4 = `dlog_${Date.now()}_${Math.floor(100 + Math.random() * 900)}`;
     await executeSql(
       `INSERT INTO drone_flight_logs (
         id, society_id, mission_id, mission_type, trigger_source, drone_callsign, drone_model,
@@ -9878,7 +10222,7 @@ app.post("/api/drone/flight-logs", async (req, res) => {
         guard_alerted, rwa_reviewed, rwa_remarks
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
-        id3,
+        id4,
         society_id,
         mission_id,
         mission_type,
@@ -9905,18 +10249,18 @@ app.post("/api/drone/flight-logs", async (req, res) => {
         rwa_remarks
       ]
     );
-    res.status(201).json({ success: true, id: id3, mission_id });
+    res.status(201).json({ success: true, id: id4, mission_id });
   } catch (err) {
     res.status(500).json({ error: String(err) });
   }
 });
 app.patch("/api/drone/flight-logs/:id/review", async (req, res) => {
   try {
-    const { id: id3 } = req.params;
+    const { id: id4 } = req.params;
     const { rwa_remarks = "Reviewed and verified by RWA Committee." } = req.body;
     await executeSql(
       `UPDATE drone_flight_logs SET rwa_reviewed = 1, rwa_remarks = ? WHERE id = ?`,
-      [rwa_remarks, id3]
+      [rwa_remarks, id4]
     );
     res.json({ success: true, message: "Flight log reviewed and certified by RWA." });
   } catch (err) {
@@ -9925,11 +10269,11 @@ app.patch("/api/drone/flight-logs/:id/review", async (req, res) => {
 });
 app.put("/api/drone/flight-logs/:id/review", async (req, res) => {
   try {
-    const { id: id3 } = req.params;
+    const { id: id4 } = req.params;
     const { rwa_remarks = "Reviewed and verified by RWA Committee." } = req.body;
     await executeSql(
       `UPDATE drone_flight_logs SET rwa_reviewed = 1, rwa_remarks = ? WHERE id = ?`,
-      [rwa_remarks, id3]
+      [rwa_remarks, id4]
     );
     res.json({ success: true, message: "Flight log reviewed and certified by RWA." });
   } catch (err) {
@@ -9962,13 +10306,13 @@ app.post("/api/drone/scheduled-patrols", async (req, res) => {
       status = "Active",
       next_run = "Tonight"
     } = req.body;
-    const id3 = `dsp_${Date.now()}`;
+    const id4 = `dsp_${Date.now()}`;
     await executeSql(
       `INSERT INTO drone_scheduled_patrols (id, society_id, patrol_name, patrol_time, frequency, flight_path, sensor_payload, altitude_m, status, next_run)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [id3, society_id, patrol_name, patrol_time, frequency, flight_path, sensor_payload, altitude_m, status, next_run]
+      [id4, society_id, patrol_name, patrol_time, frequency, flight_path, sensor_payload, altitude_m, status, next_run]
     );
-    res.status(201).json({ success: true, id: id3 });
+    res.status(201).json({ success: true, id: id4 });
   } catch (err) {
     res.status(500).json({ error: String(err) });
   }
@@ -9976,9 +10320,9 @@ app.post("/api/drone/scheduled-patrols", async (req, res) => {
 app.put("/api/drone/scheduled-patrols/:id", async (req, res) => {
   try {
     if (!await guardControl(req, res)) return;
-    const { id: id3 } = req.params;
+    const { id: id4 } = req.params;
     const { status } = req.body;
-    await executeSql(`UPDATE drone_scheduled_patrols SET status = ? WHERE id = ?`, [status, id3]);
+    await executeSql(`UPDATE drone_scheduled_patrols SET status = ? WHERE id = ?`, [status, id4]);
     res.json({ success: true, status });
   } catch (err) {
     res.status(500).json({ error: String(err) });
@@ -10126,7 +10470,7 @@ app.post("/api/drone/connection", async (req, res) => {
     const signal_strength_pct = Number(req.body.signal_strength_pct ?? req.body.signalStrengthPct ?? 99);
     const firmware_version = req.body.firmware_version || req.body.firmwareVersion || "v4.2.1-RTK";
     const notes = req.body.notes || "";
-    const id3 = `drone_conn_${Date.now()}`;
+    const id4 = `drone_conn_${Date.now()}`;
     await executeSql(`UPDATE colony_drone_connections SET is_connected = 0 WHERE society_id = ?`, [society_id]);
     await executeSql(
       `INSERT INTO colony_drone_connections (
@@ -10138,7 +10482,7 @@ app.post("/api/drone/connection", async (req, res) => {
         firmware_version, notes
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
-        id3,
+        id4,
         society_id,
         manufacturer,
         model_name,
@@ -10172,7 +10516,7 @@ app.post("/api/drone/connection", async (req, res) => {
     res.json({
       success: true,
       message: `Successfully connected colony to ${manufacturer} (${model_name})! Real-time telemetry stream synchronized.`,
-      connectionId: id3
+      connectionId: id4
     });
   } catch (err) {
     res.status(500).json({ error: String(err) });
