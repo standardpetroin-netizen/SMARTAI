@@ -64,6 +64,17 @@ const RESIDENT: Record<string, Rule> = {
   // OWNER 17 Dec: an alarm is only worth the person who sees it in time, so a resident and a
   // guard may read the alarm board and acknowledge an alarm - nothing else of the treasury.
   alarms: { methods: ['GET', 'POST'] },
+  // Daily ops a resident genuinely does: their own vehicle, their own papers, their parcel code.
+  // The roster, the AMC contracts and the gate's own staff scanner stay with the admin and guard.
+  ops: {
+    methods: ['GET', 'POST'],
+    deny: ['staff', 'staff/scan', 'staff/entries', 'amc', 'cameras/heartbeat', 'cameras/offline'],
+  },
+  // Consent and voting are the resident's own acts; the drone logbook and evidence exports are not.
+  compliance: {
+    methods: ['GET', 'POST'],
+    deny: ['drone/logbook', 'drone/takeoff', 'cctv/custody', 'consent/register'],
+  },
   bills: { methods: ['GET', 'POST'] },
   receipts: { methods: ['GET'] },
   'bill-types': { methods: ['GET'] },
@@ -82,6 +93,8 @@ const GUARD: Record<string, Rule> = {
   'security/alerts': { methods: ['GET', 'POST'] },
   'security/incidents': { methods: ['GET', 'POST'] },
   alarms: { methods: ['GET', 'POST'] },
+  // The gate's daily work: release a parcel against its code, scan a staff pass, log camera pings.
+  ops: { methods: ['GET', 'POST'], deny: ['amc', 'documents'] },
   cctv: { methods: ['GET'] },
   notices: { methods: ['GET'] },
   colony: { methods: ['GET'] },
@@ -128,8 +141,13 @@ export function roleMayUse(role: ColonyRole, path: string, method: string): bool
   if (!rule) return false;
   const verb = String(method || 'GET').toUpperCase();
   if (!(rule.methods.includes('*') || rule.methods.includes(verb))) return false;
-  const sub = String(path || '').replace(/^\/?api\/?/, '').split('/').slice(1).join('/');
-  if (rule.deny && rule.deny.some((d) => sub === d.replace(/^\//, ''))) return false;
+  // The deny list is written relative to the surface: for `/api/ops/staff` the surface is `ops`
+  // and the remainder is `staff`. Express strips the `/api` mount, so the remainder has to be
+  // taken from the cleaned path rather than from the raw one, or a deny entry never matches.
+  const segments = clean.split('/');
+  const surfaceSegments = surfaceOf(path).split('/').length;
+  const sub = segments.slice(surfaceSegments).join('/');
+  if (rule.deny && rule.deny.some((d) => sub === String(d).replace(/^\//, ''))) return false;
   return true;
 }
 

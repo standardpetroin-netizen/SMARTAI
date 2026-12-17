@@ -48,6 +48,44 @@ import {
   receiptsForSociety,
 } from './src/server/payments.js';
 import {
+  ensureOpsLayer,
+  createStaffPass,
+  listStaffPasses,
+  scanStaffPass,
+  staffEntryLog,
+  addVehicle,
+  listVehicles,
+  receiveParcel,
+  collectParcel,
+  listParcels,
+  storeDocument,
+  listDocuments,
+  expiringDocuments,
+  addAmc,
+  amcWatch,
+  heartbeatCamera,
+  camerasOffline,
+} from './src/server/ops.js';
+import {
+  ensureComplianceLayer,
+  logDroneTakeoff,
+  logDroneLanding,
+  droneLogbook,
+  droneHours,
+  exportCctvClip,
+  verifyCctvClip,
+  custodyLog,
+  recordConsent,
+  withdrawConsent,
+  consentRegister,
+  createMeeting,
+  addResolution,
+  castVote,
+  meetingResult,
+  closeMeeting,
+  listMeetings,
+} from './src/server/compliance.js';
+import {
   ensureTwoFactorLayer,
   twoFactorStatus,
   beginTwoFactor,
@@ -238,6 +276,8 @@ async function initDatabase(): Promise<void> {
     await ensureBooksLayer();
     await ensureAlarmLayer();
     await ensureTwoFactorLayer();
+    await ensureComplianceLayer();
+    await ensureOpsLayer();
     console.log('[smartaisociety] Database ready (colony + device fabric + issued IDs active)');
   } catch (err) {
     console.error('[smartaisociety] Database init failed, starting in degraded mode:', err);
@@ -1205,6 +1245,336 @@ app.post('/api/society-panel/bills', async (req: Request, res: Response) => {
 /* =========================================================================
    Two factor for the admin login — the account that can open every gate.
    ========================================================================= */
+
+/* =========================================================================
+   India compliance: DGCA logbook, CCTV chain of custody, DPDP consent, AGM voting.
+   ========================================================================= */
+
+/* =========================================================================
+   Society daily ops: staff passes, vehicles, parcels, documents, AMC, camera health.
+   ========================================================================= */
+
+app.get('/api/ops/staff', async (req: Request, res: Response) => {
+  try {
+    res.json({ passes: await listStaffPasses(societyOf(req)) });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/ops/staff', async (req: Request, res: Response) => {
+  try {
+    const societyId = societyOf(req);
+    const out = await createStaffPass(societyId, req.body || {});
+    if (!out.ok) return res.status(400).json({ error: out.error });
+    await logAdminAction({ societyId, method: 'POST', path: '/api/ops/staff', summary: `staff pass issued for ${req.body?.name}` });
+    res.status(201).json({ success: true, pass: out.pass });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/ops/staff/scan', async (req: Request, res: Response) => {
+  try {
+    const societyId = societyOf(req);
+    const out = await scanStaffPass(societyId, String(req.body?.token || req.body?.id || ''), String(req.body?.direction || 'IN'), String(req.body?.gate || 'Gate 01'));
+    if (!out.ok) return res.status(404).json({ error: out.error });
+    res.json(out);
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.get('/api/ops/staff/entries', async (req: Request, res: Response) => {
+  try {
+    res.json({ entries: await staffEntryLog(societyOf(req)) });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.get('/api/ops/vehicles', async (req: Request, res: Response) => {
+  try {
+    res.json({ vehicles: await listVehicles(societyOf(req)) });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/ops/vehicles', async (req: Request, res: Response) => {
+  try {
+    const societyId = societyOf(req);
+    const claim = await claimOf(req);
+    const body = { ...(req.body || {}) };
+    // A resident may only register a vehicle for their own flat.
+    if (claim?.unit) body.unit = claim.unit;
+    const out = await addVehicle(societyId, body);
+    if (!out.ok) return res.status(400).json({ error: out.error });
+    res.status(201).json({ success: true, vehicle: out.vehicle });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.get('/api/ops/parcels', async (req: Request, res: Response) => {
+  try {
+    const pendingOnly = String(req.query.pending ?? '1') !== '0';
+    res.json({ parcels: await listParcels(societyOf(req), pendingOnly) });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/ops/parcels', async (req: Request, res: Response) => {
+  try {
+    const societyId = societyOf(req);
+    const out = await receiveParcel(societyId, req.body || {});
+    if (!out.ok) return res.status(400).json({ error: out.error });
+    res.status(201).json({ success: true, parcel: out.parcel });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/ops/parcels/:id/collect', async (req: Request, res: Response) => {
+  try {
+    const societyId = societyOf(req);
+    const claim = await claimOf(req);
+    // A resident releases only their own parcel; the guard at the gate releases any, against the code.
+    const rows = await querySql(`SELECT unit FROM parcels WHERE society_id = ? AND id = ? LIMIT 1`, [societyId, String(req.params.id)]);
+    if (claim?.unit && rows[0] && String(rows[0].unit).toUpperCase() !== String(claim.unit).toUpperCase()) {
+      return res.status(403).json({ error: 'That parcel belongs to another flat.' });
+    }
+    const out = await collectParcel(societyId, String(req.params.id), String(req.body?.otp || ''), req.body?.by || claim?.unit);
+    if (!out.ok) return res.status(400).json({ error: out.error });
+    res.json({ success: true, parcel: out.parcel });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.get('/api/ops/documents', async (req: Request, res: Response) => {
+  try {
+    const societyId = societyOf(req);
+    const claim = await claimOf(req);
+    const unit = req.query.unit ? String(req.query.unit) : claim?.unit;
+    res.json({ documents: await listDocuments(societyId, unit), expiring: await expiringDocuments(societyId) });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/ops/documents', async (req: Request, res: Response) => {
+  try {
+    const societyId = societyOf(req);
+    const claim = await claimOf(req);
+    const body = { ...(req.body || {}) };
+    // Papers belong to a flat, so a resident files them against their own flat and nobody else's.
+    if (claim?.unit) {
+      body.unit = claim.unit;
+      body.uploaded_by = claim.unit;
+    }
+    const out = await storeDocument(societyId, body);
+    if (!out.ok) return res.status(400).json({ error: out.error });
+    res.status(201).json({ success: true, document: out.document });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.get('/api/ops/amc', async (req: Request, res: Response) => {
+  try {
+    res.json(await amcWatch(societyOf(req)));
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/ops/amc', async (req: Request, res: Response) => {
+  try {
+    const societyId = societyOf(req);
+    const out = await addAmc(societyId, req.body || {});
+    if (!out.ok) return res.status(400).json({ error: out.error });
+    await logAdminAction({ societyId, method: 'POST', path: '/api/ops/amc', summary: `AMC added ${req.body?.asset}` });
+    res.status(201).json({ success: true, contract: out.contract });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/ops/cameras/heartbeat', async (req: Request, res: Response) => {
+  try {
+    await heartbeatCamera(societyOf(req), String(req.body?.camera_id || 'CAM-01'), req.body?.label);
+    res.json({ success: true });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.get('/api/ops/cameras/offline', async (req: Request, res: Response) => {
+  try {
+    const minutes = Number(req.query.minutes ?? 5);
+    res.json({ offline: await camerasOffline(societyOf(req), Number.isFinite(minutes) ? minutes : 5) });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.get('/api/compliance/drone/logbook', async (req: Request, res: Response) => {
+  try {
+    const societyId = societyOf(req);
+    res.json({ flights: await droneLogbook(societyId), hours: await droneHours(societyId) });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/compliance/drone/takeoff', async (req: Request, res: Response) => {
+  try {
+    const societyId = societyOf(req);
+    const out = await logDroneTakeoff(societyId, req.body || {});
+    if (!out.ok) return res.status(400).json({ error: out.error });
+    await logAdminAction({ societyId, method: 'POST', path: '/api/compliance/drone/takeoff', summary: `drone takeoff logged ${out.flight?.id}` });
+    res.status(201).json({ success: true, flight: out.flight });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/compliance/drone/:id/land', async (req: Request, res: Response) => {
+  try {
+    const out = await logDroneLanding(societyOf(req), String(req.params.id), req.body?.notes);
+    if (!out.ok) return res.status(404).json({ error: out.error });
+    res.json({ success: true });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.get('/api/compliance/cctv/custody', async (req: Request, res: Response) => {
+  try {
+    res.json({ records: await custodyLog(societyOf(req)) });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/compliance/cctv/custody', async (req: Request, res: Response) => {
+  try {
+    const societyId = societyOf(req);
+    const out = await exportCctvClip(societyId, req.body || {});
+    if (!out.ok) return res.status(400).json({ error: out.error });
+    await logAdminAction({ societyId, method: 'POST', path: '/api/compliance/cctv/custody', summary: `clip exported to ${req.body?.handed_to || 'file'}` });
+    res.status(201).json({ success: true, custody: out.custody });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/compliance/cctv/custody/:id/verify', async (req: Request, res: Response) => {
+  try {
+    const out = await verifyCctvClip(societyOf(req), String(req.params.id), String(req.body?.content || ''));
+    if (!out.ok) return res.status(404).json({ error: out.error });
+    res.json(out);
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.get('/api/compliance/consent', async (req: Request, res: Response) => {
+  try {
+    res.json({ records: await consentRegister(societyOf(req)) });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/compliance/consent', async (req: Request, res: Response) => {
+  try {
+    const societyId = societyOf(req);
+    const claim = await claimOf(req);
+    const body = { ...(req.body || {}) };
+    if (!body.subject && claim?.unit) body.subject = claim.unit;
+    const record = await recordConsent(societyId, body);
+    res.status(201).json({ success: true, record });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/compliance/consent/:id/withdraw', async (req: Request, res: Response) => {
+  try {
+    const out = await withdrawConsent(societyOf(req), String(req.params.id));
+    if (!out.ok) return res.status(404).json({ error: out.error });
+    res.json({ success: true });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.get('/api/compliance/agm', async (req: Request, res: Response) => {
+  try {
+    res.json({ meetings: await listMeetings(societyOf(req)) });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/compliance/agm', async (req: Request, res: Response) => {
+  try {
+    const societyId = societyOf(req);
+    const meeting = await createMeeting(societyId, req.body || {});
+    await logAdminAction({ societyId, method: 'POST', path: '/api/compliance/agm', summary: `meeting opened ${meeting.id}` });
+    res.status(201).json({ success: true, meeting });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/compliance/agm/:id/resolutions', async (req: Request, res: Response) => {
+  try {
+    const out = await addResolution(societyOf(req), String(req.params.id), req.body || {});
+    if (!out.ok) return res.status(400).json({ error: out.error });
+    res.status(201).json({ success: true, resolution: out.resolution });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/compliance/agm/resolution/:id/vote', async (req: Request, res: Response) => {
+  try {
+    const societyId = societyOf(req);
+    const claim = await claimOf(req);
+    const unit = String(req.body?.unit || claim?.unit || '');
+    const out = await castVote(societyId, String(req.params.id), unit, String(req.body?.choice || ''));
+    if (!out.ok) return res.status(400).json({ error: out.error });
+    res.json({ success: true, vote: out.vote });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.get('/api/compliance/agm/:id/result', async (req: Request, res: Response) => {
+  try {
+    const out = await meetingResult(societyOf(req), String(req.params.id));
+    if (!out.meeting) return res.status(404).json({ error: 'meeting not found' });
+    res.json(out);
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/compliance/agm/:id/close', async (req: Request, res: Response) => {
+  try {
+    const societyId = societyOf(req);
+    const out = await closeMeeting(societyId, String(req.params.id));
+    if (!out.ok) return res.status(404).json({ error: out.error });
+    await logAdminAction({ societyId, method: 'POST', path: '/api/compliance/agm/close', summary: `meeting closed ${req.params.id}` });
+    res.json({ success: true, ...(await meetingResult(societyId, String(req.params.id))) });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
 
 app.get('/api/security/2fa', async (req: Request, res: Response) => {
   try {
