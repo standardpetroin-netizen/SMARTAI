@@ -8,6 +8,7 @@ import '../services/session.dart';
 import '../l10n/l10n.dart';
 import '../theme.dart';
 import '../widgets/kit.dart';
+import '../widgets/payment_sheet.dart';
 
 class ResidentScreen extends StatefulWidget {
   const ResidentScreen({super.key});
@@ -279,32 +280,21 @@ class _AllBillsCardState extends State<_AllBillsCard> {
   late Future<Map<String, dynamic>> _future = Api.bills(unit: widget.unit);
   String? _paying;
 
-  static const _icons = <String, IconData>{
-    'maintenance': Icons.apartment_rounded,
-    'electricity': Icons.bolt_rounded,
-    'water': Icons.water_drop_rounded,
-    'gas': Icons.local_fire_department_rounded,
-    'housing_tax': Icons.account_balance_rounded,
-    'fastag': Icons.directions_car_rounded,
-    'challan': Icons.gavel_rounded,
-  };
-
   Future<void> _pay(Map<String, dynamic> bill) async {
-    final id = s(bill, 'id');
-    setState(() => _paying = id);
-    try {
-      await Api.payBill(id, method: 'UPI');
-      if (!mounted) return;
-      setState(() { _paying = null; _future = Api.bills(unit: widget.unit); });
-      widget.onChanged();
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Payment recorded. Receipt is in your ledger.')),
-      );
-    } on ApiException catch (e) {
-      if (!mounted) return;
-      setState(() => _paying = null);
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.message)));
-    }
+    await showAppSheet<void>(
+      context,
+      title: 'Pay ${s(bill, 'label', s(bill, 'bill_type'))}',
+      subtitle: 'Money goes straight to the society account. The receipt is generated instantly.',
+      child: PayBillSheet(
+        bill: bill,
+        unit: widget.unit,
+        onPaid: (_) {
+          if (!mounted) return;
+          setState(() => _future = Api.bills(unit: widget.unit));
+          widget.onChanged();
+        },
+      ),
+    );
   }
 
   @override
@@ -345,7 +335,7 @@ class _AllBillsCardState extends State<_AllBillsCard> {
                   padding: const EdgeInsets.only(bottom: 10),
                   child: Row(
                     children: [
-                      Icon(_icons[type] ?? Icons.receipt_rounded, size: 17, color: paid ? AppColors.muted : AppColors.cyan),
+                      Icon(billIcon(type), size: 17, color: paid ? AppColors.muted : billColor(type)),
                       const SizedBox(width: 10),
                       Expanded(
                         child: Column(
@@ -371,6 +361,96 @@ class _AllBillsCardState extends State<_AllBillsCard> {
                           onPressed: _paying == null ? () => _pay(bill) : null,
                         ),
                     ],
+                  ),
+                );
+              }),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// The paid invoices of this flat: every payment the resident made, with its receipt.
+class _ReceiptsCard extends StatefulWidget {
+  const _ReceiptsCard({required this.unit});
+
+  final String unit;
+
+  @override
+  State<_ReceiptsCard> createState() => _ReceiptsCardState();
+}
+
+class _ReceiptsCardState extends State<_ReceiptsCard> {
+  late Future<List<dynamic>> _future = Api.receipts();
+
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<List<dynamic>>(
+      future: _future,
+      builder: (context, snap) {
+        final rows = snap.data ?? const [];
+        if (snap.connectionState == ConnectionState.waiting) {
+          return const Glass(padding: EdgeInsets.all(16), child: LinearProgressIndicator(minHeight: 2));
+        }
+        if (rows.isEmpty) {
+          return const SizedBox.shrink();
+        }
+        final total = rows.fold<num>(0, (sum, r) => sum + numOf(asMap(r), 'amount', 0));
+        return Glass(
+          padding: const EdgeInsets.all(15),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  const Icon(Icons.verified_rounded, size: 16, color: AppColors.emerald),
+                  const SizedBox(width: 8),
+                  Expanded(child: Text('Paid invoices', style: AppText.h3.copyWith(fontSize: 15))),
+                  Pill('${rows.length} · ${compactMoney(total)}', color: AppColors.emerald, dense: true),
+                ],
+              ),
+              const SizedBox(height: 10),
+              ...rows.take(8).map((r) {
+                final receipt = asMap(r);
+                final type = s(receipt, 'bill_type');
+                return InkWell(
+                  onTap: () => showReceiptSheet(context, receipt),
+                  borderRadius: BorderRadius.circular(AppRadius.sm),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 7),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 32,
+                          height: 32,
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(9),
+                            color: billColor(type).withValues(alpha: 0.14),
+                          ),
+                          child: Icon(billIcon(type), size: 15, color: billColor(type)),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(s(receipt, 'bill_label', type),
+                                  style: AppText.bodyStyle.copyWith(fontSize: 12.5, fontWeight: FontWeight.w700)),
+                              Text(
+                                '${s(receipt, 'receipt_no')} · ${s(receipt, 'method', 'UPI')}',
+                                style: AppText.bodySmall.copyWith(fontSize: 10.5, color: AppColors.muted),
+                              ),
+                            ],
+                          ),
+                        ),
+                        Text(compactMoney(numOf(receipt, 'amount', 0)),
+                            style: AppText.monoStyle.copyWith(fontSize: 12, fontWeight: FontWeight.w800)),
+                        const SizedBox(width: 6),
+                        const Icon(Icons.chevron_right_rounded, size: 16, color: AppColors.muted),
+                      ],
+                    ),
                   ),
                 );
               }),
@@ -583,6 +663,8 @@ class _BillsTab extends StatelessWidget {
         // OWNER 17 Dec: "housing tax, gas bill, electricity bill, water bill, maintenance, fastag,
         // challan tk apne app se bhar paayenge" - every kind of bill for this flat, one list.
         _AllBillsCard(unit: unit, onChanged: onChanged),
+        const SizedBox(height: 12),
+        _ReceiptsCard(unit: unit),
         const SizedBox(height: 14),
         Glass(
           padding: const EdgeInsets.all(15),

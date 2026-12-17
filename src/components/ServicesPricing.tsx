@@ -1,18 +1,25 @@
 import React, { useMemo, useState } from 'react';
 import {
   ArrowRight,
+  Banknote,
   Building2,
+  Car,
   CheckCircle2,
   Cpu,
   Droplet,
+  Flame,
+  Gavel,
   HardDrive,
   Minus,
   Plus,
+  QrCode,
   Radio,
+  ReceiptText,
   ShieldCheck,
   Smartphone,
   Users,
   Wrench,
+  Zap,
 } from 'lucide-react';
 import {
   HARDWARE_GROUPS,
@@ -95,6 +102,23 @@ const SERVICES = [
       'Only the colony admin can operate a device, everyone sees results',
     ],
   },
+];
+
+const BILL_KINDS = [
+  { name: 'Maintenance', note: 'Monthly society charge per flat', icon: Building2, tone: 'bg-blue-50 text-blue-600' },
+  { name: 'Housing tax', note: 'Municipal property tax', icon: ReceiptText, tone: 'bg-emerald-50 text-emerald-600' },
+  { name: 'Electricity', note: 'MPPKVVCL / DISCOM bill', icon: Zap, tone: 'bg-amber-50 text-amber-600' },
+  { name: 'Water', note: 'Water utility and tanker surcharge', icon: Droplet, tone: 'bg-sky-50 text-sky-600' },
+  { name: 'Gas', note: 'Piped gas and cylinder refill', icon: Flame, tone: 'bg-rose-50 text-rose-600' },
+  { name: 'FASTag', note: 'Toll tag top-up', icon: Car, tone: 'bg-violet-50 text-violet-600' },
+  { name: 'Challan', note: 'Traffic and parking challan', icon: Gavel, tone: 'bg-orange-50 text-orange-600' },
+];
+
+const PAY_STEPS = [
+  { label: 'Resident taps a bill', note: 'In the app', icon: Smartphone },
+  { label: 'Society QR opens', note: 'Amount pre-filled', icon: QrCode },
+  { label: 'UPI or bank pays', note: 'Society account', icon: Banknote },
+  { label: 'Paid invoice', note: 'App + website', icon: ReceiptText },
 ];
 
 const STEPS = [
@@ -217,6 +241,75 @@ export const ServicesPricing: React.FC<ServicesPricingProps> = ({
                 </ul>
               </div>
             ))}
+          </div>
+
+          {/* What a resident pays, and where the money lands */}
+          <div className="mt-12 rounded-3xl border border-slate-200 bg-gradient-to-br from-slate-50 via-white to-blue-50/60 p-7">
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div className="max-w-2xl">
+                <span className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-black uppercase tracking-wider">
+                  <Banknote className="w-3.5 h-3.5" /> Money collected in the app
+                </span>
+                <h3 className="text-2xl sm:text-3xl font-black text-slate-900 tracking-tight mt-3">
+                  Everything a flat owes, paid from the same app
+                </h3>
+                <p className="text-sm text-slate-600 mt-2 leading-relaxed">
+                  The committee adds its own bank account and UPI id once. A resident taps the bill, scans
+                  the society QR with any UPI app, and the paid invoice with a receipt number is generated
+                  in that same second, in the app and on the website. Money reaches the society account
+                  directly, never through us.
+                </p>
+              </div>
+              <div className="flex items-center gap-2 rounded-2xl border border-slate-200 bg-white px-4 py-3">
+                <ReceiptText className="w-5 h-5 text-emerald-600" />
+                <div>
+                  <p className="text-[10px] font-black uppercase tracking-wider text-slate-500">On every payment</p>
+                  <p className="text-sm font-black text-slate-900">Numbered receipt, instantly</p>
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-3 mt-6">
+              {BILL_KINDS.map((bill) => (
+                <div
+                  key={bill.name}
+                  className="rounded-2xl border border-slate-200 bg-white p-3 hover:border-blue-300 hover:shadow-md transition-all"
+                >
+                  <div className={`w-9 h-9 rounded-xl flex items-center justify-center ${bill.tone}`}>
+                    <bill.icon className="w-4 h-4" />
+                  </div>
+                  <p className="text-xs font-black text-slate-900 mt-2 leading-tight">{bill.name}</p>
+                  <p className="text-[10px] text-slate-500 mt-1 leading-snug">{bill.note}</p>
+                </div>
+              ))}
+            </div>
+
+            <div className="mt-6 grid grid-cols-1 md:grid-cols-[1fr_auto] gap-4 items-center rounded-2xl border border-slate-200 bg-white p-4">
+              <div className="flex items-center gap-2 sm:gap-4 flex-wrap">
+                {PAY_STEPS.map((step, index) => (
+                  <React.Fragment key={step.label}>
+                    <div className="flex items-center gap-2">
+                      <div className="w-9 h-9 rounded-full bg-slate-900 text-cyan-300 flex items-center justify-center">
+                        <step.icon className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <p className="text-[11px] font-black text-slate-900 leading-none">{step.label}</p>
+                        <p className="text-[10px] text-slate-500 leading-tight mt-1">{step.note}</p>
+                      </div>
+                    </div>
+                    {index !== PAY_STEPS.length - 1 && (
+                      <ArrowRight className="w-4 h-4 text-slate-300 hidden sm:block" />
+                    )}
+                  </React.Fragment>
+                ))}
+              </div>
+              <div className="flex items-center gap-2 justify-start md:justify-end">
+                <QrCode className="w-5 h-5 text-blue-600" />
+                <p className="text-[11px] font-semibold text-slate-600 max-w-[220px] leading-snug">
+                  One QR per bill, with the exact amount already filled in.
+                </p>
+              </div>
+            </div>
           </div>
 
           {/* Onboarding steps + what the one-time fee covers */}

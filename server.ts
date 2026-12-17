@@ -37,6 +37,16 @@ import {
 import { readColonyToken, roleOf, denyControl, normalizeRole, claimOf, issueColonyToken } from './src/server/authority.js';
 import { colonyRoleGate, surfacesFor } from './src/server/permissions.js';
 import {
+  ensurePaymentLayer,
+  paymentAccountOf,
+  savePaymentAccount,
+  upiIntent,
+  mintReceipt,
+  receiptForBill,
+  receiptsForUnit,
+  receiptsForSociety,
+} from './src/server/payments.js';
+import {
   ensureGuardLayer,
   geofenceOf,
   saveGeofence,
@@ -148,6 +158,7 @@ async function initDatabase(): Promise<void> {
     await ensureIncidentLayer();
     await ensureAccessLayer();
     await ensureGuardLayer();
+    await ensurePaymentLayer();
     console.log('[smartaisociety] Database ready (colony + device fabric + issued IDs active)');
   } catch (err) {
     console.error('[smartaisociety] Database init failed, starting in degraded mode:', err);
@@ -864,21 +875,141 @@ app.get('/api/bills', async (req: Request, res: Response) => {
   }
 });
 
+/**
+ * OWNER 17 Dec: "when some resident pay on it, it will generate bill for them real time,
+ * i mean paid invoice in app and on website". Paying now marks the bill paid and mints a
+ * numbered receipt in the same request, so the resident sees the paid invoice immediately.
+ */
 app.post('/api/bills/pay', async (req: Request, res: Response) => {
   try {
+    const societyId = societyOf(req);
     const scope = await residentUnit(req);
     if (scope.bindNeeded) return res.status(403).json(BIND_REQUIRED);
     const id = String(req.body.id || req.body.bill_id || '').trim();
     const method = String(req.body.method || 'UPI').slice(0, 24);
+    const paymentRef = String(req.body.payment_ref || req.body.reference || req.body.upi_ref || '').slice(0, 64);
     if (!id) return res.status(400).json({ error: 'id is required' });
-    const bills = scope.restricted ? await billsForUnit(societyOf(req), scope.unit) : null;
-    if (bills && !bills.some((b) => b.id === id)) {
+
+    const unit = scope.restricted ? scope.unit : String(req.body.unit || '').toUpperCase();
+    const bills = unit ? await billsForUnit(societyId, unit) : [];
+    const bill = bills.find((b) => b.id === id);
+    if (scope.restricted && !bill) {
       // A resident can only pay a bill that belongs to their own flat.
       return res.status(403).json({ error: 'NOT_YOUR_BILL', message: 'This bill does not belong to your flat.' });
     }
-    const out = await payBill(societyOf(req), id, method);
+
+    const out = await payBill(societyId, id, method);
     if (!out.ok) return res.status(404).json({ error: out.error || 'BILL_NOT_FOUND' });
-    res.json({ success: true, transaction_id: out.transactionId, receipt_hash: out.receiptHash });
+
+    let receipt = null;
+    if (bill) {
+      receipt = await mintReceipt({
+        societyId,
+        billId: bill.id,
+        billType: bill.bill_type,
+        unit,
+        residentName: String(bill.resident_name || ''),
+        provider: String(bill.provider || ''),
+        reference: String(bill.reference || ''),
+        amount: Number(bill.amount || 0),
+        method,
+        paymentRef,
+        transactionId: String(out.transactionId || ''),
+      });
+    }
+    res.json({
+      success: true,
+      transaction_id: out.transactionId,
+      receipt_hash: out.receiptHash,
+      receipt,
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+/** The society's own collection account: UPI id, bank details and an optional QR image. */
+app.get('/api/colony/payment', async (req: Request, res: Response) => {
+  try {
+    const claim = await claimOf(req);
+    const forResident = claim ? claim.role === 'resident' : false;
+    const account = await paymentAccountOf(societyOf(req), forResident);
+    res.json(account);
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.put('/api/colony/payment', async (req: Request, res: Response) => {
+  try {
+    const account = await savePaymentAccount(societyOf(req), {
+      upi_id: req.body.upi_id,
+      payee_name: req.body.payee_name,
+      bank_name: req.body.bank_name,
+      account_no: req.body.account_no,
+      ifsc: req.body.ifsc,
+      account_type: req.body.account_type,
+      qr_image: req.body.qr_image,
+      note: req.body.note,
+    });
+    res.json(account);
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+/** The exact UPI string for one bill, so the app can draw a scannable QR. */
+app.get('/api/bills/:id/upi', async (req: Request, res: Response) => {
+  try {
+    const societyId = societyOf(req);
+    const scope = await residentUnit(req);
+    if (scope.bindNeeded) return res.status(403).json(BIND_REQUIRED);
+    const id = decodeURIComponent(String(req.params.id));
+    const unit = scope.restricted ? scope.unit : String(req.query.unit || '').toUpperCase();
+    const bills = unit ? await billsForUnit(societyId, unit) : [];
+    const bill = bills.find((b) => b.id === id);
+    if (!bill) return res.status(404).json({ error: 'BILL_NOT_FOUND' });
+    const account = await paymentAccountOf(societyId);
+    if (!account.upi_id) {
+      return res.status(409).json({ error: 'NO_UPI', message: 'The society admin has not added a UPI id yet.' });
+    }
+    const label = bill.label || bill.bill_type;
+    const note = `${label} ${unit || ''}`.trim();
+    res.json({
+      upi_id: account.upi_id,
+      payee_name: account.payee_name,
+      amount: bill.amount,
+      note,
+      intent: upiIntent({ upiId: account.upi_id, payeeName: account.payee_name, amount: Number(bill.amount), note }),
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.get('/api/bills/:id/receipt', async (req: Request, res: Response) => {
+  try {
+    const receipt = await receiptForBill(societyOf(req), decodeURIComponent(String(req.params.id)));
+    if (!receipt) return res.status(404).json({ error: 'NO_RECEIPT' });
+    const claim = await claimOf(req);
+    if (claim && claim.role === 'resident' && receipt.unit.toUpperCase() !== claim.unit.toUpperCase()) {
+      return res.status(403).json({ error: 'NOT_YOUR_RECEIPT' });
+    }
+    res.json(receipt);
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.get('/api/receipts', async (req: Request, res: Response) => {
+  try {
+    const societyId = societyOf(req);
+    const scope = await residentUnit(req);
+    if (scope.restricted) {
+      if (scope.bindNeeded) return res.status(403).json(BIND_REQUIRED);
+      return res.json(await receiptsForUnit(societyId, scope.unit));
+    }
+    res.json(await receiptsForSociety(societyId, Number(req.query.limit || 50)));
   } catch (err: unknown) {
     res.status(500).json({ error: String(err) });
   }

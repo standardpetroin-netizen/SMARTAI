@@ -62,6 +62,7 @@ const RESIDENT: Record<string, Rule> = {
   // the live feed is a read, the control stays with the admin.
   cctv: { methods: ['GET'] },
   bills: { methods: ['GET', 'POST'] },
+  receipts: { methods: ['GET'] },
   'bill-types': { methods: ['GET'] },
 };
 

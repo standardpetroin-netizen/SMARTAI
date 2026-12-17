@@ -390,8 +390,24 @@ class Api {
   static Future<Map<String, dynamic>> bills({String unit = ''}) async =>
       asMap(await get('/api/bills${unit.isEmpty ? '' : '?unit=${Uri.encodeComponent(unit)}'}'));
 
-  static Future<Map<String, dynamic>> payBill(String id, {String method = 'UPI'}) async =>
-      asMap(await post('/api/bills/pay', {'id': id, 'method': method}));
+  /// Marks the bill paid and mints the numbered receipt in the same call.
+  static Future<Map<String, dynamic>> payBill(String id, {String method = 'UPI', String paymentRef = ''}) async =>
+      asMap(await post('/api/bills/pay', {'id': id, 'method': method, 'payment_ref': paymentRef}));
+
+  /// The society's own collection account: UPI id (turned into a QR for the bill) and bank details.
+  static Future<Map<String, dynamic>> paymentAccount() async => asMap(await get('/api/colony/payment'));
+
+  static Future<Map<String, dynamic>> savePaymentAccount(Map<String, dynamic> body) async =>
+      asMap(await put('/api/colony/payment', body));
+
+  /// The exact `upi://pay?...` string for one bill, with the amount already filled in.
+  static Future<Map<String, dynamic>> billUpi(String id) async =>
+      asMap(await get('/api/bills/${Uri.encodeComponent(id)}/upi'));
+
+  static Future<List<dynamic>> receipts() async => asList(await get('/api/receipts'));
+
+  static Future<Map<String, dynamic>> receiptFor(String id) async =>
+      asMap(await get('/api/bills/${Uri.encodeComponent(id)}/receipt'));
 
   static Future<Map<String, dynamic>> createBill({
     required String unit,

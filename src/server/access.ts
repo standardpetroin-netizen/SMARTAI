@@ -240,6 +240,7 @@ export interface BillRow {
   reference?: string;
   provider?: string;
   paid_at?: string;
+  resident_name?: string;
 }
 
 /**
@@ -269,6 +270,7 @@ export async function billsForUnit(societyId: string, unit: string): Promise<Bil
         source: 'utility',
         reference: String(inv.billing_period || ''),
         paid_at: inv.paid_at ? String(inv.paid_at) : undefined,
+        resident_name: String(inv.resident_name || ''),
       });
     }
   }
@@ -288,6 +290,7 @@ export async function billsForUnit(societyId: string, unit: string): Promise<Bil
       reference: String(b.reference || ''),
       provider: String(b.provider || ''),
       paid_at: b.paid_at ? String(b.paid_at) : undefined,
+      resident_name: String(b.resident_name || ''),
     });
   }
   // Unpaid first, then the nearest due date.
