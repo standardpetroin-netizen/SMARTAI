@@ -1,16 +1,17 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, Radio, ShieldAlert, Siren, Video, VideoOff } from 'lucide-react';
+import { AlertTriangle, Bell, Camera, CheckCircle2, FileVideo, Radio, ShieldAlert, Siren } from 'lucide-react';
 
 /**
- * The tamper replay that replaces the idle flying drones on the homepage.
+ * The tamper replay on the homepage.
  *
- * OWNER 17 Dec: "site pr jaise drone fly kr raha hai uski jagah aisa kro ki ek thief Ninja
- * dress mai bhaag raha hai cctv camera ko dhak raha hai (kapre se chupa raha hai) wall pr
- * chad kr aur phir humera drone usse track kr ke alarm dena sooru kr de raha hai".
+ * OWNER 17 Dec: "site pr jaise drone fly kr raha hai uski jagah aisa kro ki ek thief Ninja dress
+ * mai bhaag raha hai cctv camera ko dhak raha hai (kapre se chupa raha hai) wall pr chad kr aur
+ * phir humera drone usse track kr ke alarm dena sooru kr de raha hai" and then "real building
+ * rkho bhai real society dikhe ... ninza tho gayab hi ho gaya background se, make it real so
+ * user understand from this video itself why they need our software".
  *
- * One 22 second loop: the thief runs to the wall, climbs, throws a cloth over the camera,
- * the camera goes dark, the drone launches, locks a tracking box on him and the alarm goes
- * off. Everything is driven from one clock so the visuals and the timeline never drift.
+ * So the backdrop is a real society at night, the thief is lit and framed so he never disappears
+ * into the dark, and the strip under the film says what the society actually got out of it.
  */
 
 const CYCLE = 22;
@@ -37,127 +38,138 @@ function walk(stops: Stop[], time: number): { x: number; y: number } {
   return { x: last.x, y: last.y };
 }
 
+/** y is height above the pavement in stage pixels. */
 const THIEF_PATH: Stop[] = [
-  { t: 0, x: 5, y: 0 },
-  { t: 4.5, x: 45, y: 0 },
-  { t: 6.2, x: 48.5, y: 92 },
-  { t: 7.6, x: 48.5, y: 150 },
-  { t: 9.8, x: 48.5, y: 150 },
-  { t: 11.2, x: 50, y: 58 },
-  { t: 12.6, x: 54, y: 0 },
-  { t: 17.2, x: 92, y: 0 },
-  { t: 20.4, x: 104, y: 0 },
-  { t: CYCLE, x: 104, y: 0 },
+  { t: 0, x: 4, y: 0 },
+  { t: 4.4, x: 50, y: 0 },
+  { t: 6.0, x: 54.5, y: 96 },
+  { t: 7.4, x: 54.5, y: 196 },
+  { t: 9.6, x: 54.5, y: 196 },
+  { t: 11.0, x: 57, y: 96 },
+  { t: 12.4, x: 61, y: 0 },
+  { t: 17.0, x: 94, y: 0 },
+  { t: 20.2, x: 106, y: 0 },
+  { t: CYCLE, x: 106, y: 0 },
 ];
 
 const DRONE_PATH: Stop[] = [
-  { t: 0, x: 94, y: 352 },
-  { t: 12.4, x: 94, y: 352 },
-  { t: 13.8, x: 72, y: 296 },
-  { t: 15.2, x: 55, y: 262 },
-  { t: 16.8, x: 66, y: 258 },
-  { t: 18.6, x: 84, y: 256 },
-  { t: 20.4, x: 97, y: 286 },
-  { t: CYCLE, x: 97, y: 286 },
+  { t: 0, x: 92, y: 372 },
+  { t: 12.2, x: 92, y: 372 },
+  { t: 13.6, x: 74, y: 316 },
+  { t: 15.0, x: 58, y: 286 },
+  { t: 16.8, x: 68, y: 282 },
+  { t: 18.6, x: 86, y: 280 },
+  { t: 20.2, x: 99, y: 306 },
+  { t: CYCLE, x: 99, y: 306 },
 ];
 
-const CAMERA_X = 51;
-const CAMERA_Y = 208;
+const POLE_X = 58;
+const PAVEMENT = 88;
 
+/** A real-looking security camera on a pole: sunshield, IR ring, bracket, live LED. */
+const CctvCamera: React.FC<{ covered: boolean }> = ({ covered }) => (
+  <div className="relative w-[74px] h-[54px]">
+    <div className="absolute left-2 top-1 w-[52px] h-[26px] rounded-[7px] bg-gradient-to-b from-slate-300 to-slate-500 shadow-[0_6px_14px_rgba(0,0,0,0.55)] border border-slate-400/70">
+      <div className="absolute inset-x-0 top-0 h-2 rounded-t-[7px] bg-gradient-to-b from-white/70 to-transparent" />
+      <div className="absolute right-1.5 top-1/2 -translate-y-1/2 w-6 h-6 rounded-full bg-slate-900 border-2 border-slate-700 flex items-center justify-center">
+        <div className={`w-3 h-3 rounded-full ${covered ? 'bg-slate-800' : 'bg-sky-300'}`} />
+        {!covered && <div className="absolute w-3 h-3 rounded-full bg-sky-200/80 blur-[3px]" />}
+      </div>
+      <div className={`absolute left-2 top-1.5 w-1.5 h-1.5 rounded-full ${covered ? 'bg-red-500' : 'bg-emerald-400'}`} />
+    </div>
+    <div className="absolute left-7 top-[26px] w-2 h-3 bg-slate-500" />
+    <div className="absolute left-3 top-[36px] w-9 h-[3px] rounded bg-slate-600" />
+    {/* IR glow on the wall */}
+    {!covered && <div className="absolute right-0 top-2 w-16 h-10 rounded-full bg-sky-300/15 blur-md" />}
+    {/* the cloth the thief throws over it */}
+    <div
+      className="absolute -left-2 -top-5 w-[86px] h-[74px] origin-top"
+      style={{
+        background: 'linear-gradient(150deg, #e2e8f0 0%, #cbd5e1 38%, #94a3b8 72%, #64748b 100%)',
+        boxShadow: '0 18px 26px rgba(0,0,0,0.55)',
+        clipPath: 'polygon(8% 0%, 94% 3%, 100% 74%, 72% 92%, 44% 80%, 18% 96%, 0% 78%)',
+        transform: covered ? 'translateY(0) scaleY(1)' : 'translateY(-34px) scaleY(0.28)',
+        opacity: covered ? 1 : 0,
+        transition: 'transform 0.55s ease, opacity 0.4s ease',
+      }}
+    >
+      <div className="absolute inset-0 opacity-30" style={{ backgroundImage: 'repeating-linear-gradient(115deg, transparent 0 7px, rgba(71,85,105,0.5) 7px 9px)' }} />
+    </div>
+  </div>
+);
+
+/**
+ * The thief. He is deliberately lit: cyan rim light down one side, a warm bounce on the other,
+ * a shadow on the ground and a bright eye slit, so he reads against the night wall.
+ */
 const Ninja: React.FC<{ running: boolean; climbing: boolean }> = ({ running, climbing }) => (
-  <svg viewBox="0 0 60 96" className="w-[46px] h-[76px] sm:w-[54px] sm:h-[88px] drop-shadow-[0_10px_18px_rgba(0,0,0,0.55)]">
-    <g style={{ transformOrigin: '30px 60px', transform: climbing ? 'rotate(-8deg)' : 'none', transition: 'transform 0.4s' }}>
-      {/* scarf tail */}
-      <path d="M22 34 C10 30 4 40 2 48 C10 44 16 44 22 46 Z" fill="#111827" opacity="0.9" />
+  <svg viewBox="0 0 72 112" className="w-[62px] h-[98px] sm:w-[78px] sm:h-[122px] drop-shadow-[0_12px_16px_rgba(0,0,0,0.75)]">
+    <g style={{ transformOrigin: '36px 70px', transform: climbing ? 'rotate(-7deg)' : 'none', transition: 'transform 0.4s' }}>
+      {/* scarf */}
+      <path d="M26 40 C12 34 5 46 2 56 C11 50 19 50 26 53 Z" fill="#111827" stroke="#334155" strokeWidth="0.6" />
       {/* legs */}
-      <g style={{ transformOrigin: '28px 70px', animation: running ? 'ninjaRun 0.42s ease-in-out infinite alternate' : 'none' }}>
-        <path d="M26 64 L22 90 L16 90 L22 64 Z" fill="#0b1120" />
-        <path d="M32 64 L38 88 L44 88 L36 64 Z" fill="#111827" />
-        <path d="M16 90 L24 90 L24 94 L14 94 Z" fill="#1f2937" />
-        <path d="M38 88 L46 88 L46 92 L36 92 Z" fill="#1f2937" />
+      <g style={{ transformOrigin: '34px 84px', animation: running ? 'ninjaRun 0.42s ease-in-out infinite alternate' : 'none' }}>
+        <path d="M30 78 L26 104 L19 104 L26 78 Z" fill="#0b1120" stroke="#38bdf8" strokeWidth="0.8" strokeOpacity="0.55" />
+        <path d="M38 78 L45 102 L52 102 L42 78 Z" fill="#131c2e" stroke="#94a3b8" strokeWidth="0.6" strokeOpacity="0.5" />
+        <path d="M19 104 L28 104 L28 109 L17 109 Z" fill="#243244" />
+        <path d="M45 102 L54 102 L54 107 L44 107 Z" fill="#243244" />
       </g>
-      {/* body */}
-      <path d="M22 32 L38 32 L40 66 L20 66 Z" fill="#0b1120" />
-      <path d="M22 32 L30 32 L30 66 L20 66 Z" fill="#0f172a" />
-      {/* chest strap */}
-      <path d="M23 38 L37 52 L37 56 L23 42 Z" fill="#1f2937" />
+      {/* torso */}
+      <path d="M26 38 L46 38 L49 78 L24 78 Z" fill="#0e1626" stroke="#38bdf8" strokeWidth="1" strokeOpacity="0.6" />
+      <path d="M26 38 L36 38 L36 78 L24 78 Z" fill="#152034" />
+      {/* chest strap and belt */}
+      <path d="M27 45 L45 62 L45 67 L27 50 Z" fill="#334155" opacity="0.85" />
+      <rect x="25" y="70" width="24" height="5" rx="2" fill="#334155" opacity="0.9" />
       {/* arms */}
-      <path d="M21 34 L12 50 L16 54 L24 40 Z" fill="#0b1120" />
-      <path d="M39 34 L48 44 L45 49 L37 40 Z" fill="#0b1120" />
+      <path d="M25 40 L14 58 L19 62 L29 46 Z" fill="#0e1626" stroke="#38bdf8" strokeWidth="0.9" strokeOpacity="0.5" />
+      <path d="M47 40 L58 52 L54 57 L44 46 Z" fill="#131c2e" stroke="#94a3b8" strokeWidth="0.7" strokeOpacity="0.55" />
+      <circle cx="16" cy="60" r="3.4" fill="#1e293b" />
+      <circle cx="56" cy="55" r="3.4" fill="#1e293b" />
       {/* hood */}
-      <path d="M18 12 C18 2 42 2 42 12 L42 30 C42 36 18 36 18 30 Z" fill="#0b1120" />
-      <path d="M20 14 C20 6 40 6 40 14 L40 22 C40 27 20 27 20 22 Z" fill="#0f172a" />
+      <path d="M22 14 C22 2 50 2 50 14 L50 36 C50 43 22 43 22 36 Z" fill="#0e1626" stroke="#38bdf8" strokeWidth="1" strokeOpacity="0.65" />
+      <path d="M24 16 C24 7 48 7 48 16 L48 27 C48 33 24 33 24 27 Z" fill="#152034" />
       {/* eye slit */}
-      <rect x="22" y="16" width="16" height="5" rx="2.5" fill="#e2e8f0" opacity="0.92" />
-      <circle cx="27" cy="18.5" r="1.6" fill="#0b1120" />
-      <circle cx="33" cy="18.5" r="1.6" fill="#0b1120" />
+      <rect x="26" y="18" width="20" height="6" rx="3" fill="#e2e8f0" />
+      <circle cx="32" cy="21" r="2" fill="#0b1120" />
+      <circle cx="40" cy="21" r="2" fill="#0b1120" />
       {/* mask knot */}
-      <path d="M42 22 L50 26 L46 31 L41 27 Z" fill="#111827" />
+      <path d="M50 26 L60 30 L56 36 L49 31 Z" fill="#111827" stroke="#334155" strokeWidth="0.6" />
     </g>
   </svg>
 );
 
 const Drone: React.FC = () => (
-  <div className="relative w-20 h-14">
-    {/* searchlight cone */}
+  <div className="relative w-24 h-16">
     <div
-      className="absolute left-1/2 -bottom-28 -translate-x-1/2 w-28 h-32 origin-top pointer-events-none"
+      className="absolute left-1/2 -bottom-32 -translate-x-1/2 w-32 h-36 origin-top pointer-events-none"
       style={{
-        background: 'linear-gradient(to bottom, rgba(248, 250, 252, 0.55), rgba(56, 189, 248, 0.16), transparent)',
-        clipPath: 'polygon(44% 0%, 56% 0%, 100% 100%, 0% 100%)',
+        background: 'linear-gradient(to bottom, rgba(248, 250, 252, 0.6), rgba(56, 189, 248, 0.18), transparent)',
+        clipPath: 'polygon(43% 0%, 57% 0%, 100% 100%, 0% 100%)',
         animation: 'tamperLight 2.6s ease-in-out infinite',
       }}
     />
-    <svg viewBox="0 0 80 56" className="w-20 h-14 relative">
-      <g>
-        <rect x="18" y="24" width="44" height="5" rx="2.5" fill="#1e293b" />
-        <rect x="36" y="10" width="5" height="34" rx="2.5" fill="#1e293b" transform="rotate(28 38 27)" />
-        <rect x="36" y="10" width="5" height="34" rx="2.5" fill="#1e293b" transform="rotate(-28 38 27)" />
-        <g style={{ animation: 'tamperRotor 0.09s linear infinite', transformOrigin: '20px 16px' }}>
-          <rect x="8" y="14" width="24" height="3" rx="1.5" fill="#22d3ee" opacity="0.85" />
-        </g>
-        <g style={{ animation: 'tamperRotor 0.09s linear infinite', transformOrigin: '60px 16px' }}>
-          <rect x="48" y="14" width="24" height="3" rx="1.5" fill="#22d3ee" opacity="0.85" />
-        </g>
-        <g style={{ animation: 'tamperRotor 0.09s linear infinite', transformOrigin: '20px 38px' }}>
-          <rect x="8" y="36" width="24" height="3" rx="1.5" fill="#22d3ee" opacity="0.85" />
-        </g>
-        <g style={{ animation: 'tamperRotor 0.09s linear infinite', transformOrigin: '60px 38px' }}>
-          <rect x="48" y="36" width="24" height="3" rx="1.5" fill="#22d3ee" opacity="0.85" />
-        </g>
-        <rect x="31" y="20" width="18" height="14" rx="5" fill="#020617" stroke="#334155" />
-        <circle cx="40" cy="27" r="4" fill="#0f172a" stroke="#22d3ee" strokeWidth="1.2" />
-        <circle cx="40" cy="27" r="1.6" fill="#67e8f9" style={{ animation: 'tamperBlink 1.1s ease-in-out infinite' }} />
-        <circle cx="33" cy="21" r="1.8" fill="#ef4444" style={{ animation: 'tamperBlink 0.7s ease-in-out infinite' }} />
-        <circle cx="47" cy="21" r="1.8" fill="#10b981" style={{ animation: 'tamperBlink 0.9s ease-in-out infinite' }} />
+    <svg viewBox="0 0 96 64" className="w-24 h-16 relative drop-shadow-[0_10px_16px_rgba(0,0,0,0.6)]">
+      <rect x="20" y="28" width="56" height="6" rx="3" fill="#1e293b" stroke="#334155" />
+      <rect x="44" y="10" width="6" height="42" rx="3" fill="#1e293b" transform="rotate(26 47 31)" />
+      <rect x="44" y="10" width="6" height="42" rx="3" fill="#1e293b" transform="rotate(-26 47 31)" />
+      <g style={{ animation: 'tamperRotor 0.09s linear infinite', transformOrigin: '24px 18px' }}>
+        <rect x="8" y="16" width="32" height="3.5" rx="1.75" fill="#22d3ee" opacity="0.9" />
       </g>
+      <g style={{ animation: 'tamperRotor 0.09s linear infinite', transformOrigin: '72px 18px' }}>
+        <rect x="56" y="16" width="32" height="3.5" rx="1.75" fill="#22d3ee" opacity="0.9" />
+      </g>
+      <g style={{ animation: 'tamperRotor 0.09s linear infinite', transformOrigin: '24px 44px' }}>
+        <rect x="8" y="42" width="32" height="3.5" rx="1.75" fill="#22d3ee" opacity="0.9" />
+      </g>
+      <g style={{ animation: 'tamperRotor 0.09s linear infinite', transformOrigin: '72px 44px' }}>
+        <rect x="56" y="42" width="32" height="3.5" rx="1.75" fill="#22d3ee" opacity="0.9" />
+      </g>
+      <rect x="37" y="23" width="22" height="17" rx="6" fill="#020617" stroke="#475569" />
+      <circle cx="48" cy="31" r="5" fill="#0f172a" stroke="#22d3ee" strokeWidth="1.4" />
+      <circle cx="48" cy="31" r="2" fill="#67e8f9" style={{ animation: 'tamperBlink 1.1s ease-in-out infinite' }} />
+      <circle cx="39" cy="24" r="2.2" fill="#ef4444" style={{ animation: 'tamperBlink 0.7s ease-in-out infinite' }} />
+      <circle cx="57" cy="24" r="2.2" fill="#10b981" style={{ animation: 'tamperBlink 0.9s ease-in-out infinite' }} />
     </svg>
-  </div>
-);
-
-const Cctv: React.FC<{ covered: boolean }> = ({ covered }) => (
-  <div className="relative">
-    {/* pole */}
-    <div className="absolute left-1/2 -translate-x-1/2 top-6 w-2 h-16 bg-slate-700 rounded" />
-    <div className="relative w-16 h-10 rounded-md bg-slate-800 border border-slate-600 shadow-lg flex items-center">
-      <div className="absolute left-0 top-1/2 -translate-y-1/2 -translate-x-3 w-3 h-4 bg-slate-700 rounded-l" />
-      <div className="ml-2 w-7 h-7 rounded-full bg-slate-950 border border-slate-600 flex items-center justify-center">
-        <div className={`w-3 h-3 rounded-full ${covered ? 'bg-slate-700' : 'bg-cyan-400/80'}`} />
-      </div>
-      <div className={`ml-1 w-2 h-2 rounded-full ${covered ? 'bg-red-500' : 'bg-emerald-400'}`} style={{ animation: covered ? 'tamperBlink 0.8s ease-in-out infinite' : 'none' }} />
-    </div>
-    {/* the cloth */}
-    <div
-      className="absolute -left-3 -top-4 w-24 h-24 rounded-b-[26px] origin-top pointer-events-none"
-      style={{
-        background: 'linear-gradient(160deg, #cbd5e1, #94a3b8 55%, #64748b)',
-        boxShadow: '0 14px 24px rgba(0,0,0,0.45)',
-        clipPath: 'polygon(6% 0%, 96% 2%, 100% 84%, 62% 96%, 30% 88%, 0% 96%)',
-        transform: covered ? 'translateY(0) scaleY(1)' : 'translateY(-26px) scaleY(0.35)',
-        opacity: covered ? 1 : 0,
-        transition: 'transform 0.55s ease, opacity 0.4s ease',
-      }}
-    />
   </div>
 );
 
@@ -172,50 +184,54 @@ export const CctvTamperDroneScene: React.FC = () => {
   const thief = useMemo(() => walk(THIEF_PATH, clock), [clock]);
   const drone = useMemo(() => walk(DRONE_PATH, clock), [clock]);
 
-  const climbing = clock >= 5.6 && clock <= 11.4;
-  const running = clock < 5.6 || clock > 11.4;
-  const covered = clock >= 8.0;
-  const droneUp = clock >= 12.4;
-  const tracking = clock >= 14.6;
-  const alarm = clock >= 15.0;
+  const climbing = clock >= 5.4 && clock <= 11.2;
+  const running = clock < 5.4 || clock > 11.2;
+  const covered = clock >= 7.8;
+  const droneUp = clock >= 12.2;
+  const tracking = clock >= 14.4;
+  const alarm = clock >= 14.8;
 
   const steps = [
-    { at: 8.0, label: 'CCTV covered', detail: 'Camera 04 goes dark' },
-    { at: 12.4, label: 'Drone launched', detail: 'Sortie auto-dispatched' },
-    { at: 14.6, label: 'Subject tracked', detail: 'Thermal lock on the runner' },
-    { at: 15.0, label: 'Alarm raised', detail: 'Guard cabin + committee' },
+    { at: 7.8, label: 'CCTV covered', detail: 'Camera 04 goes dark at 02:14' },
+    { at: 12.2, label: 'Drone launched', detail: 'Sortie airborne in 4 seconds' },
+    { at: 14.4, label: 'Subject tracked', detail: 'Thermal lock on the runner' },
+    { at: 14.8, label: 'Alarm raised', detail: 'Guard cabin, committee, siren' },
+  ];
+
+  const outcomes = [
+    { icon: Camera, title: 'A covered camera is not a blind spot', body: 'The tamper is detected the second the feed dies, and the drone is already above the wall.' },
+    { icon: FileVideo, title: 'Evidence, not guesswork', body: 'The tracking clip and the still frame land in the incident file, so the FIR has proof.' },
+    { icon: Bell, title: 'The alarm reaches people', body: 'Guard cabin siren, committee phones and the guard on patrol, not a message in a group.' },
   ];
 
   return (
     <section id="tamper" className="relative overflow-hidden bg-slate-950 py-16 px-4 sm:px-6 border-y border-slate-800">
       <style>{`
-        @keyframes ninjaRun { from { transform: rotate(-11deg); } to { transform: rotate(12deg); } }
+        @keyframes ninjaRun { from { transform: rotate(-12deg); } to { transform: rotate(13deg); } }
         @keyframes tamperRotor { 0% { transform: scaleX(1); opacity: .55 } 50% { transform: scaleX(.18); opacity: .95 } 100% { transform: scaleX(1); opacity: .55 } }
         @keyframes tamperBlink { 0%,100% { opacity: .25 } 50% { opacity: 1 } }
         @keyframes tamperLight { 0%,100% { transform: rotate(-9deg) } 50% { transform: rotate(9deg) } }
         @keyframes tamperSiren { 0% { transform: scale(.6); opacity: .75 } 100% { transform: scale(2.2); opacity: 0 } }
-        @keyframes tamperVignette { 0%,100% { opacity: .12 } 50% { opacity: .34 } }
-        @media (prefers-reduced-motion: reduce) {
-          #tamper * { animation: none !important; }
-        }
+        @keyframes tamperVignette { 0%,100% { opacity: .1 } 50% { opacity: .3 } }
+        @media (prefers-reduced-motion: reduce) { #tamper * { animation: none !important; } }
       `}</style>
 
       <div className="max-w-6xl mx-auto">
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div className="max-w-2xl">
             <span className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-red-500/10 border border-red-500/30 text-red-300 text-[11px] font-black uppercase tracking-wider">
-              <ShieldAlert className="w-3.5 h-3.5" /> Live tamper response
+              <ShieldAlert className="w-3.5 h-3.5" /> Tonight, in a real society
             </span>
             <h2 className="text-2xl sm:text-4xl font-black text-white tracking-tight mt-3">
-              Someone covers a camera.{' '}
+              He covered the camera.{' '}
               <span className="bg-gradient-to-r from-cyan-400 via-sky-400 to-emerald-400 bg-clip-text text-transparent">
-                The drone is already on him.
+                The drone still filmed him.
               </span>
             </h2>
             <p className="text-slate-400 text-sm mt-2 leading-relaxed">
-              A thief in a ninja suit climbs the wall and throws a cloth over the CCTV. The moment
-              the feed goes dark the sortie launches by itself, locks a tracking box on the runner
-              and the siren reaches the guard cabin and the committee.
+              A thief in a ninja suit climbs the compound wall at the camera pole and throws a cloth over the CCTV.
+              The feed dies, the sortie launches by itself, locks on the runner and the siren
+              reaches the guard cabin before he is over the wall.
             </p>
           </div>
           <div className="flex items-center gap-2 rounded-2xl border border-slate-700 bg-slate-900/70 px-4 py-3">
@@ -229,53 +245,54 @@ export const CctvTamperDroneScene: React.FC = () => {
           </div>
         </div>
 
-        {/* the stage */}
-        <div className="relative mt-6 h-[360px] sm:h-[430px] rounded-3xl overflow-hidden border border-slate-700 bg-gradient-to-b from-slate-950 via-slate-900 to-slate-950">
-          {/* night sky */}
-          <div className="absolute inset-0 bg-[radial-gradient(circle_at_20%_18%,rgba(56,189,248,0.16),transparent_45%),radial-gradient(circle_at_78%_12%,rgba(16,185,129,0.12),transparent_40%)]" />
-          {[...Array(22)].map((_, i) => (
-            <span
-              key={i}
-              className="absolute w-1 h-1 rounded-full bg-slate-200/70"
-              style={{ left: `${(i * 37) % 98}%`, top: `${(i * 13) % 46}%`, opacity: 0.25 + ((i * 7) % 50) / 100 }}
-            />
-          ))}
+        {/* the film */}
+        <div className="relative mt-6 h-[380px] sm:h-[460px] rounded-3xl overflow-hidden border border-slate-700 shadow-[0_30px_80px_rgba(0,0,0,0.55)]">
+          {/* real society at night */}
+          <img
+            src="/society-night.jpg"
+            alt="Society at night"
+            className="absolute inset-0 w-full h-full object-cover"
+            style={{ filter: 'brightness(1.32) saturate(1.06) contrast(1.04)' }}
+          />
+          {/* warm lamp glow behind the action so the runner is never lost in the dark */}
+          <div className="absolute inset-0" style={{ background: 'radial-gradient(ellipse 46% 62% at 58% 62%, rgba(255,214,170,0.28), transparent 70%)' }} />
+          <div className="absolute inset-0 bg-gradient-to-t from-slate-950/70 via-transparent to-slate-950/45" />
 
-          {/* distant towers */}
-          <div className="absolute bottom-[54px] left-0 right-0 h-28 flex items-end gap-1 px-2 opacity-40">
-            {[38, 62, 48, 80, 54, 72, 44, 88, 58, 66, 40, 76].map((h, i) => (
-              <div key={i} className="flex-1 bg-slate-800 rounded-t-sm" style={{ height: `${h}%` }}>
-                <div className="grid grid-cols-3 gap-0.5 p-1">
-                  {[...Array(6)].map((_, k) => (
-                    <span key={k} className="h-1 rounded-[1px] bg-cyan-300/30" />
-                  ))}
-                </div>
-              </div>
-            ))}
+          {/* the pole the camera sits on */}
+          <div
+            className="absolute w-[7px] rounded-t-sm bg-gradient-to-b from-slate-400 via-slate-500 to-slate-600 shadow-[0_0_12px_rgba(0,0,0,0.5)]"
+            style={{ left: `${POLE_X}%`, bottom: `${PAVEMENT - 4}px`, height: `${330 - PAVEMENT}px`, transform: 'translateX(-50%)' }}
+          />
+          <div
+            className="absolute w-[26px] h-[6px] rounded bg-slate-700"
+            style={{ left: `${POLE_X}%`, bottom: `${PAVEMENT - 10}px`, transform: 'translateX(-50%)' }}
+          />
+
+          {/* camera head */}
+          <div className="absolute z-20" style={{ left: `${POLE_X - 4}%`, bottom: '292px' }}>
+            <CctvCamera covered={covered} />
           </div>
 
-          {/* the wall */}
-          <div className="absolute right-0 top-0 bottom-[54px] w-[46%] bg-gradient-to-br from-slate-800 via-slate-850 to-slate-900 border-l-2 border-slate-700">
-            <div className="absolute inset-0 opacity-25" style={{ backgroundImage: 'repeating-linear-gradient(0deg, transparent 0 22px, rgba(148,163,184,0.35) 22px 23px), repeating-linear-gradient(90deg, transparent 0 46px, rgba(148,163,184,0.3) 46px 47px)' }} />
-            <div className="absolute inset-x-0 top-0 h-3 bg-slate-700/70" />
-          </div>
-
-          {/* ground */}
-          <div className="absolute bottom-0 left-0 right-0 h-[54px] bg-gradient-to-b from-slate-800 to-slate-900 border-t border-slate-700">
-            <div className="h-full opacity-30" style={{ backgroundImage: 'repeating-linear-gradient(90deg, rgba(148,163,184,0.5) 0 2px, transparent 2px 42px)' }} />
-          </div>
-
-          {/* camera on the wall */}
-          <div className="absolute" style={{ left: `${CAMERA_X}%`, bottom: `${CAMERA_Y - 40}px` }}>
-            <Cctv covered={covered} />
-          </div>
+          {/* ground shadow under the runner */}
+          <div
+            className="absolute z-10 rounded-full bg-black/55 blur-[6px]"
+            style={{
+              left: `${thief.x}%`,
+              bottom: `${PAVEMENT - 6}px`,
+              width: '58px',
+              height: '12px',
+              transform: 'translateX(-50%)',
+              transition: 'left 0.2s linear',
+              opacity: thief.y > 20 ? 0.2 : 0.65,
+            }}
+          />
 
           {/* the thief */}
           <div
-            className="absolute z-20"
+            className="absolute z-30"
             style={{
               left: `${thief.x}%`,
-              bottom: `${54 + thief.y}px`,
+              bottom: `${PAVEMENT + thief.y}px`,
               transform: 'translateX(-50%)',
               transition: 'left 0.2s linear, bottom 0.2s linear',
             }}
@@ -286,19 +303,28 @@ export const CctvTamperDroneScene: React.FC = () => {
           {/* tracking box */}
           {tracking && (
             <div
-              className="absolute z-30 pointer-events-none"
+              className="absolute z-40 pointer-events-none"
               style={{
                 left: `${thief.x}%`,
-                bottom: `${54 + thief.y - 8}px`,
+                bottom: `${PAVEMENT + thief.y - 6}px`,
                 transform: 'translateX(-50%)',
                 transition: 'left 0.2s linear, bottom 0.2s linear',
               }}
             >
-              <div className="relative w-[86px] h-[104px] border-2 border-red-500/90 rounded-md">
+              <div className="relative w-[104px] h-[132px] border-2 border-red-500 rounded-md shadow-[0_0_18px_rgba(239,68,68,0.55)]">
                 {['-top-1 -left-1', '-top-1 -right-1', '-bottom-1 -left-1', '-bottom-1 -right-1'].map((pos) => (
-                  <span key={pos} className={`absolute ${pos} w-3 h-3 border-red-400`} style={{ borderTopWidth: pos.includes('top') ? 2 : 0, borderBottomWidth: pos.includes('bottom') ? 2 : 0, borderLeftWidth: pos.includes('left') ? 2 : 0, borderRightWidth: pos.includes('right') ? 2 : 0 }} />
+                  <span
+                    key={pos}
+                    className={`absolute ${pos} w-4 h-4 border-red-400`}
+                    style={{
+                      borderTopWidth: pos.includes('top') ? 3 : 0,
+                      borderBottomWidth: pos.includes('bottom') ? 3 : 0,
+                      borderLeftWidth: pos.includes('left') ? 3 : 0,
+                      borderRightWidth: pos.includes('right') ? 3 : 0,
+                    }}
+                  />
                 ))}
-                <span className="absolute -top-6 left-0 whitespace-nowrap text-[9px] font-mono font-bold bg-red-600 text-white px-1.5 py-0.5 rounded">
+                <span className="absolute -top-7 left-0 whitespace-nowrap text-[10px] font-mono font-black bg-red-600 text-white px-2 py-0.5 rounded shadow">
                   SUBJECT-01 · 98%
                 </span>
               </div>
@@ -307,7 +333,7 @@ export const CctvTamperDroneScene: React.FC = () => {
 
           {/* drone */}
           <div
-            className="absolute z-40"
+            className="absolute z-50"
             style={{
               left: `${drone.x}%`,
               bottom: `${drone.y}px`,
@@ -319,17 +345,17 @@ export const CctvTamperDroneScene: React.FC = () => {
             <Drone />
             {alarm && (
               <>
-                <span className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-10 h-10 rounded-full border-2 border-red-500/70" style={{ animation: 'tamperSiren 1.6s ease-out infinite' }} />
-                <span className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-10 h-10 rounded-full border-2 border-red-500/50" style={{ animation: 'tamperSiren 1.6s ease-out 0.8s infinite' }} />
+                <span className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-12 h-12 rounded-full border-2 border-red-500/70" style={{ animation: 'tamperSiren 1.6s ease-out infinite' }} />
+                <span className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-12 h-12 rounded-full border-2 border-red-500/50" style={{ animation: 'tamperSiren 1.6s ease-out 0.8s infinite' }} />
               </>
             )}
           </div>
 
           {/* camera HUD */}
           <div className="absolute top-3 left-3 flex items-center gap-2 rounded-xl bg-slate-950/80 border border-slate-700 px-3 py-2 backdrop-blur-sm">
-            {covered ? <VideoOff className="w-4 h-4 text-red-400" /> : <Video className="w-4 h-4 text-emerald-400" />}
+            <Camera className={`w-4 h-4 ${covered ? 'text-red-400' : 'text-emerald-400'}`} />
             <div>
-              <p className="text-[10px] font-mono font-bold text-slate-300">CAM-04 · PERIMETER WALL</p>
+              <p className="text-[10px] font-mono font-bold text-slate-300">CAM-04 · COMPOUND WALL</p>
               <p className={`text-[10px] font-black ${covered ? 'text-red-400' : 'text-emerald-400'}`}>
                 {covered ? 'TAMPERED · FEED LOST' : 'REC · STREAMING'}
               </p>
@@ -346,6 +372,15 @@ export const CctvTamperDroneScene: React.FC = () => {
             </p>
           </div>
 
+          {/* evidence chip once the clip is in the file */}
+          {tracking && (
+            <div className="absolute top-16 right-3 rounded-lg bg-emerald-500/15 border border-emerald-400/50 px-2.5 py-1.5 backdrop-blur-sm">
+              <p className="text-[9.5px] font-mono font-bold text-emerald-300 flex items-center gap-1">
+                <CheckCircle2 className="w-3 h-3" /> CLIP SAVED · INC-0417
+              </p>
+            </div>
+          )}
+
           {/* alarm banner */}
           <div
             className="absolute left-1/2 -translate-x-1/2 bottom-4 z-50 transition-all duration-300"
@@ -353,15 +388,14 @@ export const CctvTamperDroneScene: React.FC = () => {
           >
             <div className="flex items-center gap-2 rounded-full bg-red-600 px-4 py-2 shadow-[0_0_30px_rgba(239,68,68,0.55)]">
               <AlertTriangle className="w-4 h-4 text-white" style={{ animation: 'tamperBlink 0.8s ease-in-out infinite' }} />
-              <span className="text-[11px] sm:text-xs font-black text-white tracking-wide">
+              <span className="text-[10.5px] sm:text-xs font-black text-white tracking-wide">
                 ALARM RAISED · CCTV TAMPERED · SUBJECT TRACKED · GUARD ALERTED
               </span>
             </div>
           </div>
 
-          {/* red vignette while the alarm is on */}
           {alarm && (
-            <div className="absolute inset-0 pointer-events-none" style={{ boxShadow: 'inset 0 0 120px 24px rgba(239,68,68,0.55)', animation: 'tamperVignette 1.4s ease-in-out infinite' }} />
+            <div className="absolute inset-0 pointer-events-none" style={{ boxShadow: 'inset 0 0 130px 26px rgba(239,68,68,0.5)', animation: 'tamperVignette 1.4s ease-in-out infinite' }} />
           )}
         </div>
 
@@ -372,9 +406,7 @@ export const CctvTamperDroneScene: React.FC = () => {
             return (
               <div
                 key={step.label}
-                className={`rounded-2xl border p-3 transition-all duration-300 ${
-                  active ? 'border-red-500/60 bg-red-500/10' : 'border-slate-700 bg-slate-900/60'
-                }`}
+                className={`rounded-2xl border p-3 transition-all duration-300 ${active ? 'border-red-500/60 bg-red-500/10' : 'border-slate-700 bg-slate-900/60'}`}
               >
                 <div className="flex items-center gap-2">
                   <span className={`w-6 h-6 rounded-lg flex items-center justify-center text-[10px] font-black ${active ? 'bg-red-600 text-white' : 'bg-slate-800 text-slate-500'}`}>
@@ -386,6 +418,17 @@ export const CctvTamperDroneScene: React.FC = () => {
               </div>
             );
           })}
+        </div>
+
+        {/* why this matters */}
+        <div className="mt-4 grid md:grid-cols-3 gap-3">
+          {outcomes.map((item) => (
+            <div key={item.title} className="rounded-2xl border border-slate-700 bg-slate-900/60 p-4">
+              <item.icon className="w-5 h-5 text-cyan-300" />
+              <p className="text-sm font-black text-white mt-2 leading-snug">{item.title}</p>
+              <p className="text-[11.5px] text-slate-400 mt-1 leading-relaxed">{item.body}</p>
+            </div>
+          ))}
         </div>
       </div>
     </section>
