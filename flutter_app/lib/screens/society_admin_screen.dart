@@ -7,6 +7,7 @@ import '../widgets/kit.dart';
 import 'admin/access_tab.dart';
 import 'admin/branding_tab.dart';
 import 'admin/drone_tab.dart';
+import 'admin/books_tab.dart';
 import 'admin/dues_tab.dart';
 import 'admin/flats_tab.dart';
 import 'admin/helpdesk_tab.dart';
@@ -97,6 +98,7 @@ class _SocietyAdminScreenState extends State<SocietyAdminScreen> {
     'Drone',
     'Access',
     'brand.title',
+    'Books',
   ];
 
   int _tab = 0;
@@ -197,6 +199,8 @@ class _SocietyAdminScreenState extends State<SocietyAdminScreen> {
                   return AccessTab(onChanged: _refreshAsync);
                 case 11:
                   return BrandingTab(society: data.society, onChanged: _refreshAsync);
+                case 12:
+                  return BooksTab(onChanged: _refreshAsync);
                 default:
                   return OverviewTab(data: data, onChanged: _refresh, onOpenTab: (i) => setState(() => _tab = i));
               }

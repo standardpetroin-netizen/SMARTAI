@@ -50,6 +50,7 @@ import { GuardGeofenceMap } from './GuardGeofenceMap';
 import { DroneSurveillanceView } from './DroneSurveillanceView';
 import { SectionAuthScreen } from './SectionAuthScreen';
 import { ImageManagementSection } from './ImageManagementSection';
+import { BillingBooks } from './BillingBooks';
 
 export const SocietyPanel: React.FC = () => {
   const { 
@@ -94,7 +95,7 @@ export const SocietyPanel: React.FC = () => {
     return <SectionAuthScreen role="society_panel" />;
   }
 
-  const [activeTab, setActiveTab] = useState<'overview' | 'residents' | 'billing' | 'complaints' | 'notices' | 'security' | 'shifts' | 'water' | 'drone' | 'images'>(() => {
+  const [activeTab, setActiveTab] = useState<'overview' | 'residents' | 'billing' | 'books' | 'complaints' | 'notices' | 'security' | 'shifts' | 'water' | 'drone' | 'images'>(() => {
     return activeSocietyPanelTab || 'overview';
   });
 
@@ -524,6 +525,7 @@ export const SocietyPanel: React.FC = () => {
           { id: 'overview', label: 'Executive Dashboard', icon: BarChart3, count: undefined },
           { id: 'residents', label: 'Flats & Directory', icon: Users, count: residentsList.length },
           { id: 'billing', label: 'Dues & Maintenance Ledger', icon: Receipt, count: invoices.length },
+          { id: 'books', label: 'Billing Run & Books', icon: FileSpreadsheet, count: undefined },
           { id: 'complaints', label: 'Helpdesk & SLA Tickets', icon: AlertCircle, count: complaints.length },
           { id: 'notices', label: 'Circulars & Notices', icon: Bell, count: notices.length },
           { id: 'security', label: 'Gate Security & Access', icon: ShieldCheck, count: visitors.length },
@@ -1094,6 +1096,19 @@ export const SocietyPanel: React.FC = () => {
       {/* =========================================================================
           TAB 4: HELPDESK TICKETS & COMPLAINTS
           ========================================================================= */}
+      {activeTab === 'books' && (
+        <BillingBooks
+          societyId={societyConfig.id}
+          showToast={(message, type) =>
+            showToast(
+              type === 'error' ? 'Books' : type === 'info' ? 'Books' : 'Books updated',
+              message,
+              type === 'error' ? 'warning' : type === 'info' ? 'info' : 'success'
+            )
+          }
+        />
+      )}
+
       {activeTab === 'complaints' && (
         <div className="bg-white rounded-3xl border border-slate-200/80 p-6 shadow-xs space-y-6">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">

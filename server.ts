@@ -1,4 +1,4 @@
-import express, { Request, Response } from 'express';
+import express, { Request, Response, NextFunction } from 'express';
 import path from 'path';
 import fs from 'fs';
 
@@ -47,6 +47,27 @@ import {
   receiptsForUnit,
   receiptsForSociety,
 } from './src/server/payments.js';
+import {
+  ensureBooksLayer,
+  billingSettings,
+  saveBillingSettings,
+  billingPreview,
+  runBilling,
+  applyLateFees,
+  flatLedger,
+  collectionReport,
+  duesCsv,
+  recordOfflinePayment,
+  importStatement,
+  unmatchedPayments,
+  matchUnmatched,
+  importResidentsCsv,
+  logAdminAction,
+  auditTrail,
+  runBackup,
+  verifyLatestBackup,
+  periodOf,
+} from './src/server/books.js';
 import {
   ensureGuardLayer,
   geofenceOf,
@@ -117,6 +138,41 @@ app.use('/api', (req: Request, res: Response, next) => {
  */
 app.use('/api', colonyRoleGate);
 
+// Every admin write is written down: who changed what, when. Failures are silent so an audit
+// problem can never take a payment down with it.
+app.use('/api', async (req: Request, res: Response, next: NextFunction) => {
+  const method = String(req.method || '').toUpperCase();
+  if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method) && !String(req.path || '').startsWith('/auth')) {
+    res.on('finish', () => {
+      void (async () => {
+        try {
+          if (res.statusCode >= 400) return;
+          const role = await roleOf(req);
+          if (role !== 'admin') return;
+          const claim = await claimOf(req);
+          const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+          const summary = Object.keys(body)
+            .filter((k) => !/pin|password|token|secret|photo|image|csv|text/i.test(k))
+            .slice(0, 8)
+            .map((k) => `${k}=${String(body[k]).slice(0, 40)}`)
+            .join(' ');
+          await logAdminAction({
+            societyId: societyOf(req),
+            actor: String(claim?.unit || 'admin'),
+            role,
+            method,
+            path: String(req.originalUrl || req.path || ''),
+            summary,
+          });
+        } catch {
+          // an audit miss is not a business failure
+        }
+      })();
+    });
+  }
+  next();
+});
+
 /**
  * Active colony for this request. The app sends x-colony-id after a colony is
  * unlocked; explicit society_id (query or body) always wins.
@@ -160,6 +216,7 @@ async function initDatabase(): Promise<void> {
     await ensureAccessLayer();
     await ensureGuardLayer();
     await ensurePaymentLayer();
+    await ensureBooksLayer();
     console.log('[smartaisociety] Database ready (colony + device fabric + issued IDs active)');
   } catch (err) {
     console.error('[smartaisociety] Database init failed, starting in degraded mode:', err);
@@ -1105,6 +1162,229 @@ app.post('/api/society-panel/bills', async (req: Request, res: Response) => {
       reference: String(req.body.reference || ''),
     });
     res.json({ success: true, id: out.id });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+/* =========================================================================
+   The society's books — billing run, late fees, offline money, reconciliation,
+   per flat ledger, collection report, CSV, bulk enrolment, audit and backup.
+   OWNER 17 Dec: "thik hai ye sb features add kro". Every route below sits on the
+   `books` surface, which is admin-only in permissions.ts: a guard or a resident
+   token is refused before it reaches the treasury.
+   ========================================================================= */
+
+app.get('/api/books/settings', async (req: Request, res: Response) => {
+  try {
+    res.json(await billingSettings(societyOf(req)));
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.put('/api/books/settings', async (req: Request, res: Response) => {
+  try {
+    const societyId = societyOf(req);
+    const next = await saveBillingSettings(societyId, req.body || {});
+    await logAdminAction({
+      societyId,
+      method: 'PUT',
+      path: '/api/books/settings',
+      summary: `billing settings: rate ${next.rate_per_sqft}/sqft, fixed ${next.fixed_maintenance}, late fee ${next.late_fee_percent}% after ${next.grace_days}d`,
+    });
+    res.json({ success: true, settings: next });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.get('/api/books/preview', async (req: Request, res: Response) => {
+  try {
+    const period = String(req.query.period || periodOf());
+    res.json(await billingPreview(societyOf(req), period));
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/books/run', async (req: Request, res: Response) => {
+  try {
+    const societyId = societyOf(req);
+    const period = String(req.body?.period || periodOf());
+    if (!/^\d{4}-\d{2}$/.test(period)) return res.status(400).json({ error: 'period must be YYYY-MM' });
+    const out = await runBilling(societyId, period);
+    await logAdminAction({
+      societyId,
+      method: 'POST',
+      path: '/api/books/run',
+      summary: `maintenance run ${period}: ${out.created} bills, Rs ${out.total_billed}, ${out.skipped} already there`,
+    });
+    res.json({ success: true, ...out });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/books/late-fees', async (req: Request, res: Response) => {
+  try {
+    const societyId = societyOf(req);
+    const out = await applyLateFees(societyId, req.body?.as_of ? String(req.body.as_of) : undefined);
+    await logAdminAction({
+      societyId,
+      method: 'POST',
+      path: '/api/books/late-fees',
+      summary: `late fees applied to ${out.applied} flats, Rs ${out.total_fee} at ${out.percent}% after ${out.grace_days}d`,
+    });
+    res.json({ success: true, ...out });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.get('/api/books/ledger', async (req: Request, res: Response) => {
+  try {
+    const unit = String(req.query.unit || '').trim();
+    if (!unit) return res.status(400).json({ error: 'unit is required' });
+    res.json(await flatLedger(societyOf(req), unit));
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.get('/api/books/report', async (req: Request, res: Response) => {
+  try {
+    const period = req.query.period ? String(req.query.period) : undefined;
+    res.json(await collectionReport(societyOf(req), period));
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.get('/api/books/dues.csv', async (req: Request, res: Response) => {
+  try {
+    const csv = await duesCsv(societyOf(req));
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="smartaisociety-dues.csv"');
+    res.send(csv);
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/books/offline-payment', async (req: Request, res: Response) => {
+  try {
+    const societyId = societyOf(req);
+    const unit = String(req.body?.unit || '').trim();
+    const amount = Number(req.body?.amount || 0);
+    if (!(amount > 0)) return res.status(400).json({ error: 'a positive amount is required' });
+    if (!unit && !req.body?.bill_id) return res.status(400).json({ error: 'unit or bill_id is required' });
+    const out = await recordOfflinePayment({
+      societyId,
+      unit,
+      amount,
+      method: String(req.body?.method || 'Cash'),
+      reference: String(req.body?.reference || ''),
+      narration: String(req.body?.note || req.body?.narration || ''),
+      paidOn: req.body?.paid_on ? String(req.body.paid_on) : undefined,
+      billId: req.body?.bill_id ? String(req.body.bill_id) : undefined,
+    });
+    await logAdminAction({
+      societyId,
+      method: 'POST',
+      path: '/api/books/offline-payment',
+      summary: `${out.method} Rs ${out.amount} for ${out.unit || 'unassigned'}: ${out.allocated.length} bill(s) settled, Rs ${out.leftover} left`,
+    });
+    res.json({ success: true, ...out });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/books/statement', async (req: Request, res: Response) => {
+  try {
+    const societyId = societyOf(req);
+    const text = String(req.body?.text || req.body?.csv || '');
+    if (!text.trim()) return res.status(400).json({ error: 'paste the statement lines first' });
+    const out = await importStatement(societyId, text);
+    await logAdminAction({
+      societyId,
+      method: 'POST',
+      path: '/api/books/statement',
+      summary: `statement import: ${out.parsed} lines, ${out.matched} matched, ${out.unmatched} unmatched`,
+    });
+    res.json({ success: true, ...out });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.get('/api/books/unmatched', async (req: Request, res: Response) => {
+  try {
+    res.json(await unmatchedPayments(societyOf(req)));
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/books/unmatched/:id/match', async (req: Request, res: Response) => {
+  try {
+    const societyId = societyOf(req);
+    const unit = String(req.body?.unit || '').trim();
+    if (!unit) return res.status(400).json({ error: 'unit is required' });
+    const out = await matchUnmatched(societyId, String(req.params.id), unit);
+    if (!out.matched) return res.status(400).json({ error: out.error || 'could not match' });
+    await logAdminAction({
+      societyId,
+      method: 'POST',
+      path: '/api/books/unmatched/match',
+      summary: `matched Rs ${out.payment?.amount} to ${unit}`,
+    });
+    res.json({ success: true, ...out });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/books/import-residents', async (req: Request, res: Response) => {
+  try {
+    const societyId = societyOf(req);
+    const csv = String(req.body?.csv || req.body?.text || '');
+    if (!csv.trim()) return res.status(400).json({ error: 'paste the CSV first' });
+    const rows = await querySql(`SELECT colony_code, subdomain FROM societies WHERE id = ? LIMIT 1`, [societyId]);
+    const colonyCode = String(rows[0]?.colony_code || rows[0]?.subdomain || 'SOCIETY').toUpperCase();
+    const out = await importResidentsCsv(societyId, colonyCode, csv);
+    await logAdminAction({
+      societyId,
+      method: 'POST',
+      path: '/api/books/import-residents',
+      summary: `bulk enrolment: ${out.created} created, ${out.skipped} skipped`,
+    });
+    res.json({ success: true, colony_code: colonyCode, ...out });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.get('/api/books/audit', async (req: Request, res: Response) => {
+  try {
+    res.json(await auditTrail(societyOf(req), Number(req.query.limit || 100)));
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/books/backup', async (_req: Request, res: Response) => {
+  try {
+    res.json({ success: true, backup: await runBackup() });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.get('/api/books/backup/verify', async (_req: Request, res: Response) => {
+  try {
+    res.json(await verifyLatestBackup());
   } catch (err: unknown) {
     res.status(500).json({ error: String(err) });
   }

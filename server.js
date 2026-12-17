@@ -23,8 +23,8 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
 
 // server.ts
 var import_express = __toESM(require("express"));
-var import_path2 = __toESM(require("path"));
-var import_fs2 = __toESM(require("fs"));
+var import_path3 = __toESM(require("path"));
+var import_fs3 = __toESM(require("fs"));
 
 // src/server/db.ts
 var import_fs = __toESM(require("fs"));
@@ -2130,8 +2130,8 @@ var ROLE_TABLE = {
   resident: RESIDENT,
   guard: GUARD
 };
-function surfaceOf(path3) {
-  const clean = String(path3 || "").replace(/^\/?api\/?/, "").replace(/^\//, "");
+function surfaceOf(path4) {
+  const clean = String(path4 || "").replace(/^\/?api\/?/, "").replace(/^\//, "");
   const parts = clean.split("/");
   const first = parts[0] || "";
   const second = parts[1] || "";
@@ -2139,23 +2139,23 @@ function surfaceOf(path3) {
   if (first === "colonies" && second) return `colonies/${second}`;
   return first;
 }
-function isPublicPath(path3) {
-  const clean = String(path3 || "").replace(/^\/?api\/?/, "").replace(/^\//, "");
+function isPublicPath(path4) {
+  const clean = String(path4 || "").replace(/^\/?api\/?/, "").replace(/^\//, "");
   return PUBLIC_PREFIXES.some((p) => clean === p.replace(/\/$/, "") || clean.startsWith(p));
 }
 var ROLE_EXTRA_PATHS = {
   resident: ["residents/bind"]
 };
-function roleMayUse(role, path3, method) {
+function roleMayUse(role, path4, method) {
   if (role === "admin") return true;
-  if (isPublicPath(path3)) return true;
-  const clean = String(path3 || "").replace(/^\/?api\/?/, "").replace(/^\//, "");
+  if (isPublicPath(path4)) return true;
+  const clean = String(path4 || "").replace(/^\/?api\/?/, "").replace(/^\//, "");
   if ((ROLE_EXTRA_PATHS[role] || []).includes(clean)) return true;
-  const rule = ROLE_TABLE[role]?.[surfaceOf(path3)];
+  const rule = ROLE_TABLE[role]?.[surfaceOf(path4)];
   if (!rule) return false;
   const verb = String(method || "GET").toUpperCase();
   if (!(rule.methods.includes("*") || rule.methods.includes(verb))) return false;
-  const sub = String(path3 || "").replace(/^\/?api\/?/, "").split("/").slice(1).join("/");
+  const sub = String(path4 || "").replace(/^\/?api\/?/, "").split("/").slice(1).join("/");
   if (rule.deny && rule.deny.some((d) => sub === d.replace(/^\//, ""))) return false;
   return true;
 }
@@ -2170,20 +2170,20 @@ var DENIAL = {
 };
 async function colonyRoleGate(req, res, next) {
   try {
-    const path3 = String(req.path || "");
-    if (isPublicPath(path3)) {
+    const path4 = String(req.path || "");
+    if (isPublicPath(path4)) {
       next();
       return;
     }
     const role = await roleOf(req);
-    if (roleMayUse(role, path3, req.method)) {
+    if (roleMayUse(role, path4, req.method)) {
       next();
       return;
     }
     res.status(403).json({
       error: "ROLE_FORBIDDEN",
       role,
-      surface: surfaceOf(path3),
+      surface: surfaceOf(path4),
       message: DENIAL[role] || "This section is not open to your role."
     });
   } catch {
@@ -2993,6 +2993,881 @@ async function invoicePdf(receipt) {
   return pdf.build();
 }
 
+// src/server/books.ts
+var import_crypto6 = __toESM(require("crypto"));
+var import_fs2 = __toESM(require("fs"));
+var import_path2 = __toESM(require("path"));
+var DEFAULTS = {
+  rate_per_sqft: 2.5,
+  default_area_sqft: 1e3,
+  fixed_maintenance: 2400,
+  late_fee_percent: 1.5,
+  grace_days: 10,
+  billing_day: 10
+};
+var money = (n) => Math.round((Number(n) || 0) * 100) / 100;
+var pad = (n) => String(n).padStart(2, "0");
+var isoDay = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+function periodOf(d = /* @__PURE__ */ new Date()) {
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}`;
+}
+function dueDateFor(period, billingDay) {
+  const m = /^(\d{4})-(\d{2})$/.exec(period);
+  if (!m) return isoDay(/* @__PURE__ */ new Date());
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Math.min(Math.max(billingDay || 10, 1), 28);
+  return `${year}-${pad(month)}-${pad(day)}`;
+}
+function daysBetween(from, to) {
+  const start = /* @__PURE__ */ new Date(`${from}T00:00:00`);
+  if (Number.isNaN(start.getTime())) return 0;
+  const end = /* @__PURE__ */ new Date(`${isoDay(to)}T00:00:00`);
+  return Math.floor((end.getTime() - start.getTime()) / 864e5);
+}
+async function hasColumn(table, column) {
+  const cols = await querySql(`PRAGMA table_info(${table})`);
+  return cols.some((c) => String(c.name) === column);
+}
+async function ensureBooksLayer() {
+  await executeSql(`
+    CREATE TABLE IF NOT EXISTS society_billing_settings (
+      society_id TEXT PRIMARY KEY,
+      rate_per_sqft REAL DEFAULT 2.5,
+      default_area_sqft REAL DEFAULT 1000,
+      fixed_maintenance REAL DEFAULT 2400,
+      late_fee_percent REAL DEFAULT 1.5,
+      grace_days INTEGER DEFAULT 10,
+      billing_day INTEGER DEFAULT 10,
+      updated_at TEXT DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+  await executeSql(`
+    CREATE TABLE IF NOT EXISTS offline_payments (
+      id TEXT PRIMARY KEY,
+      society_id TEXT NOT NULL,
+      unit TEXT DEFAULT '',
+      amount REAL NOT NULL,
+      method TEXT DEFAULT 'UPI',
+      reference TEXT DEFAULT '',
+      narration TEXT DEFAULT '',
+      status TEXT DEFAULT 'UNMATCHED',
+      bill_id TEXT DEFAULT '',
+      receipt_no TEXT DEFAULT '',
+      paid_on TEXT DEFAULT '',
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+  await executeSql(`
+    CREATE TABLE IF NOT EXISTS admin_audit_log (
+      id TEXT PRIMARY KEY,
+      society_id TEXT NOT NULL,
+      actor TEXT DEFAULT '',
+      role TEXT DEFAULT '',
+      method TEXT DEFAULT '',
+      path TEXT DEFAULT '',
+      summary TEXT DEFAULT '',
+      at TEXT DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+  if (!await hasColumn("residents", "area_sqft")) {
+    await executeSql(`ALTER TABLE residents ADD COLUMN area_sqft REAL DEFAULT 0`);
+  }
+}
+async function billingSettings(societyId) {
+  const rows = await querySql(`SELECT * FROM society_billing_settings WHERE society_id = ? LIMIT 1`, [societyId]);
+  const row = rows[0];
+  if (!row) return { ...DEFAULTS };
+  return {
+    rate_per_sqft: Number(row.rate_per_sqft ?? DEFAULTS.rate_per_sqft),
+    default_area_sqft: Number(row.default_area_sqft ?? DEFAULTS.default_area_sqft),
+    fixed_maintenance: Number(row.fixed_maintenance ?? DEFAULTS.fixed_maintenance),
+    late_fee_percent: Number(row.late_fee_percent ?? DEFAULTS.late_fee_percent),
+    grace_days: Number(row.grace_days ?? DEFAULTS.grace_days),
+    billing_day: Number(row.billing_day ?? DEFAULTS.billing_day),
+    updated_at: row.updated_at ? String(row.updated_at) : void 0
+  };
+}
+async function saveBillingSettings(societyId, patch) {
+  const current = await billingSettings(societyId);
+  const next = {
+    rate_per_sqft: patch.rate_per_sqft !== void 0 ? Number(patch.rate_per_sqft) : current.rate_per_sqft,
+    default_area_sqft: patch.default_area_sqft !== void 0 ? Number(patch.default_area_sqft) : current.default_area_sqft,
+    fixed_maintenance: patch.fixed_maintenance !== void 0 ? Number(patch.fixed_maintenance) : current.fixed_maintenance,
+    late_fee_percent: patch.late_fee_percent !== void 0 ? Number(patch.late_fee_percent) : current.late_fee_percent,
+    grace_days: patch.grace_days !== void 0 ? Number(patch.grace_days) : current.grace_days,
+    billing_day: patch.billing_day !== void 0 ? Number(patch.billing_day) : current.billing_day
+  };
+  const exists = await querySql(`SELECT society_id FROM society_billing_settings WHERE society_id = ? LIMIT 1`, [
+    societyId
+  ]);
+  if (exists[0]) {
+    await executeSql(
+      `UPDATE society_billing_settings SET rate_per_sqft = ?, default_area_sqft = ?, fixed_maintenance = ?,
+        late_fee_percent = ?, grace_days = ?, billing_day = ?, updated_at = ? WHERE society_id = ?`,
+      [
+        next.rate_per_sqft,
+        next.default_area_sqft,
+        next.fixed_maintenance,
+        next.late_fee_percent,
+        next.grace_days,
+        next.billing_day,
+        (/* @__PURE__ */ new Date()).toISOString(),
+        societyId
+      ]
+    );
+  } else {
+    await executeSql(
+      `INSERT INTO society_billing_settings
+        (society_id, rate_per_sqft, default_area_sqft, fixed_maintenance, late_fee_percent, grace_days, billing_day, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        societyId,
+        next.rate_per_sqft,
+        next.default_area_sqft,
+        next.fixed_maintenance,
+        next.late_fee_percent,
+        next.grace_days,
+        next.billing_day,
+        (/* @__PURE__ */ new Date()).toISOString()
+      ]
+    );
+  }
+  return next;
+}
+async function flatsOf(societyId) {
+  const rows = await querySql(
+    `SELECT unit, block, owner_name, phone, COALESCE(area_sqft, 0) AS area
+       FROM residents WHERE society_id = ? AND LOWER(COALESCE(status, 'active')) = 'active'`,
+    [societyId]
+  );
+  const seen = /* @__PURE__ */ new Set();
+  const out = [];
+  for (const r of rows) {
+    const unit = String(r.unit || "").toUpperCase();
+    if (!unit || seen.has(unit)) continue;
+    seen.add(unit);
+    out.push({
+      unit,
+      block: String(r.block || ""),
+      name: String(r.owner_name || ""),
+      phone: String(r.phone || ""),
+      area: Number(r.area || 0)
+    });
+  }
+  return out;
+}
+function maintenanceFor(flat, settings) {
+  if (settings.rate_per_sqft > 0) {
+    const area = flat.area > 0 ? flat.area : settings.default_area_sqft;
+    if (area > 0) return money(area * settings.rate_per_sqft);
+  }
+  return money(settings.fixed_maintenance);
+}
+async function billingPreview(societyId, period) {
+  const settings = await billingSettings(societyId);
+  const flats = await flatsOf(societyId);
+  const due = dueDateFor(period, settings.billing_day);
+  const lines = [];
+  let skipped = 0;
+  let total = 0;
+  for (const flat of flats) {
+    const amount2 = maintenanceFor(flat, settings);
+    const existing = await querySql(
+      `SELECT id FROM unit_bills WHERE society_id = ? AND UPPER(unit) = ? AND bill_type = 'maintenance' AND reference = ? LIMIT 1`,
+      [societyId, flat.unit, `period:${period}`]
+    );
+    if (existing[0]) {
+      skipped += 1;
+      continue;
+    }
+    total += amount2;
+    lines.push({ unit: flat.unit, name: flat.name, amount: amount2, bill_id: "" });
+  }
+  return {
+    period,
+    created: lines.length,
+    skipped,
+    total_billed: money(total),
+    flats: flats.length,
+    due_date: due,
+    lines
+  };
+}
+async function runBilling(societyId, period) {
+  const settings = await billingSettings(societyId);
+  const flats = await flatsOf(societyId);
+  const due = dueDateFor(period, settings.billing_day);
+  const lines = [];
+  let skipped = 0;
+  let total = 0;
+  for (const flat of flats) {
+    const amount2 = maintenanceFor(flat, settings);
+    const existing = await querySql(
+      `SELECT id FROM unit_bills WHERE society_id = ? AND UPPER(unit) = ? AND bill_type = 'maintenance' AND reference = ? LIMIT 1`,
+      [societyId, flat.unit, `period:${period}`]
+    );
+    if (existing[0]) {
+      skipped += 1;
+      continue;
+    }
+    const bill = await createUnitBill({
+      societyId,
+      unit: flat.unit,
+      residentName: flat.name,
+      billType: "maintenance",
+      amount: amount2,
+      dueDate: due,
+      provider: "SMARTAI",
+      reference: `period:${period}`
+    });
+    total += amount2;
+    lines.push({ unit: flat.unit, name: flat.name, amount: amount2, bill_id: bill.id });
+  }
+  return {
+    period,
+    created: lines.length,
+    skipped,
+    total_billed: money(total),
+    flats: flats.length,
+    due_date: due,
+    lines
+  };
+}
+async function applyLateFees(societyId, asOf) {
+  const settings = await billingSettings(societyId);
+  const today = asOf ? /* @__PURE__ */ new Date(`${asOf}T00:00:00`) : /* @__PURE__ */ new Date();
+  const bills = await querySql(
+    `SELECT * FROM unit_bills WHERE society_id = ? AND bill_type = 'maintenance'
+       AND reference LIKE 'period:%' AND LOWER(COALESCE(status, 'Pending')) <> 'paid'`,
+    [societyId]
+  );
+  const lines = [];
+  let skipped = 0;
+  let total = 0;
+  for (const bill of bills) {
+    const period = String(bill.reference || "").replace("period:", "");
+    const due = String(bill.due_date || "");
+    if (!due) {
+      skipped += 1;
+      continue;
+    }
+    const graceEnd = /* @__PURE__ */ new Date(`${due}T00:00:00`);
+    graceEnd.setDate(graceEnd.getDate() + settings.grace_days);
+    const daysOverdue = daysBetween(isoDay(graceEnd), today);
+    if (daysOverdue <= 0) {
+      skipped += 1;
+      continue;
+    }
+    const principal = Number(bill.amount || 0);
+    const fee = money(principal * (settings.late_fee_percent / 100) * (daysOverdue / 30));
+    if (fee <= 0) {
+      skipped += 1;
+      continue;
+    }
+    const reference = `latefee:${period}`;
+    const existing = await querySql(
+      `SELECT id FROM unit_bills WHERE society_id = ? AND UPPER(unit) = ? AND bill_type = 'maintenance' AND reference = ? LIMIT 1`,
+      [societyId, String(bill.unit || "").toUpperCase(), reference]
+    );
+    if (existing[0]) {
+      skipped += 1;
+      continue;
+    }
+    const created = await createUnitBill({
+      societyId,
+      unit: String(bill.unit || ""),
+      residentName: String(bill.resident_name || ""),
+      billType: "maintenance",
+      amount: fee,
+      dueDate: isoDay(today),
+      provider: "SMARTAI",
+      reference
+    });
+    total += fee;
+    lines.push({
+      unit: String(bill.unit || ""),
+      period,
+      days_overdue: daysOverdue,
+      fee,
+      bill_id: created.id
+    });
+  }
+  return {
+    applied: lines.length,
+    skipped,
+    total_fee: money(total),
+    as_of: isoDay(today),
+    grace_days: settings.grace_days,
+    percent: settings.late_fee_percent,
+    lines
+  };
+}
+async function flatLedger(societyId, unitRaw) {
+  const unit = String(unitRaw || "").toUpperCase();
+  const residents = await querySql(
+    `SELECT * FROM residents WHERE society_id = ? AND UPPER(unit) = ? LIMIT 1`,
+    [societyId, unit]
+  );
+  const rows = await querySql(
+    `SELECT * FROM unit_bills WHERE society_id = ? AND UPPER(unit) = ? ORDER BY due_date ASC`,
+    [societyId, unit]
+  );
+  const today = /* @__PURE__ */ new Date();
+  const bills = rows.map((b) => {
+    const status = String(b.status || "Pending");
+    const due = String(b.due_date || "");
+    const paid = status.toLowerCase() === "paid";
+    return {
+      id: String(b.id),
+      bill_type: String(b.bill_type || ""),
+      label: BILL_TYPES[String(b.bill_type)] || String(b.bill_type || "Bill"),
+      reference: String(b.reference || ""),
+      amount: Number(b.amount || 0),
+      due_date: due,
+      status,
+      paid_at: b.paid_at ? String(b.paid_at) : "",
+      days_overdue: paid || !due ? 0 : Math.max(0, daysBetween(due, today))
+    };
+  });
+  const receipts = await querySql(
+    `SELECT * FROM payment_receipts WHERE society_id = ? AND UPPER(unit) = ? ORDER BY paid_at DESC`,
+    [societyId, unit]
+  );
+  const billed = money(bills.reduce((s, b) => s + b.amount, 0));
+  const collected = money(
+    receipts.reduce((s, r) => s + Number(r.amount || 0), 0)
+  );
+  const unpaid = bills.filter((b) => b.status.toLowerCase() !== "paid" && b.due_date);
+  const oldest = unpaid.map((b) => b.due_date).sort()[0] || "";
+  const r0 = residents[0];
+  return {
+    unit,
+    resident: r0 ? {
+      name: String(r0.owner_name || ""),
+      phone: String(r0.phone || ""),
+      block: String(r0.block || ""),
+      area: Number(r0.area_sqft || 0)
+    } : null,
+    bills,
+    receipts: receipts.map((r) => ({
+      receipt_no: String(r.receipt_no || ""),
+      amount: Number(r.amount || 0),
+      method: String(r.method || ""),
+      paid_at: String(r.paid_at || ""),
+      bill_type: BILL_TYPES[String(r.bill_type || "")] || String(r.bill_type || "")
+    })),
+    billed,
+    collected,
+    outstanding: money(Math.max(0, billed - collected)),
+    oldest_due: oldest,
+    days_overdue: oldest ? Math.max(0, daysBetween(oldest, today)) : 0
+  };
+}
+async function collectionReport(societyId, period) {
+  const flatRows = await flatsOf(societyId);
+  const bills = await querySql(`SELECT * FROM unit_bills WHERE society_id = ?`, [societyId]);
+  const receipts = await querySql(`SELECT * FROM payment_receipts WHERE society_id = ?`, [societyId]);
+  const inPeriod = (reference, dueDate) => {
+    if (!period) return true;
+    if (reference.includes(`:${period}`)) return true;
+    return String(dueDate || "").startsWith(period);
+  };
+  const scoped = bills.filter((b) => inPeriod(String(b.reference || ""), String(b.due_date || "")));
+  const billed = money(scoped.reduce((s, b) => s + Number(b.amount || 0), 0));
+  const paidBills = scoped.filter((b) => String(b.status || "").toLowerCase() === "paid");
+  const paidFromBills = money(paidBills.reduce((s, b) => s + Number(b.amount || 0), 0));
+  const collected = period ? money(
+    receipts.filter((r) => String(r.paid_at || "").startsWith(period)).reduce((s, r) => s + Number(r.amount || 0), 0)
+  ) : money(receipts.reduce((s, r) => s + Number(r.amount || 0), 0));
+  const outstanding = money(Math.max(0, billed - paidFromBills));
+  const today = /* @__PURE__ */ new Date();
+  const byUnit = /* @__PURE__ */ new Map();
+  for (const b of scoped) {
+    if (String(b.status || "").toLowerCase() === "paid") continue;
+    const unit = String(b.unit || "").toUpperCase();
+    const due = String(b.due_date || "");
+    const days = due ? Math.max(0, daysBetween(due, today)) : 0;
+    const cur = byUnit.get(unit) || { amount: 0, days: 0, name: String(b.resident_name || "") };
+    cur.amount = money(cur.amount + Number(b.amount || 0));
+    cur.days = Math.max(cur.days, days);
+    if (!cur.name) cur.name = String(b.resident_name || "");
+    byUnit.set(unit, cur);
+  }
+  const buckets = [
+    { bucket: "0-30 days", min: 0, max: 30 },
+    { bucket: "31-60 days", min: 31, max: 60 },
+    { bucket: "61-90 days", min: 61, max: 90 },
+    { bucket: "90+ days", min: 91, max: 1e5 }
+  ];
+  const ageing = buckets.map((b) => {
+    let units = 0;
+    let amount2 = 0;
+    for (const [, v] of byUnit) {
+      if (v.days >= b.min && v.days <= b.max) {
+        units += 1;
+        amount2 = money(amount2 + v.amount);
+      }
+    }
+    return { bucket: b.bucket, units, amount: amount2 };
+  });
+  const top = [...byUnit.entries()].map(([unit, v]) => ({ unit, name: v.name, amount: v.amount, days_overdue: v.days })).sort((a, b) => b.amount - a.amount).slice(0, 12);
+  return {
+    period: period || "all",
+    billed,
+    collected,
+    outstanding,
+    collection_rate: billed > 0 ? Math.round(paidFromBills / billed * 1e3) / 10 : 0,
+    bills: scoped.length,
+    paid_bills: paidBills.length,
+    flats: flatRows.length,
+    defaulters: byUnit.size,
+    ageing,
+    top_defaulters: top
+  };
+}
+async function duesCsv(societyId) {
+  const bills = await querySql(
+    `SELECT b.*, r.block AS block, r.phone AS phone FROM unit_bills b
+       LEFT JOIN residents r ON r.society_id = b.society_id AND UPPER(r.unit) = UPPER(b.unit)
+      WHERE b.society_id = ? ORDER BY b.due_date ASC`,
+    [societyId]
+  );
+  const today = /* @__PURE__ */ new Date();
+  const head = [
+    "Unit",
+    "Block",
+    "Resident",
+    "Phone",
+    "Bill type",
+    "Reference",
+    "Amount",
+    "Due date",
+    "Status",
+    "Days overdue",
+    "Paid at"
+  ];
+  const esc2 = (v) => {
+    const s = String(v ?? "");
+    return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const lines = [head.join(",")];
+  for (const b of bills) {
+    const paid = String(b.status || "").toLowerCase() === "paid";
+    const due = String(b.due_date || "");
+    lines.push(
+      [
+        b.unit,
+        b.block,
+        b.resident_name,
+        b.phone,
+        BILL_TYPES[String(b.bill_type || "")] || b.bill_type,
+        b.reference,
+        Number(b.amount || 0).toFixed(2),
+        due,
+        b.status,
+        paid || !due ? 0 : Math.max(0, daysBetween(due, today)),
+        b.paid_at
+      ].map(esc2).join(",")
+    );
+  }
+  return lines.join("\n");
+}
+async function pendingBillsOf(societyId, unit) {
+  return querySql(
+    `SELECT * FROM unit_bills WHERE society_id = ? AND UPPER(unit) = ?
+       AND LOWER(COALESCE(status, 'Pending')) <> 'paid'
+      ORDER BY due_date ASC, created_at ASC`,
+    [societyId, unit.toUpperCase()]
+  );
+}
+async function settleBill(societyId, bill, method, ref) {
+  const billId = String(bill.id);
+  const amount2 = Number(bill.amount || 0);
+  await executeSql(
+    `UPDATE unit_bills SET status = 'Paid', paid_at = ?, payment_method = ?, transaction_id = ? WHERE id = ?`,
+    [(/* @__PURE__ */ new Date()).toISOString(), method, ref, billId]
+  );
+  const receipt = await mintReceipt({
+    societyId,
+    billId,
+    billType: String(bill.bill_type || "maintenance"),
+    unit: String(bill.unit || ""),
+    residentName: String(bill.resident_name || ""),
+    provider: String(bill.provider || "SMARTAI"),
+    reference: String(bill.reference || ""),
+    amount: amount2,
+    method,
+    paymentRef: ref,
+    transactionId: ref
+  });
+  return { bill_id: billId, amount: amount2, receipt_no: receipt.receipt_no };
+}
+async function recordOfflinePayment(input) {
+  const unit = String(input.unit || "").toUpperCase();
+  const method = String(input.method || "Cash");
+  const reference = String(input.reference || "");
+  const id = `pay_${import_crypto6.default.randomBytes(6).toString("hex")}`;
+  let remaining = money(input.amount);
+  const allocated = [];
+  if (input.billId) {
+    const rows = await querySql(`SELECT * FROM unit_bills WHERE society_id = ? AND id = ? LIMIT 1`, [
+      input.societyId,
+      input.billId
+    ]);
+    if (rows[0]) {
+      const settled = await settleBill(input.societyId, rows[0], method, reference);
+      allocated.push(settled);
+      remaining = money(remaining - settled.amount);
+    }
+  } else if (unit) {
+    const bills = await pendingBillsOf(input.societyId, unit);
+    for (const bill of bills) {
+      const amount2 = Number(bill.amount || 0);
+      if (amount2 > remaining + 1e-3) continue;
+      const settled = await settleBill(input.societyId, bill, method, reference);
+      allocated.push(settled);
+      remaining = money(remaining - amount2);
+      if (remaining <= 1e-3) break;
+    }
+  }
+  const status = allocated.length > 0 ? "MATCHED" : "UNMATCHED";
+  const paidOn = input.paidOn || isoDay(/* @__PURE__ */ new Date());
+  await executeSql(
+    `INSERT INTO offline_payments
+       (id, society_id, unit, amount, method, reference, narration, status, bill_id, receipt_no, paid_on, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      id,
+      input.societyId,
+      unit,
+      money(input.amount),
+      method,
+      reference,
+      String(input.narration || ""),
+      status,
+      allocated.map((a) => a.bill_id).join(","),
+      allocated.map((a) => a.receipt_no).join(","),
+      paidOn,
+      (/* @__PURE__ */ new Date()).toISOString()
+    ]
+  );
+  return {
+    id,
+    unit,
+    amount: money(input.amount),
+    method,
+    reference,
+    narration: String(input.narration || ""),
+    status,
+    receipt_no: allocated.map((a) => a.receipt_no).join(","),
+    paid_on: paidOn,
+    allocated,
+    leftover: remaining
+  };
+}
+function parseStatement(text) {
+  const out = [];
+  for (const raw of String(text || "").split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line) continue;
+    if (/^(date|txn|s\.?no)/i.test(line)) continue;
+    const dateMatch = /(\d{1,2})[/-](\d{1,2})[/-](\d{4})|(\d{4})-(\d{2})-(\d{2})/.exec(line);
+    if (!dateMatch) continue;
+    const rest = line.replace(dateMatch[0], " ");
+    const withPaise = [...rest.matchAll(/(\d[\d,]*\.\d{1,2})\b/g)].map((m) => Number(m[1].replace(/,/g, ""))).filter((n) => Number.isFinite(n) && n > 0);
+    const plain = [...rest.matchAll(/\b(\d[\d,]{1,9})\b/g)].map((m) => Number(m[1].replace(/,/g, ""))).filter((n) => Number.isFinite(n) && n > 0 && n < 1e7);
+    const amount2 = withPaise.length > 0 ? withPaise[withPaise.length - 1] : plain.length > 0 ? Math.max(...plain) : 0;
+    if (!amount2) continue;
+    const paidOn = dateMatch[4] ? `${dateMatch[4]}-${dateMatch[5]}-${dateMatch[6]}` : `${dateMatch[3]}-${pad(Number(dateMatch[2]))}-${pad(Number(dateMatch[1]))}`;
+    const narration = rest.replace(/\d[\d,]*\.\d{1,2}/g, " ").replace(/\b\d{6,}\b/g, " ").replace(/[|;]+/g, " ").replace(/\s+/g, " ").trim();
+    out.push({ paid_on: paidOn, amount: money(amount2), narration });
+  }
+  return out;
+}
+async function importStatement(societyId, text) {
+  const lines = parseStatement(text);
+  const pending = await querySql(
+    `SELECT * FROM unit_bills WHERE society_id = ? AND LOWER(COALESCE(status, 'Pending')) <> 'paid'`,
+    [societyId]
+  );
+  const units = new Set(
+    (await querySql(`SELECT unit FROM residents WHERE society_id = ?`, [societyId])).map(
+      (r) => String(r.unit || "").toUpperCase()
+    )
+  );
+  const payments = [];
+  let matched = 0;
+  for (const line of lines) {
+    let unit = "";
+    let billId = "";
+    const exact = pending.filter((b) => money(Number(b.amount || 0)) === line.amount);
+    if (exact.length === 1) {
+      unit = String(exact[0].unit || "");
+      billId = String(exact[0].id);
+    } else {
+      const tokens = line.narration.toUpperCase().match(/[A-Z0-9]{1,6}[-/]?[A-Z0-9]{1,4}/g) || [];
+      for (const token2 of tokens) {
+        const cleaned = token2.replace(/[^A-Z0-9-]/g, "");
+        if (units.has(cleaned)) {
+          unit = cleaned;
+          break;
+        }
+      }
+      if (!unit && exact.length > 1) {
+        const hit = exact.find((b) => line.narration.toUpperCase().includes(String(b.unit || "").toUpperCase()));
+        if (hit) {
+          unit = String(hit.unit || "");
+          billId = String(hit.id);
+        }
+      }
+    }
+    const payment = await recordOfflinePayment({
+      societyId,
+      unit,
+      amount: line.amount,
+      method: "UPI",
+      reference: line.narration.slice(0, 60),
+      narration: line.narration,
+      paidOn: line.paid_on,
+      billId: billId || void 0
+    });
+    if (payment.allocated.length > 0) matched += 1;
+    payments.push(payment);
+  }
+  return { parsed: lines.length, matched, unmatched: payments.length - matched, payments };
+}
+async function unmatchedPayments(societyId) {
+  const rows = await querySql(
+    `SELECT * FROM offline_payments WHERE society_id = ? AND status = 'UNMATCHED' ORDER BY created_at DESC`,
+    [societyId]
+  );
+  return rows.map((r) => ({
+    id: String(r.id),
+    unit: String(r.unit || ""),
+    amount: Number(r.amount || 0),
+    method: String(r.method || ""),
+    reference: String(r.reference || ""),
+    narration: String(r.narration || ""),
+    status: String(r.status || ""),
+    receipt_no: String(r.receipt_no || ""),
+    paid_on: String(r.paid_on || ""),
+    allocated: [],
+    leftover: Number(r.amount || 0)
+  }));
+}
+async function matchUnmatched(societyId, paymentId, unit) {
+  const rows = await querySql(`SELECT * FROM offline_payments WHERE society_id = ? AND id = ? LIMIT 1`, [
+    societyId,
+    paymentId
+  ]);
+  const row = rows[0];
+  if (!row) return { matched: false, error: "payment not found" };
+  const target = String(unit || "").toUpperCase();
+  const amount2 = Number(row.amount || 0);
+  const bills = await pendingBillsOf(societyId, target);
+  const allocated = [];
+  let remaining = money(amount2);
+  for (const bill of bills) {
+    const billAmount = Number(bill.amount || 0);
+    if (billAmount > remaining + 1e-3) continue;
+    const settled = await settleBill(societyId, bill, String(row.method || "UPI"), String(row.reference || ""));
+    allocated.push(settled);
+    remaining = money(remaining - billAmount);
+    if (remaining <= 1e-3) break;
+  }
+  if (allocated.length === 0) return { matched: false, error: `no pending bill of ${target} fits this amount` };
+  await executeSql(
+    `UPDATE offline_payments SET status = 'MATCHED', unit = ?, bill_id = ?, receipt_no = ? WHERE id = ?`,
+    [target, allocated.map((a) => a.bill_id).join(","), allocated.map((a) => a.receipt_no).join(","), paymentId]
+  );
+  return {
+    matched: true,
+    payment: {
+      id: paymentId,
+      unit: target,
+      amount: amount2,
+      method: String(row.method || ""),
+      reference: String(row.reference || ""),
+      narration: String(row.narration || ""),
+      status: "MATCHED",
+      receipt_no: allocated.map((a) => a.receipt_no).join(","),
+      paid_on: String(row.paid_on || ""),
+      allocated,
+      leftover: remaining
+    }
+  };
+}
+async function importResidentsCsv(societyId, colonyCode, csv) {
+  const raw = String(csv || "").split(/\r?\n/).filter((l) => l.trim().length > 0);
+  const rows = [];
+  if (raw.length === 0) return { created: 0, skipped: 0, rows };
+  const split = (line) => {
+    const out = [];
+    let cur = "";
+    let quoted = false;
+    for (let i = 0; i < line.length; i += 1) {
+      const ch = line[i];
+      if (ch === '"') {
+        if (quoted && line[i + 1] === '"') {
+          cur += '"';
+          i += 1;
+        } else quoted = !quoted;
+      } else if ((ch === "," || ch === "	" || ch === ";") && !quoted) {
+        out.push(cur.trim());
+        cur = "";
+      } else cur += ch;
+    }
+    out.push(cur.trim());
+    return out;
+  };
+  const first = split(raw[0]).map((c) => c.toLowerCase());
+  const hasHeader = first.some((c) => ["unit", "flat", "name", "owner"].includes(c));
+  const order = hasHeader ? first : ["unit", "block", "name", "role", "phone", "email", "parking", "area"];
+  const body = hasHeader ? raw.slice(1) : raw;
+  for (const line of body) {
+    const cells = split(line);
+    const get = (key) => {
+      const idx = order.indexOf(key);
+      return idx >= 0 ? String(cells[idx] || "").trim() : "";
+    };
+    const unit = get("unit") || get("flat") || "";
+    const name = get("name") || get("owner") || "";
+    const roleRaw = (get("role") || "resident").toLowerCase();
+    const role = roleRaw.startsWith("guard") ? "guard" : "resident";
+    if (!unit || !name) {
+      rows.push({
+        unit,
+        block: get("block"),
+        name,
+        role,
+        phone: "",
+        email: "",
+        parking: "",
+        area: 0,
+        status: "skipped",
+        reason: "unit and name are required"
+      });
+      continue;
+    }
+    const exists = await querySql(
+      `SELECT id FROM residents WHERE society_id = ? AND UPPER(unit) = ? LIMIT 1`,
+      [societyId, unit.toUpperCase()]
+    );
+    if (exists[0]) {
+      rows.push({
+        unit,
+        block: get("block"),
+        name,
+        role,
+        phone: get("phone"),
+        email: get("email"),
+        parking: get("parking"),
+        area: Number(get("area") || 0),
+        status: "skipped",
+        reason: "flat already enrolled"
+      });
+      continue;
+    }
+    const residentId = `res_${import_crypto6.default.randomBytes(6).toString("hex")}`;
+    await executeSql(
+      `INSERT INTO residents (id, society_id, unit, block, owner_name, resident_type, phone, email, parking_slot, has_pets, status, area_sqft)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'active', ?)`,
+      [
+        residentId,
+        societyId,
+        unit.toUpperCase(),
+        get("block") || unit.replace(/[^A-Za-z]/g, "").slice(0, 2).toUpperCase() || "A",
+        name,
+        get("type") || "Owner",
+        get("phone"),
+        get("email"),
+        get("parking"),
+        Number(get("area") || 0)
+      ]
+    );
+    const credential = await issueCredential({
+      societyId,
+      colonyCode,
+      role,
+      subjectId: residentId,
+      unit: unit.toUpperCase(),
+      name,
+      phone: get("phone"),
+      issuedBy: "bulk-import"
+    });
+    rows.push({
+      unit: unit.toUpperCase(),
+      block: get("block"),
+      name,
+      role,
+      phone: get("phone"),
+      email: get("email"),
+      parking: get("parking"),
+      area: Number(get("area") || 0),
+      status: "created",
+      login_id: credential.login_id,
+      pin: credential.pin
+    });
+  }
+  return {
+    created: rows.filter((r) => r.status === "created").length,
+    skipped: rows.filter((r) => r.status === "skipped").length,
+    rows
+  };
+}
+async function logAdminAction(input) {
+  await executeSql(
+    `INSERT INTO admin_audit_log (id, society_id, actor, role, method, path, summary, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      `aud_${import_crypto6.default.randomBytes(6).toString("hex")}`,
+      input.societyId,
+      input.actor || "admin",
+      input.role || "admin",
+      input.method,
+      input.path,
+      (input.summary || "").slice(0, 300),
+      (/* @__PURE__ */ new Date()).toISOString()
+    ]
+  );
+}
+async function auditTrail(societyId, limit = 100) {
+  return querySql(
+    `SELECT * FROM admin_audit_log WHERE society_id = ? ORDER BY at DESC LIMIT ?`,
+    [societyId, Math.min(Math.max(limit, 1), 500)]
+  );
+}
+async function runBackup() {
+  const dump = await exportHostingerSqlDump();
+  const dir = import_path2.default.join(import_path2.default.dirname(DB_LOCATION), "backups");
+  import_fs2.default.mkdirSync(dir, { recursive: true });
+  const stamp = (/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-");
+  const file = import_path2.default.join(dir, `smartaisociety-${stamp}.sql`);
+  import_fs2.default.writeFileSync(file, dump, "utf8");
+  const tables = (dump.match(/CREATE TABLE/gi) || []).length;
+  const inserts = (dump.match(/INSERT INTO/gi) || []).length;
+  return { file: import_path2.default.basename(file), bytes: Buffer.byteLength(dump), tables, inserts, taken_at: (/* @__PURE__ */ new Date()).toISOString() };
+}
+async function verifyLatestBackup() {
+  const dir = import_path2.default.join(import_path2.default.dirname(DB_LOCATION), "backups");
+  if (!import_fs2.default.existsSync(dir)) return { file: "", bytes: 0, tables: 0, inserts: 0, societies: [], ok: false };
+  const files = import_fs2.default.readdirSync(dir).filter((f) => f.endsWith(".sql")).sort();
+  const latest = files[files.length - 1];
+  if (!latest) return { file: "", bytes: 0, tables: 0, inserts: 0, societies: [], ok: false };
+  const dump = import_fs2.default.readFileSync(import_path2.default.join(dir, latest), "utf8");
+  const tables = (dump.match(/CREATE TABLE/gi) || []).length;
+  const inserts = (dump.match(/INSERT INTO/gi) || []).length;
+  const societies = [...dump.matchAll(/INSERT INTO societies[^;]*?VALUES\s*\(([^)]*)\)/gi)].map((m) => (m[1].match(/'([^']+)'/g) || [])[1] || "").map((s) => s.replace(/'/g, "")).filter(Boolean).slice(0, 10);
+  return {
+    file: latest,
+    bytes: Buffer.byteLength(dump),
+    tables,
+    inserts,
+    societies,
+    ok: tables > 0 && inserts > 0
+  };
+}
+
 // src/server/guard.ts
 async function tableColumns2(table) {
   const rows = await querySql(`PRAGMA table_info(${table})`);
@@ -3224,7 +4099,7 @@ async function verifyGuardFace(societyId, guardId, capturedDataUrl) {
 }
 
 // src/server/devices.ts
-var import_crypto6 = __toESM(require("crypto"));
+var import_crypto7 = __toESM(require("crypto"));
 var import_net = __toESM(require("net"));
 var DEMO_SOCIETY_ID2 = "soc_nyc_indore";
 var F = (key, label, required = true, placeholder) => ({
@@ -3843,7 +4718,7 @@ function categoryLabel(category) {
   return CATEGORY_LABEL[category] || category;
 }
 function token() {
-  return import_crypto6.default.randomBytes(12).toString("hex");
+  return import_crypto7.default.randomBytes(12).toString("hex");
 }
 function nowIso() {
   return (/* @__PURE__ */ new Date()).toISOString().slice(0, 19).replace("T", " ");
@@ -3852,7 +4727,7 @@ async function logEvent(societyId, deviceId, kind, summary, payload) {
   await executeSql(
     `INSERT INTO iot_device_events (id, society_id, device_id, kind, summary, payload_json)
      VALUES (?, ?, ?, ?, ?, ?)`,
-    [`evt_${import_crypto6.default.randomBytes(8).toString("hex")}`, societyId, deviceId, kind, summary, JSON.stringify(payload ?? {})]
+    [`evt_${import_crypto7.default.randomBytes(8).toString("hex")}`, societyId, deviceId, kind, summary, JSON.stringify(payload ?? {})]
   );
 }
 async function listDevices(societyId) {
@@ -3992,7 +4867,7 @@ async function createDevice(societyId, input) {
   if (entry.transport !== "inbound" && !host && !input.endpoint_url) {
     throw new Error(`${entry.brand} ${entry.model} needs a host or endpoint to connect to`);
   }
-  const id = `dev_${import_crypto6.default.randomBytes(6).toString("hex")}`;
+  const id = `dev_${import_crypto7.default.randomBytes(6).toString("hex")}`;
   const ingest = token();
   const mode = String(input.mode || (societyId === DEMO_SOCIETY_ID2 ? "simulated" : "live"));
   const status = mode === "simulated" ? "ONLINE" : "PAIRING";
@@ -4346,7 +5221,7 @@ async function ingestDevicePayload(ingestToken, payload, sourceHint) {
          master_photo_url, match_score, status, verification_notes, verified_at, operator_type)
        VALUES (?, ?, ?, ?, ?, ?, ?, 'VERIFIED', ?, ?, 'BIOMETRIC_TERMINAL_PUSH')`,
       [
-        `bio_${import_crypto6.default.randomBytes(6).toString("hex")}`,
+        `bio_${import_crypto7.default.randomBytes(6).toString("hex")}`,
         societyId,
         String(body.user_id || body.employee_no || body.pin),
         String(body.name || body.guard_name || "Biometric punch"),
@@ -4410,7 +5285,7 @@ async function ensureDemoDevices() {
   for (const item of DEMO_DEVICES) {
     const entry = DEVICE_CATALOG.find((row) => row.catalogId === item.catalogId);
     if (!entry) continue;
-    const id = `dev_${import_crypto6.default.randomBytes(6).toString("hex")}`;
+    const id = `dev_${import_crypto7.default.randomBytes(6).toString("hex")}`;
     await executeSql(
       `INSERT INTO iot_devices (id, society_id, name, category, brand, model, catalog_id, protocol, transport,
         host, port, serial_number, location, zone, linked_entity, mode, status, ingest_token, firmware,
@@ -4475,7 +5350,7 @@ async function ensureColonyDevices() {
         latency_ms, last_seen)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'simulated', ?, ?, ?, ?, ?)`,
       [
-        `dev_${import_crypto6.default.randomBytes(6).toString("hex")}`,
+        `dev_${import_crypto7.default.randomBytes(6).toString("hex")}`,
         PALM_GREENS_SOCIETY_ID,
         item.name,
         entry.category,
@@ -4521,6 +5396,33 @@ app.use("/api", (req, res, next) => {
   next();
 });
 app.use("/api", colonyRoleGate);
+app.use("/api", async (req, res, next) => {
+  const method = String(req.method || "").toUpperCase();
+  if (["POST", "PUT", "PATCH", "DELETE"].includes(method) && !String(req.path || "").startsWith("/auth")) {
+    res.on("finish", () => {
+      void (async () => {
+        try {
+          if (res.statusCode >= 400) return;
+          const role = await roleOf(req);
+          if (role !== "admin") return;
+          const claim = await claimOf(req);
+          const body = req.body && typeof req.body === "object" ? req.body : {};
+          const summary = Object.keys(body).filter((k) => !/pin|password|token|secret|photo|image|csv|text/i.test(k)).slice(0, 8).map((k) => `${k}=${String(body[k]).slice(0, 40)}`).join(" ");
+          await logAdminAction({
+            societyId: societyOf(req),
+            actor: String(claim?.unit || "admin"),
+            role,
+            method,
+            path: String(req.originalUrl || req.path || ""),
+            summary
+          });
+        } catch {
+        }
+      })();
+    });
+  }
+  next();
+});
 async function residentUnit(req) {
   const claim = await claimOf(req);
   if (!claim) return { restricted: true, unit: "", bindNeeded: true };
@@ -4549,6 +5451,7 @@ async function initDatabase() {
     await ensureAccessLayer();
     await ensureGuardLayer();
     await ensurePaymentLayer();
+    await ensureBooksLayer();
     console.log("[smartaisociety] Database ready (colony + device fabric + issued IDs active)");
   } catch (err) {
     console.error("[smartaisociety] Database init failed, starting in degraded mode:", err);
@@ -5067,8 +5970,8 @@ app.post("/api/society-panel/enroll", async (req, res) => {
 });
 app.get("/api/society-panel/storage", async (_req, res) => {
   try {
-    const fs3 = await import("fs");
-    const stats = fs3.statSync(DB_LOCATION);
+    const fs4 = await import("fs");
+    const stats = fs4.statSync(DB_LOCATION);
     res.json({
       ledger_path: DB_LOCATION,
       size_bytes: stats.size,
@@ -5340,6 +6243,205 @@ app.post("/api/society-panel/bills", async (req, res) => {
       reference: String(req.body.reference || "")
     });
     res.json({ success: true, id: out.id });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+app.get("/api/books/settings", async (req, res) => {
+  try {
+    res.json(await billingSettings(societyOf(req)));
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+app.put("/api/books/settings", async (req, res) => {
+  try {
+    const societyId = societyOf(req);
+    const next = await saveBillingSettings(societyId, req.body || {});
+    await logAdminAction({
+      societyId,
+      method: "PUT",
+      path: "/api/books/settings",
+      summary: `billing settings: rate ${next.rate_per_sqft}/sqft, fixed ${next.fixed_maintenance}, late fee ${next.late_fee_percent}% after ${next.grace_days}d`
+    });
+    res.json({ success: true, settings: next });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+app.get("/api/books/preview", async (req, res) => {
+  try {
+    const period = String(req.query.period || periodOf());
+    res.json(await billingPreview(societyOf(req), period));
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+app.post("/api/books/run", async (req, res) => {
+  try {
+    const societyId = societyOf(req);
+    const period = String(req.body?.period || periodOf());
+    if (!/^\d{4}-\d{2}$/.test(period)) return res.status(400).json({ error: "period must be YYYY-MM" });
+    const out = await runBilling(societyId, period);
+    await logAdminAction({
+      societyId,
+      method: "POST",
+      path: "/api/books/run",
+      summary: `maintenance run ${period}: ${out.created} bills, Rs ${out.total_billed}, ${out.skipped} already there`
+    });
+    res.json({ success: true, ...out });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+app.post("/api/books/late-fees", async (req, res) => {
+  try {
+    const societyId = societyOf(req);
+    const out = await applyLateFees(societyId, req.body?.as_of ? String(req.body.as_of) : void 0);
+    await logAdminAction({
+      societyId,
+      method: "POST",
+      path: "/api/books/late-fees",
+      summary: `late fees applied to ${out.applied} flats, Rs ${out.total_fee} at ${out.percent}% after ${out.grace_days}d`
+    });
+    res.json({ success: true, ...out });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+app.get("/api/books/ledger", async (req, res) => {
+  try {
+    const unit = String(req.query.unit || "").trim();
+    if (!unit) return res.status(400).json({ error: "unit is required" });
+    res.json(await flatLedger(societyOf(req), unit));
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+app.get("/api/books/report", async (req, res) => {
+  try {
+    const period = req.query.period ? String(req.query.period) : void 0;
+    res.json(await collectionReport(societyOf(req), period));
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+app.get("/api/books/dues.csv", async (req, res) => {
+  try {
+    const csv = await duesCsv(societyOf(req));
+    res.setHeader("Content-Type", "text/csv; charset=utf-8");
+    res.setHeader("Content-Disposition", 'attachment; filename="smartaisociety-dues.csv"');
+    res.send(csv);
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+app.post("/api/books/offline-payment", async (req, res) => {
+  try {
+    const societyId = societyOf(req);
+    const unit = String(req.body?.unit || "").trim();
+    const amount2 = Number(req.body?.amount || 0);
+    if (!(amount2 > 0)) return res.status(400).json({ error: "a positive amount is required" });
+    if (!unit && !req.body?.bill_id) return res.status(400).json({ error: "unit or bill_id is required" });
+    const out = await recordOfflinePayment({
+      societyId,
+      unit,
+      amount: amount2,
+      method: String(req.body?.method || "Cash"),
+      reference: String(req.body?.reference || ""),
+      narration: String(req.body?.note || req.body?.narration || ""),
+      paidOn: req.body?.paid_on ? String(req.body.paid_on) : void 0,
+      billId: req.body?.bill_id ? String(req.body.bill_id) : void 0
+    });
+    await logAdminAction({
+      societyId,
+      method: "POST",
+      path: "/api/books/offline-payment",
+      summary: `${out.method} Rs ${out.amount} for ${out.unit || "unassigned"}: ${out.allocated.length} bill(s) settled, Rs ${out.leftover} left`
+    });
+    res.json({ success: true, ...out });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+app.post("/api/books/statement", async (req, res) => {
+  try {
+    const societyId = societyOf(req);
+    const text = String(req.body?.text || req.body?.csv || "");
+    if (!text.trim()) return res.status(400).json({ error: "paste the statement lines first" });
+    const out = await importStatement(societyId, text);
+    await logAdminAction({
+      societyId,
+      method: "POST",
+      path: "/api/books/statement",
+      summary: `statement import: ${out.parsed} lines, ${out.matched} matched, ${out.unmatched} unmatched`
+    });
+    res.json({ success: true, ...out });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+app.get("/api/books/unmatched", async (req, res) => {
+  try {
+    res.json(await unmatchedPayments(societyOf(req)));
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+app.post("/api/books/unmatched/:id/match", async (req, res) => {
+  try {
+    const societyId = societyOf(req);
+    const unit = String(req.body?.unit || "").trim();
+    if (!unit) return res.status(400).json({ error: "unit is required" });
+    const out = await matchUnmatched(societyId, String(req.params.id), unit);
+    if (!out.matched) return res.status(400).json({ error: out.error || "could not match" });
+    await logAdminAction({
+      societyId,
+      method: "POST",
+      path: "/api/books/unmatched/match",
+      summary: `matched Rs ${out.payment?.amount} to ${unit}`
+    });
+    res.json({ success: true, ...out });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+app.post("/api/books/import-residents", async (req, res) => {
+  try {
+    const societyId = societyOf(req);
+    const csv = String(req.body?.csv || req.body?.text || "");
+    if (!csv.trim()) return res.status(400).json({ error: "paste the CSV first" });
+    const rows = await querySql(`SELECT colony_code, subdomain FROM societies WHERE id = ? LIMIT 1`, [societyId]);
+    const colonyCode = String(rows[0]?.colony_code || rows[0]?.subdomain || "SOCIETY").toUpperCase();
+    const out = await importResidentsCsv(societyId, colonyCode, csv);
+    await logAdminAction({
+      societyId,
+      method: "POST",
+      path: "/api/books/import-residents",
+      summary: `bulk enrolment: ${out.created} created, ${out.skipped} skipped`
+    });
+    res.json({ success: true, colony_code: colonyCode, ...out });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+app.get("/api/books/audit", async (req, res) => {
+  try {
+    res.json(await auditTrail(societyOf(req), Number(req.query.limit || 100)));
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+app.post("/api/books/backup", async (_req, res) => {
+  try {
+    res.json({ success: true, backup: await runBackup() });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+app.get("/api/books/backup/verify", async (_req, res) => {
+  try {
+    res.json(await verifyLatestBackup());
   } catch (err) {
     res.status(500).json({ error: String(err) });
   }
@@ -7762,19 +8864,19 @@ app.post("/api/sql/query", async (req, res) => {
     res.status(400).json({ error: String(err) });
   }
 });
-var distDir = import_path2.default.resolve(APP_DIR, "dist");
-var distIndex = import_path2.default.join(distDir, "index.html");
+var distDir = import_path3.default.resolve(APP_DIR, "dist");
+var distIndex = import_path3.default.join(distDir, "index.html");
 var isProduction = process.env.NODE_ENV === "production";
-if (import_fs2.default.existsSync(distIndex)) {
+if (import_fs3.default.existsSync(distIndex)) {
   const flutterCandidates = [
-    import_path2.default.resolve(APP_DIR, "flutter_app", "web_build"),
-    import_path2.default.join(distDir, "app")
+    import_path3.default.resolve(APP_DIR, "flutter_app", "web_build"),
+    import_path3.default.join(distDir, "app")
   ];
-  const flutterAppDir = flutterCandidates.find((dir) => import_fs2.default.existsSync(import_path2.default.join(dir, "index.html")));
+  const flutterAppDir = flutterCandidates.find((dir) => import_fs3.default.existsSync(import_path3.default.join(dir, "index.html")));
   if (flutterAppDir) {
     app.use("/app", import_express.default.static(flutterAppDir, { index: "index.html" }));
     app.get(["/app", "/app/*"], (_req, res) => {
-      res.sendFile(import_path2.default.join(flutterAppDir, "index.html"));
+      res.sendFile(import_path3.default.join(flutterAppDir, "index.html"));
     });
     console.log("[smartaisociety] Serving Flutter all-in-one app from " + flutterAppDir);
   }

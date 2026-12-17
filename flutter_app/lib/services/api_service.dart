@@ -404,6 +404,63 @@ class Api {
   static Future<Map<String, dynamic>> bills({String unit = ''}) async =>
       asMap(await get('/api/bills${unit.isEmpty ? '' : '?unit=${Uri.encodeComponent(unit)}'}'));
 
+  /* ---------------------------------------------------------------------
+     The society's books: billing run, late fee, ledger, desk money, matching.
+     OWNER 17 Dec: "thik hai ye sb features add kro".
+     --------------------------------------------------------------------- */
+
+  static Future<Map<String, dynamic>> booksSettings() async => asMap(await get('/api/books/settings'));
+
+  static Future<Map<String, dynamic>> booksSaveSettings(Map<String, dynamic> body) async =>
+      asMap(await put('/api/books/settings', body));
+
+  static Future<Map<String, dynamic>> booksPreview(String period) async =>
+      asMap(await get('/api/books/preview?period=${Uri.encodeComponent(period)}'));
+
+  static Future<Map<String, dynamic>> booksRun(String period) async =>
+      asMap(await post('/api/books/run', {'period': period}));
+
+  static Future<Map<String, dynamic>> booksLateFees(String asOf) async =>
+      asMap(await post('/api/books/late-fees', {'as_of': asOf}));
+
+  static Future<Map<String, dynamic>> booksReport(String period) async =>
+      asMap(await get('/api/books/report${period.isEmpty ? '' : '?period=${Uri.encodeComponent(period)}'}'));
+
+  static Future<Map<String, dynamic>> booksLedger(String unit) async =>
+      asMap(await get('/api/books/ledger?unit=${Uri.encodeComponent(unit)}'));
+
+  static Future<List<dynamic>> booksUnmatched() async => asList(await get('/api/books/unmatched'));
+
+  static Future<Map<String, dynamic>> booksMatch(String id, String unit) async =>
+      asMap(await post('/api/books/unmatched/$id/match', {'unit': unit}));
+
+  static Future<Map<String, dynamic>> booksOfflinePayment({
+    required String unit,
+    required double amount,
+    String method = 'Cash',
+    String reference = '',
+    String note = '',
+  }) async =>
+      asMap(await post('/api/books/offline-payment', {
+        'unit': unit,
+        'amount': amount,
+        'method': method,
+        'reference': reference,
+        'note': note,
+      }));
+
+  static Future<Map<String, dynamic>> booksStatement(String text) async =>
+      asMap(await post('/api/books/statement', {'text': text}));
+
+  static Future<Map<String, dynamic>> booksImportResidents(String csv) async =>
+      asMap(await post('/api/books/import-residents', {'csv': csv}));
+
+  static Future<List<dynamic>> booksAudit() async => asList(await get('/api/books/audit?limit=20'));
+
+  static Future<Map<String, dynamic>> booksBackup() async => asMap(await post('/api/books/backup'));
+
+  static Future<Map<String, dynamic>> booksBackupVerify() async => asMap(await get('/api/books/backup/verify'));
+
   /// Marks the bill paid and mints the numbered receipt in the same call.
   static Future<Map<String, dynamic>> payBill(String id, {String method = 'UPI', String paymentRef = ''}) async =>
       asMap(await post('/api/bills/pay', {'id': id, 'method': method, 'payment_ref': paymentRef}));
