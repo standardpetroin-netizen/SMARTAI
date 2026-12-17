@@ -447,7 +447,15 @@ class _ReceiptsCardState extends State<_ReceiptsCard> {
                         ),
                         Text(compactMoney(numOf(receipt, 'amount', 0)),
                             style: AppText.monoStyle.copyWith(fontSize: 12, fontWeight: FontWeight.w800)),
-                        const SizedBox(width: 6),
+                        const SizedBox(width: 4),
+                        InkWell(
+                          onTap: () => downloadInvoice(context, receiptNo: s(receipt, 'receipt_no')),
+                          borderRadius: BorderRadius.circular(8),
+                          child: const Padding(
+                            padding: EdgeInsets.all(4),
+                            child: Icon(Icons.download_rounded, size: 16, color: AppColors.cyan),
+                          ),
+                        ),
                         const Icon(Icons.chevron_right_rounded, size: 16, color: AppColors.muted),
                       ],
                     ),

@@ -256,15 +256,15 @@ export const ServicesPricing: React.FC<ServicesPricingProps> = ({
                 <p className="text-sm text-slate-600 mt-2 leading-relaxed">
                   The committee adds its own bank account and UPI id once. A resident taps the bill, scans
                   the society QR with any UPI app, and the paid invoice with a receipt number is generated
-                  in that same second, in the app and on the website. Money reaches the society account
-                  directly, never through us.
+                  in that same second, in the app and on the website, ready to download as a PDF. Money
+                  reaches the society account directly, never through us.
                 </p>
               </div>
               <div className="flex items-center gap-2 rounded-2xl border border-slate-200 bg-white px-4 py-3">
                 <ReceiptText className="w-5 h-5 text-emerald-600" />
                 <div>
                   <p className="text-[10px] font-black uppercase tracking-wider text-slate-500">On every payment</p>
-                  <p className="text-sm font-black text-slate-900">Numbered receipt, instantly</p>
+                  <p className="text-sm font-black text-slate-900">Numbered receipt, PDF download</p>
                 </div>
               </div>
             </div>

@@ -36,6 +36,7 @@ import {
 } from './src/server/incidents.js';
 import { readColonyToken, roleOf, denyControl, normalizeRole, claimOf, issueColonyToken } from './src/server/authority.js';
 import { colonyRoleGate, surfacesFor } from './src/server/permissions.js';
+import { invoicePdfForBill, invoicePdf } from './src/server/invoice.js';
 import {
   ensurePaymentLayer,
   paymentAccountOf,
@@ -996,6 +997,75 @@ app.get('/api/bills/:id/receipt', async (req: Request, res: Response) => {
       return res.status(403).json({ error: 'NOT_YOUR_RECEIPT' });
     }
     res.json(receipt);
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+/**
+ * The downloadable invoice. A resident gets their own flat's receipt only; the admin can pull
+ * any. The token can also ride in the query string so a plain link works in a browser.
+ */
+app.get('/api/bills/:id/invoice.pdf', async (req: Request, res: Response) => {
+  try {
+    const societyId = societyOf(req);
+    const billId = decodeURIComponent(String(req.params.id));
+    let receipt = await receiptForBill(societyId, billId);
+    if (!receipt) {
+      // A paid bill from the utility ledger may predate the receipt table. Mint the paid
+      // invoice on demand so every paid bill is downloadable, not just the newest ones.
+      const scope = await residentUnit(req);
+      const unit = scope.restricted ? scope.unit : String(req.query.unit || '').toUpperCase();
+      const bills = unit ? await billsForUnit(societyId, unit) : [];
+      const bill = bills.find((b) => b.id === billId);
+      if (!bill || String(bill.status) !== 'Paid') {
+        return res.status(404).json({ error: 'NO_RECEIPT', message: 'This bill has not been paid yet.' });
+      }
+      receipt = await mintReceipt({
+        societyId,
+        billId: bill.id,
+        billType: bill.bill_type,
+        unit,
+        residentName: String(bill.resident_name || ''),
+        provider: String(bill.provider || ''),
+        reference: String(bill.reference || ''),
+        amount: Number(bill.amount || 0),
+        method: 'UPI',
+        paymentRef: '',
+        transactionId: '',
+      });
+    }
+    const claim = await claimOf(req);
+    if (claim && claim.role === 'resident' && receipt.unit.toUpperCase() !== claim.unit.toUpperCase()) {
+      return res.status(403).json({ error: 'NOT_YOUR_RECEIPT' });
+    }
+    const pdf = await invoicePdfForBill(societyId, billId);
+    if (!pdf) return res.status(404).json({ error: 'NO_RECEIPT' });
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${receipt.receipt_no}.pdf"`);
+    res.setHeader('Cache-Control', 'no-store');
+    return res.send(pdf);
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.get('/api/receipts/:receiptNo/invoice.pdf', async (req: Request, res: Response) => {
+  try {
+    const societyId = societyOf(req);
+    const wanted = decodeURIComponent(String(req.params.receiptNo));
+    const scope = await residentUnit(req);
+    if (scope.restricted && scope.bindNeeded) return res.status(403).json(BIND_REQUIRED);
+    const list = scope.restricted
+      ? await receiptsForUnit(societyId, scope.unit)
+      : await receiptsForSociety(societyId, 500);
+    const receipt = list.find((r) => r.receipt_no.toUpperCase() === wanted.toUpperCase());
+    if (!receipt) return res.status(404).json({ error: 'NO_RECEIPT' });
+    const pdf = await invoicePdf(receipt);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="${receipt.receipt_no}.pdf"`);
+    res.setHeader('Cache-Control', 'no-store');
+    return res.send(pdf);
   } catch (err: unknown) {
     res.status(500).json({ error: String(err) });
   }

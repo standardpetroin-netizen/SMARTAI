@@ -38,6 +38,23 @@ const billColors = <String, Color>{
 IconData billIcon(String type) => billIcons[type] ?? Icons.receipt_long_rounded;
 Color billColor(String type) => billColors[type] ?? AppColors.cyan;
 
+/// Downloads the paid invoice as a PDF. On the web the browser saves it, on Android
+/// the system downloader takes over, so the same link works everywhere.
+Future<void> downloadInvoice(BuildContext context, {String receiptNo = '', String billId = ''}) async {
+  final url = Api.invoiceUrl(receiptNo: receiptNo, billId: billId);
+  try {
+    final opened = await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+    if (!opened) {
+      await Clipboard.setData(ClipboardData(text: url));
+      if (context.mounted) toastWarn(context, 'Could not open the downloader. Invoice link copied.');
+      return;
+    }
+    if (context.mounted) toastOk(context, 'Invoice PDF is downloading.');
+  } catch (err) {
+    if (context.mounted) toastErr(context, 'Download failed: $err');
+  }
+}
+
 /// Four stops of one payment, drawn as icons joined by arrows.
 class PaymentFlowDiagram extends StatelessWidget {
   const PaymentFlowDiagram({super.key, this.compact = false});
@@ -446,8 +463,20 @@ Future<void> showReceiptSheet(BuildContext context, Map<String, dynamic> receipt
         const PaymentFlowDiagram(compact: true),
         const SizedBox(height: 14),
         AppButton(
+          label: 'Download invoice (PDF)',
+          icon: Icons.download_rounded,
+          expand: true,
+          onPressed: () => downloadInvoice(
+            context,
+            receiptNo: s(receipt, 'receipt_no'),
+            billId: s(receipt, 'bill_id'),
+          ),
+        ),
+        const SizedBox(height: 8),
+        GhostButton(
           label: 'Copy receipt number',
           icon: Icons.copy_rounded,
+          dense: true,
           expand: true,
           onPressed: () async {
             await Clipboard.setData(ClipboardData(text: s(receipt, 'receipt_no')));

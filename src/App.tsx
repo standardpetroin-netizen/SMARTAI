@@ -27,7 +27,7 @@ import { DemoRequestModal } from './components/DemoRequestModal';
 import { PrioritySubscriptionModal } from './components/PrioritySubscriptionModal';
 import { SubscriptionRequiredGate } from './components/SubscriptionRequiredGate';
 import { GlobalToast } from './components/GlobalToast';
-import { AnimatedFlyingDrones } from './components/AnimatedFlyingDrones';
+import { CctvTamperDroneScene } from './components/CctvTamperDroneScene';
 
 function MainAppShell() {
   const { 
@@ -53,9 +53,6 @@ function MainAppShell() {
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-800 font-sans selection:bg-blue-600 selection:text-white antialiased flex flex-col">
-      {/* 4 to 5 Continuous Animated Flying Drones across the Homepage */}
-      {activeView === 'marketing' && <AnimatedFlyingDrones />}
-
       {/* 1. Main Navigation Header (Top viewport bar removed per user request) */}
       {activeView === 'marketing' ? (
         <>
@@ -72,7 +69,10 @@ function MainAppShell() {
               onOpenLeadModal={() => setIsLeadModalOpen(true)}
             />
 
-            {/* 2. Four Connected Live Society Apps Showcase (Resident, Gate, Water IoT, Super-Admin) */}
+            {/* 2. Tamper replay: thief covers the CCTV, the drone tracks him and the alarm goes off */}
+            <CctvTamperDroneScene />
+
+            {/* 3. Four Connected Live Society Apps Showcase (Resident, Gate, Water IoT, Super-Admin) */}
             <InteractiveAppsSection />
 
             {/* 3. Mobile App Download & Install Section */}

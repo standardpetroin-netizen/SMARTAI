@@ -19,6 +19,7 @@ import {
   Clock,
   ShieldCheck,
   Send,
+  Download,
   Wrench,
   Check,
   LogOut
@@ -180,6 +181,32 @@ export const ResidentDashboard: React.FC = () => {
 
   const activeSecurityAlert = securityAlerts.find(a => a.status === 'ACTIVE' && (a.alertType === 'FORCED_ENTRY' || a.alertType === 'INTRUDER_UNAUTHORIZED'));
   const unitVisitorPasses = visitorInvites.filter(iv => iv.unit === currentUnit);
+
+  /**
+   * OWNER 17 Dec: "invoices download v ho sake". Fetches the real PDF from the server and
+   * saves it; if that particular demo invoice was never recorded as paid, the print dialog
+   * still gives the resident a PDF instead of a dead link.
+   */
+  const downloadInvoicePdf = async () => {
+    if (!selectedInvoiceForReceipt) return;
+    const invoice = selectedInvoiceForReceipt;
+    const billId = `${invoice.id}:maintenance`;
+    const url = `/api/bills/${encodeURIComponent(billId)}/invoice.pdf?unit=${encodeURIComponent(invoice.unit)}&society_id=${encodeURIComponent(societyConfig.id)}`;
+    try {
+      const res = await fetch(url);
+      if (!res.ok) throw new Error('not paid');
+      const blob = await res.blob();
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(blob);
+      link.download = `${invoice.id}-invoice.pdf`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(link.href);
+    } catch {
+      window.print();
+    }
+  };
 
   return (
     <div className="max-w-4xl mx-auto px-4 py-6 space-y-6 font-sans">
@@ -1236,6 +1263,12 @@ export const ResidentDashboard: React.FC = () => {
 
             {/* Action Bar */}
             <div className="mt-6 flex justify-end gap-3 border-t border-slate-200 pt-4">
+              <button
+                onClick={downloadInvoicePdf}
+                className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs rounded-xl transition-colors flex items-center gap-1.5 cursor-pointer"
+              >
+                <Download className="w-4 h-4" /> Download invoice (PDF)
+              </button>
               <button
                 onClick={() => window.print()}
                 className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold text-xs rounded-xl transition-colors flex items-center gap-1.5 cursor-pointer"

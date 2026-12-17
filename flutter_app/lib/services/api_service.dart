@@ -24,6 +24,20 @@ class ApiConfig {
   static Uri uri(String path) => Uri.parse('$base$path');
 }
 
+/// A downloadable link that carries the session, so a browser tab or the
+/// system downloader can fetch the invoice without custom headers.
+String scopedDownloadUrl(String path) {
+  final colony = ColonySession.colony.value;
+  final token = ColonySession.token;
+  final query = <String, String>{
+    if (colony != null && colony.id.isNotEmpty) 'society_id': colony.id,
+    if (token.isNotEmpty) 'colony_token': token,
+  };
+  final separator = path.contains('?') ? '&' : '?';
+  final suffix = query.entries.map((e) => '${e.key}=${Uri.encodeComponent(e.value)}').join('&');
+  return '${ApiConfig.base}$path$separator$suffix';
+}
+
 class ApiException implements Exception {
   ApiException(this.message, {this.status});
   final String message;
@@ -408,6 +422,11 @@ class Api {
 
   static Future<Map<String, dynamic>> receiptFor(String id) async =>
       asMap(await get('/api/bills/${Uri.encodeComponent(id)}/receipt'));
+
+  /// The invoice PDF link for a receipt number (or a bill id when the receipt is not known).
+  static String invoiceUrl({String receiptNo = '', String billId = ''}) => receiptNo.isNotEmpty
+      ? scopedDownloadUrl('/api/receipts/${Uri.encodeComponent(receiptNo)}/invoice.pdf')
+      : scopedDownloadUrl('/api/bills/${Uri.encodeComponent(billId)}/invoice.pdf');
 
   static Future<Map<String, dynamic>> createBill({
     required String unit,
