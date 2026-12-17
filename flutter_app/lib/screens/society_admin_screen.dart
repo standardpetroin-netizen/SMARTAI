@@ -4,6 +4,7 @@ import '../services/api_service.dart';
 import '../l10n/l10n.dart';
 import '../theme.dart';
 import '../widgets/kit.dart';
+import 'admin/access_tab.dart';
 import 'admin/branding_tab.dart';
 import 'admin/drone_tab.dart';
 import 'admin/dues_tab.dart';
@@ -94,6 +95,7 @@ class _SocietyAdminScreenState extends State<SocietyAdminScreen> {
     'Water',
     'CCTV',
     'Drone',
+    'Access',
     'brand.title',
   ];
 
@@ -192,6 +194,8 @@ class _SocietyAdminScreenState extends State<SocietyAdminScreen> {
                 case 9:
                   return DroneAdminTab(data: data, onChanged: _refresh);
                 case 10:
+                  return AccessTab(onChanged: _refreshAsync);
+                case 11:
                   return BrandingTab(society: data.society, onChanged: _refreshAsync);
                 default:
                   return OverviewTab(data: data, onChanged: _refresh, onOpenTab: (i) => setState(() => _tab = i));

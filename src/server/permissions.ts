@@ -29,6 +29,7 @@ const PUBLIC_PREFIXES = [
   'auth/',
   'colonies/lookup',
   'colonies/unlock',
+  'colony/login',
   'societies',
 ];
 
@@ -57,6 +58,11 @@ const RESIDENT: Record<string, Rule> = {
   notifications: { methods: ['GET', 'POST'] },
   residents: { methods: ['GET'] },
   guards: { methods: [] },
+  // OWNER 17 Dec: "resident aur guard ke paas sirf uska video aayega live feed ka aur alarm hoga" -
+  // the live feed is a read, the control stays with the admin.
+  cctv: { methods: ['GET'] },
+  bills: { methods: ['GET', 'POST'] },
+  'bill-types': { methods: ['GET'] },
 };
 
 /**
@@ -78,6 +84,7 @@ const GUARD: Record<string, Rule> = {
   residents: { methods: ['GET'] },
   guards: { methods: ['GET'] },
   'facility-bookings': { methods: ['GET'] },
+  'bill-types': { methods: ['GET'] },
 };
 
 const ROLE_TABLE: Record<Exclude<ColonyRole, 'admin'>, Record<string, Rule>> = {

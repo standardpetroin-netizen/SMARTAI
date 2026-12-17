@@ -24,6 +24,11 @@ class _ColonyGateScreenState extends State<ColonyGateScreen> {
   final _accessFocus = FocusNode();
 
   bool _stepTwo = false;
+  /// OWNER 17 Dec: "usme question poocha jaayega are you admin, agar haan bolega tho admin code jo
+  /// mila tha uss se login ho jaayega". Yes -> admin code. No -> the ID the society issued.
+  bool _isAdmin = true;
+  final _idController = TextEditingController();
+  final _pinController = TextEditingController();
   String _role = 'admin';
   bool _busy = false;
   String? _error;
@@ -49,10 +54,8 @@ class _ColonyGateScreenState extends State<ColonyGateScreen> {
     // console, a resident link opens the resident portal, and only the admin asks for the
     // society access code.
     final roleParam = (params['role'] ?? params['as'] ?? '').toLowerCase();
-    if (roleParam == 'guard' || roleParam == 'security') {
-      _role = 'guard';
-    } else if (roleParam == 'resident' || roleParam == 'viewer' || roleParam == 'owner' || roleParam == 'tenant') {
-      _role = 'resident';
+    if (roleParam == 'guard' || roleParam == 'security' || roleParam == 'resident' || roleParam == 'viewer' || roleParam == 'owner' || roleParam == 'tenant') {
+      _isAdmin = false;
     }
 
     final codeParam = (params['code'] ?? '').trim();
@@ -112,7 +115,7 @@ class _ColonyGateScreenState extends State<ColonyGateScreen> {
 
   Future<void> _unlock() async {
     final access = _accessController.text.trim();
-    if (_role == 'admin' && access.isEmpty) {
+    if (access.isEmpty) {
       setState(() => _error = 'gate.err_code_empty'.tr);
       return;
     }
@@ -121,11 +124,11 @@ class _ColonyGateScreenState extends State<ColonyGateScreen> {
       _error = null;
     });
     try {
-      final result = await Api.unlockColony(_codeController.text.trim(), access, role: _role);
+      final result = await Api.unlockColony(_codeController.text.trim(), access, role: 'admin');
       final profile = asMap(result['profile']);
       final society = asMap(profile['society']);
       final info = ColonyInfo.fromSociety(society);
-      await ColonySession.save(info, '${result['token'] ?? ''}', userRole: '${result['role'] ?? _role}');
+      await ColonySession.save(info, '${result['token'] ?? ''}', userRole: 'admin');
       if (!mounted) return;
       setState(() => _busy = false);
       // OWNER 17 Dec: "resident ke paas resident ka hota hai" - a resident token has to say
@@ -206,6 +209,43 @@ class _ColonyGateScreenState extends State<ColonyGateScreen> {
     );
     unitCtrl.dispose();
     phoneCtrl.dispose();
+  }
+
+  /// Sign in with the ID the society issued and its PIN. The role and the flat come back from
+  /// the server, so a guard cannot open a resident door and a resident cannot open the gate.
+  Future<void> _loginWithId() async {
+    final id = _idController.text.trim().toUpperCase();
+    final pin = _pinController.text.trim();
+    if (id.isEmpty || pin.isEmpty) {
+      setState(() => _error = 'gate.err_id_empty'.tr);
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final result = await Api.colonyLogin(_codeController.text.trim(), id, pin);
+      final profile = asMap(result['profile']);
+      final society = asMap(profile['society']);
+      final info = ColonyInfo.fromSociety(society);
+      await ColonySession.save(
+        info,
+        '${result['token'] ?? ''}',
+        userRole: '${result['role'] ?? 'resident'}',
+        flat: '${result['unit'] ?? ''}'.toUpperCase(),
+        name: '${result['name'] ?? ''}',
+        id: '${result['login_id'] ?? id}',
+      );
+      if (!mounted) return;
+      setState(() => _busy = false);
+      widget.onUnlocked();
+    } on ApiException catch (err) {
+      setState(() {
+        _busy = false;
+        _error = err.status == 401 ? 'gate.err_id_wrong'.tr : err.message;
+      });
+    }
   }
 
   void _useColony(String code) {
@@ -429,43 +469,33 @@ class _ColonyGateScreenState extends State<ColonyGateScreen> {
           children: [
             Expanded(
               child: _RoleTile(
-                selected: _role == 'admin',
+                selected: _isAdmin,
                 icon: Icons.admin_panel_settings_rounded,
-                title: 'gate.role_admin'.tr,
+                title: 'gate.ask_admin_yes'.tr,
                 subtitle: 'gate.role_admin_sub'.tr,
-                onTap: _busy ? null : () => setState(() => _role = 'admin'),
+                onTap: _busy ? null : () => setState(() { _isAdmin = true; _error = null; }),
               ),
             ),
-            const SizedBox(width: 8),
+            const SizedBox(width: 10),
             Expanded(
               child: _RoleTile(
-                selected: _role == 'guard',
-                icon: Icons.shield_rounded,
-                title: 'gate.role_guard'.tr,
-                subtitle: 'gate.role_guard_sub'.tr,
-                onTap: _busy ? null : () => setState(() => _role = 'guard'),
-              ),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: _RoleTile(
-                selected: _role == 'resident',
-                icon: Icons.apartment_rounded,
-                title: 'gate.role_resident'.tr,
-                subtitle: 'gate.role_resident_sub'.tr,
-                onTap: _busy ? null : () => setState(() => _role = 'resident'),
+                selected: !_isAdmin,
+                icon: Icons.badge_rounded,
+                title: 'gate.ask_admin_no'.tr,
+                subtitle: 'gate.ask_admin_no_sub'.tr,
+                onTap: _busy ? null : () => setState(() { _isAdmin = false; _error = null; }),
               ),
             ),
           ],
         ),
         const SizedBox(height: 24),
         Text(
-          _role == 'admin' ? 'gate.access_heading'.tr : 'gate.join_heading'.tr,
+          _isAdmin ? 'gate.access_heading'.tr : 'gate.id_heading'.tr,
           style: AppText.h1.copyWith(fontSize: 25),
         ),
         const SizedBox(height: 8),
         Text(
-          _role == 'admin' ? 'gate.access_sub'.tr : 'gate.join_sub'.tr,
+          _isAdmin ? 'gate.access_sub'.tr : 'gate.id_sub'.tr,
           style: AppText.bodyStyle.copyWith(color: AppColors.muted),
         ),
         const SizedBox(height: 20),
@@ -474,7 +504,7 @@ class _ColonyGateScreenState extends State<ColonyGateScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              if (_role == 'admin') ...[
+              if (_isAdmin) ...[
               Text('gate.access_title'.tr, style: AppText.kicker.copyWith(fontSize: 9.5)),
               const SizedBox(height: 10),
               TextField(
@@ -500,11 +530,46 @@ class _ColonyGateScreenState extends State<ColonyGateScreen> {
                   focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(13), borderSide: const BorderSide(color: AppColors.cyan, width: 1.4)),
                 ),
               ),
-              ] else
-                Text(
-                  'Aap ${name} ke saare results, live feeds, alarms aur notifications dekh payenge. Hardware control sirf society admin ke paas hai.',
-                  style: AppText.bodySmall.copyWith(fontSize: 12, height: 1.5, color: AppColors.muted),
+              ] else ...[
+                // The ID the admin issued at enrolment. The server reads the role from it.
+                TextField(
+                  controller: _idController,
+                  textCapitalization: TextCapitalization.characters,
+                  style: AppText.monoStyle.copyWith(fontSize: 16, letterSpacing: 2, color: AppColors.text, fontWeight: FontWeight.w600),
+                  decoration: InputDecoration(
+                    hintText: 'NYC-B101-4821',
+                    prefixIcon: const Icon(Icons.badge_rounded, size: 18, color: AppColors.cyan),
+                    filled: true,
+                    fillColor: const Color(0xFF0A1120),
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 16),
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(13), borderSide: const BorderSide(color: AppColors.line)),
+                    enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(13), borderSide: const BorderSide(color: AppColors.line)),
+                    focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(13), borderSide: const BorderSide(color: AppColors.cyan, width: 1.4)),
+                  ),
                 ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: _pinController,
+                  obscureText: true,
+                  keyboardType: TextInputType.number,
+                  textInputAction: TextInputAction.go,
+                  onSubmitted: (_) => _loginWithId(),
+                  style: AppText.monoStyle.copyWith(fontSize: 16, letterSpacing: 6, color: AppColors.text, fontWeight: FontWeight.w600),
+                  inputFormatters: [FilteringTextInputFormatter.digitsOnly, LengthLimitingTextInputFormatter(6)],
+                  decoration: InputDecoration(
+                    hintText: '••••',
+                    prefixIcon: const Icon(Icons.password_rounded, size: 18, color: AppColors.cyan),
+                    filled: true,
+                    fillColor: const Color(0xFF0A1120),
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 16),
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(13), borderSide: const BorderSide(color: AppColors.line)),
+                    enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(13), borderSide: const BorderSide(color: AppColors.line)),
+                    focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(13), borderSide: const BorderSide(color: AppColors.cyan, width: 1.4)),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Text('gate.id_note'.tr, style: AppText.bodySmall.copyWith(fontSize: 11.5, height: 1.5, color: AppColors.muted)),
+              ],
               if (isDemo) ...[
                 const SizedBox(height: 10),
                 Row(
@@ -521,10 +586,10 @@ class _ColonyGateScreenState extends State<ColonyGateScreen> {
               ],
               const SizedBox(height: 16),
               AppButton(
-                label: _role == 'admin' ? 'gate.unlock'.tr : 'gate.join_btn'.tr,
+                label: _isAdmin ? 'gate.unlock'.tr : 'gate.id_login'.tr,
                 icon: Icons.lock_open_rounded,
                 busy: _busy,
-                onPressed: _busy ? null : _unlock,
+                onPressed: _busy ? null : (_isAdmin ? _unlock : _loginWithId),
               ),
             ],
           ),

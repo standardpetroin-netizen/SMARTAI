@@ -1552,4 +1552,58 @@ const kDict = <String, Map<String, String>>{
     'hi': 'अलर्ट',
     'ur': 'الرٹس',
   },
+  'gate.ask_admin_yes': {
+    'en': 'Yes, I am admin',
+    'hinglish': 'Haan, mai admin hoon',
+    'hi': 'हाँ, मैं एडमिन हूँ',
+    'ur': 'ہاں، میں ایڈمن ہوں',
+  },
+  'gate.ask_admin_no': {
+    'en': 'No, I have an ID',
+    'hinglish': 'Nahi, mere paas ID hai',
+    'hi': 'नहीं, मेरे पास आईडी है',
+    'ur': 'نہیں، میرے پاس آئی ڈی ہے',
+  },
+  'gate.ask_admin_no_sub': {
+    'en': 'Guard or resident ID',
+    'hinglish': 'Guard ya resident ID',
+    'hi': 'गार्ड या रेसिडेंट आईडी',
+    'ur': 'گارڈ یا ریزیڈنٹ آئی ڈی',
+  },
+  'gate.id_heading': {
+    'en': 'Society ID',
+    'hinglish': 'Society ID',
+    'hi': 'सोसाइटी आईडी',
+    'ur': 'سوسائٹی آئی ڈی',
+  },
+  'gate.id_sub': {
+    'en': 'The ID and PIN your society admin issued to you.',
+    'hinglish': 'Wo ID aur PIN jo aapke society admin ne diya hai.',
+    'hi': 'वह आईडी और पिन जो आपके सोसाइटी एडमिन ने दिया है।',
+    'ur': 'وہ آئی ڈی اور پن جو آپ کی سوسائٹی ایڈمن نے دیا ہے۔',
+  },
+  'gate.id_note': {
+    'en': 'Your admin enrols you with your room number, photo and ID proof, then gives you this ID. Guards open the gate console, residents open their own flat.',
+    'hinglish': 'Admin aapka room number, photo aur ID proof le kar ye ID deta hai. Guard ko gate console milta hai, resident ko apni flat.',
+    'hi': 'एडमिन आपका रूम नंबर, फोटो और आईडी प्रूफ लेकर यह आईडी देता है।',
+    'ur': 'ایڈمن آپ کا روم نمبر، فوٹو اور آئی ڈی پروف لے کر یہ آئی ڈی دیتا ہے۔',
+  },
+  'gate.id_login': {
+    'en': 'Sign in with ID',
+    'hinglish': 'ID se login',
+    'hi': 'आईडी से लॉगिन',
+    'ur': 'آئی ڈی سے لاگ ان',
+  },
+  'gate.err_id_empty': {
+    'en': 'Enter your ID and PIN.',
+    'hinglish': 'ID aur PIN daaliye.',
+    'hi': 'आईडी और पिन डालिए।',
+    'ur': 'آئی ڈی اور پن ڈالیں۔',
+  },
+  'gate.err_id_wrong': {
+    'en': 'That ID and PIN do not match. Ask your admin to reissue the PIN.',
+    'hinglish': 'ID aur PIN match nahi hue. Admin se PIN dobara mangaiye.',
+    'hi': 'आईडी और पिन मेल नहीं खाए। एडमिन से पिन दोबारा माँगिए।',
+    'ur': 'آئی ڈی اور پن میل نہیں کھائے۔',
+  },
 };

@@ -36,6 +36,17 @@ import {
 import { readColonyToken, roleOf, denyControl, normalizeRole, claimOf, issueColonyToken } from './src/server/authority.js';
 import { colonyRoleGate, surfacesFor } from './src/server/permissions.js';
 import {
+  ensureAccessLayer,
+  loginWithIssuedId,
+  tokenForLogin,
+  issueCredential,
+  reissuePin,
+  billsForUnit,
+  payBill,
+  createUnitBill,
+  BILL_TYPES,
+} from './src/server/access.js';
+import {
   ensureDeviceLayer,
   ensureDemoDevices,
   ensureColonyDevices,
@@ -65,6 +76,8 @@ const PORT = process.env.PORT || 3000;
 // A colony logo travels as an inline image, so the JSON limit is generous for
 // that one route and tight everywhere else.
 app.use('/api/colony/branding', express.json({ limit: '2mb' }));
+// An enrolment carries the person's photo and ID proof inline, so this one route gets room.
+app.use('/api/society-panel/enroll', express.json({ limit: '6mb' }));
 app.use(express.json());
 
 // The colony ledger is live data: never let a browser or proxy serve a cached
@@ -124,7 +137,8 @@ async function initDatabase(): Promise<void> {
     await ensureDemoDevices();
     await ensureColonyDevices();
     await ensureIncidentLayer();
-    console.log('[smartaisociety] Database ready (colony + device fabric active)');
+    await ensureAccessLayer();
+    console.log('[smartaisociety] Database ready (colony + device fabric + issued IDs active)');
   } catch (err) {
     console.error('[smartaisociety] Database init failed, starting in degraded mode:', err);
   }
@@ -614,6 +628,234 @@ app.post('/api/residents/bind', async (req: Request, res: Response) => {
     const accessCode = String(societies[0]?.access_code || '');
     const token = issueColonyToken(societyId, 'resident', accessCode, unit);
     res.json({ success: true, token, role: 'resident', unit, resident_name: String(row.owner_name || '') });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+/**
+ * OWNER 17 Dec, the flow he described: after the society code the app asks "are you admin?".
+ * Yes -> the admin code (POST /api/colonies/unlock with role=admin). No -> the ID the admin
+ * issued at enrolment plus its PIN, which is this route.
+ */
+app.post('/api/colony/login', async (req: Request, res: Response) => {
+  try {
+    const code = String(req.body.colony_code || req.body.code || '').trim();
+    const loginId = String(req.body.login_id || req.body.id || '').trim();
+    const pin = String(req.body.pin || '').trim();
+    if (!code) return res.status(400).json({ error: 'colony_code is required' });
+    const colony = await lookupColony(code);
+    if (!colony) return res.status(404).json({ error: 'COLONY_NOT_FOUND' });
+    const result = await loginWithIssuedId(String(colony.id), loginId, pin);
+    if (!result.ok || !result.role) {
+      const messages: Record<string, string> = {
+        ID_AND_PIN_REQUIRED: 'Enter the ID the society issued you and its 4-digit PIN.',
+        ID_NOT_FOUND: 'No such ID in this society. Ask your admin to enrol you again.',
+        PIN_WRONG: 'That PIN does not match this ID.',
+        ID_SUSPENDED: 'This ID has been suspended by the admin.',
+      };
+      return res.status(401).json({ error: result.error, message: messages[result.error || ''] || 'Could not sign in.' });
+    }
+    const token = tokenForLogin(String(colony.id), String(colony.access_code || ''), result.role, result.unit || '');
+    const profile = await colonyProfile(String(colony.id));
+    res.json({
+      success: true,
+      token,
+      role: result.role,
+      unit: result.unit || '',
+      name: result.name || '',
+      login_id: result.credential?.login_id || loginId,
+      photo_url: result.credential?.photo_url || '',
+      permissions: {
+        controlDevices: false,
+        controlDrone: false,
+        viewAlarms: true,
+        receiveNotifications: true,
+        gateConsole: result.role === 'guard',
+        residentPortal: result.role === 'resident',
+        treasury: false,
+        siteConsole: false,
+        liveFeed: true,
+        surfaces: surfacesFor(result.role),
+      },
+      profile,
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+/* --------------------------- enrolment (admin) --------------------------- */
+
+/**
+ * OWNER 17 Dec: "ye admin ab guard enrollment, resident enrolment krega unka room number, photo,
+ * id proof le kr uske baad unko id dega ussi id se wo resident or guard login kr paayega."
+ */
+app.post('/api/society-panel/enroll', async (req: Request, res: Response) => {
+  try {
+    const societyId = societyOf(req);
+    const role = String(req.body.role || '').toLowerCase() === 'guard' ? 'guard' : 'resident';
+    const name = String(req.body.name || req.body.owner_name || '').trim();
+    const phone = String(req.body.phone || '').replace(/\D/g, '').slice(-10);
+    const photo = String(req.body.photo || req.body.photo_url || '').trim();
+    const idProof = String(req.body.id_proof || req.body.id_proof_url || '').trim();
+    if (!name) return res.status(400).json({ error: 'name is required' });
+    const societies = await querySql(`SELECT colony_code FROM societies WHERE id = ? LIMIT 1`, [societyId]);
+    const colonyCode = String(societies[0]?.colony_code || 'COL');
+
+    let subjectId = '';
+    let unit = '';
+    if (role === 'resident') {
+      unit = String(req.body.unit || req.body.room || '').trim().toUpperCase();
+      if (!unit) return res.status(400).json({ error: 'room number is required for a resident' });
+      const existing = await querySql(
+        `SELECT id FROM residents WHERE society_id = ? AND UPPER(unit) = ? LIMIT 1`,
+        [societyId, unit]
+      );
+      if (existing[0]) {
+        subjectId = String(existing[0].id);
+        await executeSql(
+          `UPDATE residents SET owner_name = ?, phone = ?, status = 'active' WHERE id = ?`,
+          [name, phone, subjectId]
+        );
+      } else {
+        subjectId = `res_${unit.toLowerCase().replace(/[^a-z0-9]/g, '_')}_${Date.now()}`;
+        await executeSql(
+          `INSERT INTO residents (id, society_id, unit, block, owner_name, resident_type, phone, email, status)
+           VALUES (?, ?, ?, ?, ?, 'Owner', ?, '', 'active')`,
+          [subjectId, societyId, unit, String(req.body.block || 'Tower A'), name, phone]
+        );
+      }
+    } else {
+      const gate = String(req.body.gate || req.body.assigned_gate || 'Gate 01');
+      subjectId = `guard_${Date.now().toString(36)}`;
+      await executeSql(
+        `INSERT INTO guard_duty_profiles (id, society_id, name, badge_number, phone, assigned_gate, is_online, master_photo_url)
+         VALUES (?, ?, ?, ?, ?, ?, 0, ?)`,
+        [subjectId, societyId, name, `GRD-${String(Date.now()).slice(-5)}`, phone, gate, photo || null]
+      );
+    }
+
+    const issued = await issueCredential({
+      societyId,
+      colonyCode,
+      role: role as any,
+      subjectId,
+      unit,
+      name,
+      phone,
+      photoUrl: photo,
+      idProofUrl: idProof,
+      issuedBy: String((req as any).adminName || 'admin'),
+    });
+    res.json({
+      success: true,
+      role,
+      subject_id: subjectId,
+      unit,
+      name,
+      login_id: issued.login_id,
+      pin: issued.pin,
+      credential_id: issued.id,
+      note: 'Give these two to the person. The PIN is shown once and can be reissued by the admin.',
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.get('/api/society-panel/credentials', async (req: Request, res: Response) => {
+  try {
+    const societyId = societyOf(req);
+    const role = String(req.query.role || '').toLowerCase();
+    const rows = role
+      ? await querySql(
+          `SELECT id, role, unit, name, phone, login_id, status, issued_at, photo_url, id_proof_url FROM colony_credentials WHERE society_id = ? AND role = ? ORDER BY issued_at DESC`,
+          [societyId, role]
+        )
+      : await querySql(
+          `SELECT id, role, unit, name, phone, login_id, status, issued_at, photo_url, id_proof_url FROM colony_credentials WHERE society_id = ? ORDER BY issued_at DESC`,
+          [societyId]
+        );
+    res.json(rows);
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/society-panel/credentials/:id/reissue', async (req: Request, res: Response) => {
+  try {
+    const out = await reissuePin(societyOf(req), String(req.params.id));
+    if (!out) return res.status(404).json({ error: 'CREDENTIAL_NOT_FOUND' });
+    res.json({ success: true, login_id: out.login_id, pin: out.pin });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+/* ------------------------------- unit bills ------------------------------ */
+
+app.get('/api/bill-types', (_req: Request, res: Response) => {
+  res.json(Object.entries(BILL_TYPES).map(([type, label]) => ({ type, label })));
+});
+
+/**
+ * OWNER 17 Dec: "resident housing tax, gas bill, electricity bill, water bill, maintenance,
+ * fastag, challan tk apne app se bhar paayenge" - one list per flat, all kinds, one pay button.
+ */
+app.get('/api/bills', async (req: Request, res: Response) => {
+  try {
+    const scope = await residentUnit(req);
+    if (scope.bindNeeded) return res.status(403).json(BIND_REQUIRED);
+    const unit = scope.restricted ? scope.unit : String(req.query.unit || '').toUpperCase();
+    if (!unit) return res.status(400).json({ error: 'unit is required' });
+    const bills = await billsForUnit(societyOf(req), unit);
+    res.json({ unit, bills });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/bills/pay', async (req: Request, res: Response) => {
+  try {
+    const scope = await residentUnit(req);
+    if (scope.bindNeeded) return res.status(403).json(BIND_REQUIRED);
+    const id = String(req.body.id || req.body.bill_id || '').trim();
+    const method = String(req.body.method || 'UPI').slice(0, 24);
+    if (!id) return res.status(400).json({ error: 'id is required' });
+    const bills = scope.restricted ? await billsForUnit(societyOf(req), scope.unit) : null;
+    if (bills && !bills.some((b) => b.id === id)) {
+      // A resident can only pay a bill that belongs to their own flat.
+      return res.status(403).json({ error: 'NOT_YOUR_BILL', message: 'This bill does not belong to your flat.' });
+    }
+    const out = await payBill(societyOf(req), id, method);
+    if (!out.ok) return res.status(404).json({ error: out.error || 'BILL_NOT_FOUND' });
+    res.json({ success: true, transaction_id: out.transactionId, receipt_hash: out.receiptHash });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/society-panel/bills', async (req: Request, res: Response) => {
+  try {
+    const billType = String(req.body.bill_type || req.body.type || '').toLowerCase();
+    if (!BILL_TYPES[billType]) {
+      return res.status(400).json({ error: 'unknown bill_type', available: Object.keys(BILL_TYPES) });
+    }
+    const unit = String(req.body.unit || '').toUpperCase();
+    const amount = Number(req.body.amount || 0);
+    if (!unit || !(amount > 0)) return res.status(400).json({ error: 'unit and a positive amount are required' });
+    const out = await createUnitBill({
+      societyId: societyOf(req),
+      unit,
+      residentName: String(req.body.resident_name || ''),
+      billType,
+      amount,
+      dueDate: String(req.body.due_date || ''),
+      provider: String(req.body.provider || ''),
+      reference: String(req.body.reference || ''),
+    });
+    res.json({ success: true, id: out.id });
   } catch (err: unknown) {
     res.status(500).json({ error: String(err) });
   }

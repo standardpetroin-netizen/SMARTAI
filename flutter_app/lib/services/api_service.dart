@@ -328,6 +328,67 @@ class Api {
         'role': role,
       }));
 
+  /// OWNER 17 Dec, the flow: after the society code the app asks "are you admin?". A guard and a
+  /// resident sign in with the ID the admin issued at enrolment plus its PIN; the server decides
+  /// the role from that ID, so the app cannot pick a wider door than the person was given.
+  static Future<Map<String, dynamic>> colonyLogin(String colonyCode, String loginId, String pin) async =>
+      asMap(await post('/api/colony/login', {'colony_code': colonyCode, 'login_id': loginId, 'pin': pin}));
+
+  /// Admin only: enrol a resident or a guard with room number, photo and ID proof, and get back
+  /// the unique ID and PIN to hand over.
+  static Future<Map<String, dynamic>> enrollPerson({
+    required String role,
+    required String name,
+    String phone = '',
+    String unit = '',
+    String block = '',
+    String gate = '',
+    String photo = '',
+    String idProof = '',
+  }) async =>
+      asMap(await post('/api/society-panel/enroll', {
+        'role': role,
+        'name': name,
+        'phone': phone,
+        'unit': unit,
+        'block': block,
+        'gate': gate,
+        'photo': photo,
+        'id_proof': idProof,
+      }));
+
+  static Future<List<dynamic>> credentials({String role = ''}) async =>
+      asList(await get('/api/society-panel/credentials${role.isEmpty ? '' : '?role=$role'}'));
+
+  static Future<Map<String, dynamic>> reissuePin(String credentialId) async =>
+      asMap(await post('/api/society-panel/credentials/$credentialId/reissue', {}));
+
+  /// Every bill of this flat: maintenance, electricity, water, gas, housing tax, FASTag, challan.
+  static Future<Map<String, dynamic>> bills({String unit = ''}) async =>
+      asMap(await get('/api/bills${unit.isEmpty ? '' : '?unit=${Uri.encodeComponent(unit)}'}'));
+
+  static Future<Map<String, dynamic>> payBill(String id, {String method = 'UPI'}) async =>
+      asMap(await post('/api/bills/pay', {'id': id, 'method': method}));
+
+  static Future<Map<String, dynamic>> createBill({
+    required String unit,
+    required String billType,
+    required num amount,
+    String dueDate = '',
+    String provider = '',
+    String reference = '',
+    String residentName = '',
+  }) async =>
+      asMap(await post('/api/society-panel/bills', {
+        'unit': unit,
+        'bill_type': billType,
+        'amount': amount,
+        'due_date': dueDate,
+        'provider': provider,
+        'reference': reference,
+        'resident_name': residentName,
+      }));
+
   /// OWNER 17 Dec: links this device to the resident's own flat. The society's own
   /// record must match the flat and the phone, and the token that comes back is scoped
   /// to that flat, so the portal cannot read the whole colony's dues.

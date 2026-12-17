@@ -2068,6 +2068,7 @@ var PUBLIC_PREFIXES = [
   "auth/",
   "colonies/lookup",
   "colonies/unlock",
+  "colony/login",
   "societies"
 ];
 var RESIDENT = {
@@ -2082,7 +2083,12 @@ var RESIDENT = {
   "security/alerts": { methods: ["GET"] },
   notifications: { methods: ["GET", "POST"] },
   residents: { methods: ["GET"] },
-  guards: { methods: [] }
+  guards: { methods: [] },
+  // OWNER 17 Dec: "resident aur guard ke paas sirf uska video aayega live feed ka aur alarm hoga" -
+  // the live feed is a read, the control stays with the admin.
+  cctv: { methods: ["GET"] },
+  bills: { methods: ["GET", "POST"] },
+  "bill-types": { methods: ["GET"] }
 };
 var GUARD = {
   guard: { methods: ["GET", "POST", "PUT"] },
@@ -2097,7 +2103,8 @@ var GUARD = {
   notifications: { methods: ["GET", "POST"] },
   residents: { methods: ["GET"] },
   guards: { methods: ["GET"] },
-  "facility-bookings": { methods: ["GET"] }
+  "facility-bookings": { methods: ["GET"] },
+  "bill-types": { methods: ["GET"] }
 };
 var ROLE_TABLE = {
   resident: RESIDENT,
@@ -2164,8 +2171,221 @@ async function colonyRoleGate(req, res, next) {
   }
 }
 
-// src/server/devices.ts
+// src/server/access.ts
 var import_crypto4 = __toESM(require("crypto"));
+function hashCode(societyId, loginId, pin) {
+  return import_crypto4.default.createHash("sha256").update(`${societyId}:${loginId}:${pin}:${process.env.COLONY_TOKEN_SECRET || "smartaisociety-colony-ledger-v1"}`).digest("hex").slice(0, 40);
+}
+async function ensureAccessLayer() {
+  await executeSql(`
+    CREATE TABLE IF NOT EXISTS colony_credentials (
+      id TEXT PRIMARY KEY,
+      society_id TEXT NOT NULL,
+      role TEXT NOT NULL,
+      subject_id TEXT NOT NULL,
+      unit TEXT DEFAULT '',
+      name TEXT NOT NULL,
+      phone TEXT DEFAULT '',
+      login_id TEXT NOT NULL,
+      pin_hash TEXT NOT NULL,
+      photo_url TEXT,
+      id_proof_url TEXT,
+      status TEXT DEFAULT 'active',
+      issued_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      issued_by TEXT
+    )
+  `);
+  await executeSql(`CREATE UNIQUE INDEX IF NOT EXISTS idx_colony_credentials_login ON colony_credentials (society_id, login_id)`);
+  await executeSql(`
+    CREATE TABLE IF NOT EXISTS unit_bills (
+      id TEXT PRIMARY KEY,
+      society_id TEXT NOT NULL,
+      unit TEXT NOT NULL,
+      resident_name TEXT,
+      bill_type TEXT NOT NULL,
+      provider TEXT,
+      reference TEXT,
+      amount REAL NOT NULL,
+      due_date TEXT,
+      status TEXT DEFAULT 'Pending',
+      paid_at TEXT,
+      payment_method TEXT,
+      transaction_id TEXT,
+      receipt_hash TEXT,
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    )
+  `);
+}
+var BILL_TYPES = {
+  maintenance: "Maintenance",
+  electricity: "Electricity",
+  water: "Water",
+  gas: "Gas",
+  housing_tax: "Housing tax",
+  fastag: "FASTag",
+  challan: "Traffic challan"
+};
+function randomDigits(n) {
+  let out = "";
+  while (out.length < n) out += String(import_crypto4.default.randomInt(0, 10));
+  return out;
+}
+function makeLoginId(role, colonyCode, unit) {
+  const code = String(colonyCode || "COL").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 4) || "COL";
+  const tag = role === "guard" ? "GRD" : String(unit || "RES").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 6) || "RES";
+  return `${code}-${tag}-${randomDigits(4)}`;
+}
+async function issueCredential(input) {
+  const pin = randomDigits(4);
+  const loginId = input.existingId || makeLoginId(input.role, input.colonyCode, input.unit || "");
+  const id = `cred_${import_crypto4.default.randomBytes(8).toString("hex")}`;
+  await executeSql(
+    `INSERT INTO colony_credentials (id, society_id, role, subject_id, unit, name, phone, login_id, pin_hash, photo_url, id_proof_url, status, issued_by)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)`,
+    [
+      id,
+      input.societyId,
+      input.role,
+      input.subjectId,
+      input.unit || "",
+      input.name,
+      input.phone || "",
+      loginId,
+      hashCode(input.societyId, loginId, pin),
+      input.photoUrl || null,
+      input.idProofUrl || null,
+      input.issuedBy || "admin"
+    ]
+  );
+  return { id, login_id: loginId, pin, role: input.role, unit: input.unit || "", name: input.name };
+}
+async function reissuePin(societyId, credentialId) {
+  const rows = await querySql(`SELECT * FROM colony_credentials WHERE society_id = ? AND id = ? LIMIT 1`, [societyId, credentialId]);
+  const row = rows[0];
+  if (!row) return null;
+  const pin = randomDigits(4);
+  await executeSql(`UPDATE colony_credentials SET pin_hash = ?, status = 'active' WHERE id = ?`, [
+    hashCode(societyId, row.login_id, pin),
+    credentialId
+  ]);
+  return { login_id: row.login_id, pin };
+}
+async function loginWithIssuedId(colonyId, loginId, pin) {
+  const wanted = String(loginId || "").trim().toUpperCase();
+  const given = String(pin || "").trim();
+  if (!wanted || given.length < 4) return { ok: false, error: "ID_AND_PIN_REQUIRED" };
+  const rows = await querySql(
+    `SELECT * FROM colony_credentials WHERE society_id = ? AND UPPER(login_id) = ? LIMIT 1`,
+    [colonyId, wanted]
+  );
+  const row = rows[0];
+  if (!row) return { ok: false, error: "ID_NOT_FOUND" };
+  if (String(row.status || "") !== "active") return { ok: false, error: "ID_SUSPENDED" };
+  if (hashCode(colonyId, row.login_id, given) !== row.pin_hash) return { ok: false, error: "PIN_WRONG" };
+  const role = row.role === "guard" ? "guard" : "resident";
+  return { ok: true, role, unit: row.unit || "", name: row.name, subjectId: row.subject_id, credential: row };
+}
+function tokenForLogin(societyId, accessCode, role, unit) {
+  return issueColonyToken(societyId, role, accessCode, role === "resident" ? unit : "");
+}
+async function billsForUnit(societyId, unit) {
+  const invoices = await querySql(
+    `SELECT * FROM utility_invoices WHERE society_id = ? AND UPPER(unit) = ? ORDER BY due_date DESC`,
+    [societyId, String(unit || "").toUpperCase()]
+  );
+  const out = [];
+  for (const inv of invoices) {
+    const parts = [
+      ["maintenance", Number(inv.society_maintenance_amount || 0)],
+      ["electricity", Number(inv.electricity_dg_amount || 0)],
+      ["water", Number(inv.water_utility_amount || 0)]
+    ];
+    for (const [type, amount] of parts) {
+      if (amount <= 0) continue;
+      out.push({
+        id: `${inv.id}:${type}`,
+        bill_type: type,
+        label: BILL_TYPES[type] || type,
+        amount,
+        due_date: String(inv.due_date || ""),
+        status: String(inv.status || "Pending"),
+        source: "utility",
+        reference: String(inv.billing_period || ""),
+        paid_at: inv.paid_at ? String(inv.paid_at) : void 0
+      });
+    }
+  }
+  const bills = await querySql(
+    `SELECT * FROM unit_bills WHERE society_id = ? AND UPPER(unit) = ? ORDER BY due_date DESC`,
+    [societyId, String(unit || "").toUpperCase()]
+  );
+  for (const b of bills) {
+    out.push({
+      id: String(b.id),
+      bill_type: String(b.bill_type || "other"),
+      label: BILL_TYPES[String(b.bill_type)] || String(b.bill_type || "Bill"),
+      amount: Number(b.amount || 0),
+      due_date: String(b.due_date || ""),
+      status: String(b.status || "Pending"),
+      source: "unit",
+      reference: String(b.reference || ""),
+      provider: String(b.provider || ""),
+      paid_at: b.paid_at ? String(b.paid_at) : void 0
+    });
+  }
+  return out.sort((a, b) => {
+    if (a.status !== b.status) return a.status === "Pending" ? -1 : 1;
+    return String(a.due_date).localeCompare(String(b.due_date));
+  });
+}
+async function payBill(societyId, id, method) {
+  const txId = `TXN${Date.now().toString(36).toUpperCase()}`;
+  const receiptHash = import_crypto4.default.createHash("sha256").update(`${societyId}:${id}:${txId}`).digest("hex").slice(0, 24);
+  const now = (/* @__PURE__ */ new Date()).toISOString();
+  if (id.includes(":")) {
+    const [invoiceId, type] = id.split(":");
+    const column = type === "electricity" ? "electricity_dg_amount" : type === "water" ? "water_utility_amount" : "society_maintenance_amount";
+    const rows2 = await querySql(`SELECT * FROM utility_invoices WHERE society_id = ? AND id = ? LIMIT 1`, [societyId, invoiceId]);
+    const inv = rows2[0];
+    if (!inv) return { ok: false, error: "BILL_NOT_FOUND" };
+    const amount = Number(inv[column] || 0);
+    const remaining = Math.max(0, Number(inv.total_amount || 0) - amount);
+    await executeSql(
+      `UPDATE utility_invoices SET ${column} = 0, total_amount = ?, status = ?, paid_at = ?, payment_method = ?, transaction_id = ?, receipt_hash = ? WHERE id = ?`,
+      [remaining, remaining <= 0 ? "Paid" : "Partially Paid", now, method, txId, receiptHash, invoiceId]
+    );
+    return { ok: true, transactionId: txId, receiptHash };
+  }
+  const rows = await querySql(`SELECT * FROM unit_bills WHERE society_id = ? AND id = ? LIMIT 1`, [societyId, id]);
+  if (!rows[0]) return { ok: false, error: "BILL_NOT_FOUND" };
+  await executeSql(
+    `UPDATE unit_bills SET status = 'Paid', paid_at = ?, payment_method = ?, transaction_id = ?, receipt_hash = ? WHERE id = ?`,
+    [now, method, txId, receiptHash, id]
+  );
+  return { ok: true, transactionId: txId, receiptHash };
+}
+async function createUnitBill(input) {
+  const id = `bill_${import_crypto4.default.randomBytes(6).toString("hex")}`;
+  await executeSql(
+    `INSERT INTO unit_bills (id, society_id, unit, resident_name, bill_type, provider, reference, amount, due_date, status)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending')`,
+    [
+      id,
+      input.societyId,
+      String(input.unit || "").toUpperCase(),
+      input.residentName || "",
+      input.billType,
+      input.provider || "",
+      input.reference || "",
+      input.amount,
+      input.dueDate || ""
+    ]
+  );
+  return { id };
+}
+
+// src/server/devices.ts
+var import_crypto5 = __toESM(require("crypto"));
 var import_net = __toESM(require("net"));
 var DEMO_SOCIETY_ID2 = "soc_nyc_indore";
 var F = (key, label, required = true, placeholder) => ({
@@ -2784,7 +3004,7 @@ function categoryLabel(category) {
   return CATEGORY_LABEL[category] || category;
 }
 function token() {
-  return import_crypto4.default.randomBytes(12).toString("hex");
+  return import_crypto5.default.randomBytes(12).toString("hex");
 }
 function nowIso() {
   return (/* @__PURE__ */ new Date()).toISOString().slice(0, 19).replace("T", " ");
@@ -2793,7 +3013,7 @@ async function logEvent(societyId, deviceId, kind, summary, payload) {
   await executeSql(
     `INSERT INTO iot_device_events (id, society_id, device_id, kind, summary, payload_json)
      VALUES (?, ?, ?, ?, ?, ?)`,
-    [`evt_${import_crypto4.default.randomBytes(8).toString("hex")}`, societyId, deviceId, kind, summary, JSON.stringify(payload ?? {})]
+    [`evt_${import_crypto5.default.randomBytes(8).toString("hex")}`, societyId, deviceId, kind, summary, JSON.stringify(payload ?? {})]
   );
 }
 async function listDevices(societyId) {
@@ -2933,7 +3153,7 @@ async function createDevice(societyId, input) {
   if (entry.transport !== "inbound" && !host && !input.endpoint_url) {
     throw new Error(`${entry.brand} ${entry.model} needs a host or endpoint to connect to`);
   }
-  const id = `dev_${import_crypto4.default.randomBytes(6).toString("hex")}`;
+  const id = `dev_${import_crypto5.default.randomBytes(6).toString("hex")}`;
   const ingest = token();
   const mode = String(input.mode || (societyId === DEMO_SOCIETY_ID2 ? "simulated" : "live"));
   const status = mode === "simulated" ? "ONLINE" : "PAIRING";
@@ -3287,7 +3507,7 @@ async function ingestDevicePayload(ingestToken, payload, sourceHint) {
          master_photo_url, match_score, status, verification_notes, verified_at, operator_type)
        VALUES (?, ?, ?, ?, ?, ?, ?, 'VERIFIED', ?, ?, 'BIOMETRIC_TERMINAL_PUSH')`,
       [
-        `bio_${import_crypto4.default.randomBytes(6).toString("hex")}`,
+        `bio_${import_crypto5.default.randomBytes(6).toString("hex")}`,
         societyId,
         String(body.user_id || body.employee_no || body.pin),
         String(body.name || body.guard_name || "Biometric punch"),
@@ -3351,7 +3571,7 @@ async function ensureDemoDevices() {
   for (const item of DEMO_DEVICES) {
     const entry = DEVICE_CATALOG.find((row) => row.catalogId === item.catalogId);
     if (!entry) continue;
-    const id = `dev_${import_crypto4.default.randomBytes(6).toString("hex")}`;
+    const id = `dev_${import_crypto5.default.randomBytes(6).toString("hex")}`;
     await executeSql(
       `INSERT INTO iot_devices (id, society_id, name, category, brand, model, catalog_id, protocol, transport,
         host, port, serial_number, location, zone, linked_entity, mode, status, ingest_token, firmware,
@@ -3416,7 +3636,7 @@ async function ensureColonyDevices() {
         latency_ms, last_seen)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'simulated', ?, ?, ?, ?, ?)`,
       [
-        `dev_${import_crypto4.default.randomBytes(6).toString("hex")}`,
+        `dev_${import_crypto5.default.randomBytes(6).toString("hex")}`,
         PALM_GREENS_SOCIETY_ID,
         item.name,
         entry.category,
@@ -3453,6 +3673,7 @@ var APP_DIR = typeof __dirname !== "undefined" ? __dirname : process.cwd();
 var app = (0, import_express.default)();
 var PORT = process.env.PORT || 3e3;
 app.use("/api/colony/branding", import_express.default.json({ limit: "2mb" }));
+app.use("/api/society-panel/enroll", import_express.default.json({ limit: "6mb" }));
 app.use(import_express.default.json());
 app.use("/api", (req, res, next) => {
   res.set("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0");
@@ -3486,7 +3707,8 @@ async function initDatabase() {
     await ensureDemoDevices();
     await ensureColonyDevices();
     await ensureIncidentLayer();
-    console.log("[smartaisociety] Database ready (colony + device fabric active)");
+    await ensureAccessLayer();
+    console.log("[smartaisociety] Database ready (colony + device fabric + issued IDs active)");
   } catch (err) {
     console.error("[smartaisociety] Database init failed, starting in degraded mode:", err);
   }
@@ -3881,6 +4103,204 @@ app.post("/api/residents/bind", async (req, res) => {
     const accessCode = String(societies[0]?.access_code || "");
     const token2 = issueColonyToken(societyId, "resident", accessCode, unit);
     res.json({ success: true, token: token2, role: "resident", unit, resident_name: String(row.owner_name || "") });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+app.post("/api/colony/login", async (req, res) => {
+  try {
+    const code = String(req.body.colony_code || req.body.code || "").trim();
+    const loginId = String(req.body.login_id || req.body.id || "").trim();
+    const pin = String(req.body.pin || "").trim();
+    if (!code) return res.status(400).json({ error: "colony_code is required" });
+    const colony = await lookupColony(code);
+    if (!colony) return res.status(404).json({ error: "COLONY_NOT_FOUND" });
+    const result = await loginWithIssuedId(String(colony.id), loginId, pin);
+    if (!result.ok || !result.role) {
+      const messages = {
+        ID_AND_PIN_REQUIRED: "Enter the ID the society issued you and its 4-digit PIN.",
+        ID_NOT_FOUND: "No such ID in this society. Ask your admin to enrol you again.",
+        PIN_WRONG: "That PIN does not match this ID.",
+        ID_SUSPENDED: "This ID has been suspended by the admin."
+      };
+      return res.status(401).json({ error: result.error, message: messages[result.error || ""] || "Could not sign in." });
+    }
+    const token2 = tokenForLogin(String(colony.id), String(colony.access_code || ""), result.role, result.unit || "");
+    const profile = await colonyProfile(String(colony.id));
+    res.json({
+      success: true,
+      token: token2,
+      role: result.role,
+      unit: result.unit || "",
+      name: result.name || "",
+      login_id: result.credential?.login_id || loginId,
+      photo_url: result.credential?.photo_url || "",
+      permissions: {
+        controlDevices: false,
+        controlDrone: false,
+        viewAlarms: true,
+        receiveNotifications: true,
+        gateConsole: result.role === "guard",
+        residentPortal: result.role === "resident",
+        treasury: false,
+        siteConsole: false,
+        liveFeed: true,
+        surfaces: surfacesFor(result.role)
+      },
+      profile
+    });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+app.post("/api/society-panel/enroll", async (req, res) => {
+  try {
+    const societyId = societyOf(req);
+    const role = String(req.body.role || "").toLowerCase() === "guard" ? "guard" : "resident";
+    const name = String(req.body.name || req.body.owner_name || "").trim();
+    const phone = String(req.body.phone || "").replace(/\D/g, "").slice(-10);
+    const photo = String(req.body.photo || req.body.photo_url || "").trim();
+    const idProof = String(req.body.id_proof || req.body.id_proof_url || "").trim();
+    if (!name) return res.status(400).json({ error: "name is required" });
+    const societies = await querySql(`SELECT colony_code FROM societies WHERE id = ? LIMIT 1`, [societyId]);
+    const colonyCode = String(societies[0]?.colony_code || "COL");
+    let subjectId = "";
+    let unit = "";
+    if (role === "resident") {
+      unit = String(req.body.unit || req.body.room || "").trim().toUpperCase();
+      if (!unit) return res.status(400).json({ error: "room number is required for a resident" });
+      const existing = await querySql(
+        `SELECT id FROM residents WHERE society_id = ? AND UPPER(unit) = ? LIMIT 1`,
+        [societyId, unit]
+      );
+      if (existing[0]) {
+        subjectId = String(existing[0].id);
+        await executeSql(
+          `UPDATE residents SET owner_name = ?, phone = ?, status = 'active' WHERE id = ?`,
+          [name, phone, subjectId]
+        );
+      } else {
+        subjectId = `res_${unit.toLowerCase().replace(/[^a-z0-9]/g, "_")}_${Date.now()}`;
+        await executeSql(
+          `INSERT INTO residents (id, society_id, unit, block, owner_name, resident_type, phone, email, status)
+           VALUES (?, ?, ?, ?, ?, 'Owner', ?, '', 'active')`,
+          [subjectId, societyId, unit, String(req.body.block || "Tower A"), name, phone]
+        );
+      }
+    } else {
+      const gate = String(req.body.gate || req.body.assigned_gate || "Gate 01");
+      subjectId = `guard_${Date.now().toString(36)}`;
+      await executeSql(
+        `INSERT INTO guard_duty_profiles (id, society_id, name, badge_number, phone, assigned_gate, is_online, master_photo_url)
+         VALUES (?, ?, ?, ?, ?, ?, 0, ?)`,
+        [subjectId, societyId, name, `GRD-${String(Date.now()).slice(-5)}`, phone, gate, photo || null]
+      );
+    }
+    const issued = await issueCredential({
+      societyId,
+      colonyCode,
+      role,
+      subjectId,
+      unit,
+      name,
+      phone,
+      photoUrl: photo,
+      idProofUrl: idProof,
+      issuedBy: String(req.adminName || "admin")
+    });
+    res.json({
+      success: true,
+      role,
+      subject_id: subjectId,
+      unit,
+      name,
+      login_id: issued.login_id,
+      pin: issued.pin,
+      credential_id: issued.id,
+      note: "Give these two to the person. The PIN is shown once and can be reissued by the admin."
+    });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+app.get("/api/society-panel/credentials", async (req, res) => {
+  try {
+    const societyId = societyOf(req);
+    const role = String(req.query.role || "").toLowerCase();
+    const rows = role ? await querySql(
+      `SELECT id, role, unit, name, phone, login_id, status, issued_at, photo_url, id_proof_url FROM colony_credentials WHERE society_id = ? AND role = ? ORDER BY issued_at DESC`,
+      [societyId, role]
+    ) : await querySql(
+      `SELECT id, role, unit, name, phone, login_id, status, issued_at, photo_url, id_proof_url FROM colony_credentials WHERE society_id = ? ORDER BY issued_at DESC`,
+      [societyId]
+    );
+    res.json(rows);
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+app.post("/api/society-panel/credentials/:id/reissue", async (req, res) => {
+  try {
+    const out = await reissuePin(societyOf(req), String(req.params.id));
+    if (!out) return res.status(404).json({ error: "CREDENTIAL_NOT_FOUND" });
+    res.json({ success: true, login_id: out.login_id, pin: out.pin });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+app.get("/api/bill-types", (_req, res) => {
+  res.json(Object.entries(BILL_TYPES).map(([type, label]) => ({ type, label })));
+});
+app.get("/api/bills", async (req, res) => {
+  try {
+    const scope = await residentUnit(req);
+    if (scope.bindNeeded) return res.status(403).json(BIND_REQUIRED);
+    const unit = scope.restricted ? scope.unit : String(req.query.unit || "").toUpperCase();
+    if (!unit) return res.status(400).json({ error: "unit is required" });
+    const bills = await billsForUnit(societyOf(req), unit);
+    res.json({ unit, bills });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+app.post("/api/bills/pay", async (req, res) => {
+  try {
+    const scope = await residentUnit(req);
+    if (scope.bindNeeded) return res.status(403).json(BIND_REQUIRED);
+    const id = String(req.body.id || req.body.bill_id || "").trim();
+    const method = String(req.body.method || "UPI").slice(0, 24);
+    if (!id) return res.status(400).json({ error: "id is required" });
+    const bills = scope.restricted ? await billsForUnit(societyOf(req), scope.unit) : null;
+    if (bills && !bills.some((b) => b.id === id)) {
+      return res.status(403).json({ error: "NOT_YOUR_BILL", message: "This bill does not belong to your flat." });
+    }
+    const out = await payBill(societyOf(req), id, method);
+    if (!out.ok) return res.status(404).json({ error: out.error || "BILL_NOT_FOUND" });
+    res.json({ success: true, transaction_id: out.transactionId, receipt_hash: out.receiptHash });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+app.post("/api/society-panel/bills", async (req, res) => {
+  try {
+    const billType = String(req.body.bill_type || req.body.type || "").toLowerCase();
+    if (!BILL_TYPES[billType]) {
+      return res.status(400).json({ error: "unknown bill_type", available: Object.keys(BILL_TYPES) });
+    }
+    const unit = String(req.body.unit || "").toUpperCase();
+    const amount = Number(req.body.amount || 0);
+    if (!unit || !(amount > 0)) return res.status(400).json({ error: "unit and a positive amount are required" });
+    const out = await createUnitBill({
+      societyId: societyOf(req),
+      unit,
+      residentName: String(req.body.resident_name || ""),
+      billType,
+      amount,
+      dueDate: String(req.body.due_date || ""),
+      provider: String(req.body.provider || ""),
+      reference: String(req.body.reference || "")
+    });
+    res.json({ success: true, id: out.id });
   } catch (err) {
     res.status(500).json({ error: String(err) });
   }

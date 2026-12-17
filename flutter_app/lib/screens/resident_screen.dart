@@ -262,6 +262,126 @@ class _BindFlatBanner extends StatelessWidget {
   }
 }
 
+/* ===========================================================================
+   Every bill of this flat, whatever its kind
+   =========================================================================== */
+
+class _AllBillsCard extends StatefulWidget {
+  const _AllBillsCard({required this.unit, required this.onChanged});
+  final String unit;
+  final VoidCallback onChanged;
+
+  @override
+  State<_AllBillsCard> createState() => _AllBillsCardState();
+}
+
+class _AllBillsCardState extends State<_AllBillsCard> {
+  late Future<Map<String, dynamic>> _future = Api.bills(unit: widget.unit);
+  String? _paying;
+
+  static const _icons = <String, IconData>{
+    'maintenance': Icons.apartment_rounded,
+    'electricity': Icons.bolt_rounded,
+    'water': Icons.water_drop_rounded,
+    'gas': Icons.local_fire_department_rounded,
+    'housing_tax': Icons.account_balance_rounded,
+    'fastag': Icons.directions_car_rounded,
+    'challan': Icons.gavel_rounded,
+  };
+
+  Future<void> _pay(Map<String, dynamic> bill) async {
+    final id = s(bill, 'id');
+    setState(() => _paying = id);
+    try {
+      await Api.payBill(id, method: 'UPI');
+      if (!mounted) return;
+      setState(() { _paying = null; _future = Api.bills(unit: widget.unit); });
+      widget.onChanged();
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Payment recorded. Receipt is in your ledger.')),
+      );
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() => _paying = null);
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.message)));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<Map<String, dynamic>>(
+      future: _future,
+      builder: (context, snap) {
+        if (snap.connectionState == ConnectionState.waiting) {
+          return const Glass(padding: EdgeInsets.all(16), child: LinearProgressIndicator(minHeight: 2));
+        }
+        final rows = asList(asMap(snap.data)['bills']);
+        if (rows.isEmpty) {
+          return const EmptyBlock(message: 'No bill raised for this flat yet.');
+        }
+        final pending = rows.where((b) => s(b, 'status') != 'Paid').length;
+        return Glass(
+          padding: const EdgeInsets.all(15),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  const Icon(Icons.receipt_long_rounded, size: 16, color: AppColors.cyan),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text('All bills', style: AppText.h3.copyWith(fontSize: 15)),
+                  ),
+                  Pill('$pending pending', color: pending > 0 ? AppColors.amber : AppColors.emerald, dense: true),
+                ],
+              ),
+              const SizedBox(height: 12),
+              ...rows.map((b) {
+                final bill = asMap(b);
+                final type = s(bill, 'bill_type');
+                final paid = s(bill, 'status') == 'Paid';
+                final id = s(bill, 'id');
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: Row(
+                    children: [
+                      Icon(_icons[type] ?? Icons.receipt_rounded, size: 17, color: paid ? AppColors.muted : AppColors.cyan),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(s(bill, 'label', type), style: AppText.bodyStyle.copyWith(fontSize: 13, fontWeight: FontWeight.w700)),
+                            const SizedBox(height: 2),
+                            Text(
+                              '${compactMoney(numOf(bill, 'amount'))}${s(bill, 'due_date').isEmpty ? '' : ' · due ${s(bill, 'due_date')}'}',
+                              style: AppText.bodySmall.copyWith(fontSize: 11, color: AppColors.muted),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (paid)
+                        const Pill('Paid', color: AppColors.emerald, dense: true)
+                      else
+                        GhostButton(
+                          label: _paying == id ? '...' : 'Pay',
+                          icon: Icons.bolt_rounded,
+                          color: AppColors.cyan,
+                          dense: true,
+                          onPressed: _paying == null ? () => _pay(bill) : null,
+                        ),
+                    ],
+                  ),
+                );
+              }),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
 class _ResidentHeader extends StatelessWidget {
   const _ResidentHeader({
     required this.data,
@@ -460,6 +580,10 @@ class _BillsTab extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        // OWNER 17 Dec: "housing tax, gas bill, electricity bill, water bill, maintenance, fastag,
+        // challan tk apne app se bhar paayenge" - every kind of bill for this flat, one list.
+        _AllBillsCard(unit: unit, onChanged: onChanged),
+        const SizedBox(height: 14),
         Glass(
           padding: const EdgeInsets.all(15),
           child: Row(

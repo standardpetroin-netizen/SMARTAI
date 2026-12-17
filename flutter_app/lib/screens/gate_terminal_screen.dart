@@ -20,6 +20,13 @@ class GateTerminalScreen extends StatefulWidget {
 
 class _GateTerminalScreenState extends State<GateTerminalScreen> {
   late Future<_GateData> _future = _load();
+
+  /// OWNER 17 Dec: "guard ke app mai facial recognition and geo fencing hoga usko alarm bajega agar
+  /// wo inko follow ni kr raha yaa koi security breach hua hai". The terminal polls its own profile
+  /// and the alert board; a geofence drift or a fresh ACTIVE alarm rings on the device itself.
+  Timer? _watch;
+  String _lastAlertId = '';
+  bool _alarmRinging = false;
   final _otpController = TextEditingController();
   bool _verifying = false;
   int _radarView = 0;
@@ -45,7 +52,59 @@ class _GateTerminalScreenState extends State<GateTerminalScreen> {
     );
   }
 
+  @override
+  void initState() {
+    super.initState();
+    _watch = Timer.periodic(const Duration(seconds: 20), (_) => _watchBreach());
+  }
+
+  @override
+  void dispose() {
+    _watch?.cancel();
+    super.dispose();
+  }
+
+  /// Rings the device: a double haptic pulse plus the system alert tone, repeated while the
+  /// condition holds. Deliberately simple, so it works with the phone locked in a pocket.
+  Future<void> _ring() async {
+    if (_alarmRinging) return;
+    _alarmRinging = true;
+    for (var i = 0; i < 4 && mounted; i++) {
+      await SystemSound.play(SystemSoundType.alert);
+      await HapticFeedback.heavyImpact();
+      await Future<void>.delayed(const Duration(milliseconds: 550));
+    }
+    _alarmRinging = false;
+  }
+
   void _refresh() => setState(() => _future = _load());
+
+  Future<void> _watchBreach() async {
+    try {
+      final profile = asMap(await Api.guardProfile());
+      final inside = boolOf(profile, 'is_within_geofence', true);
+      final alerts = asList(await Api.alerts());
+      final active = alerts.where((a) => s(a, 'status') == 'ACTIVE').toList();
+      final newest = active.isEmpty ? '' : s(asMap(active.first), 'id');
+      final fresh = newest.isNotEmpty && newest != _lastAlertId;
+      if (fresh) _lastAlertId = newest;
+      if ((!inside || fresh) && mounted) {
+        await _ring();
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            backgroundColor: AppColors.red,
+            content: Text(!inside
+                ? 'Geofence breach: you are away from your post. Report back immediately.'
+                : 'Security alarm: ${s(asMap(active.first), 'description', 'breach reported')}'),
+          ),
+        );
+        _refresh();
+      }
+    } catch (_) {
+      // Offline is not a breach.
+    }
+  }
 
   String get _guardName => 'Ram Singh';
 
