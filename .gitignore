@@ -1,15 +1,17 @@
-node_modules/
-build/
-coverage/
-.DS_Store
-*.log
-.env*
+
 !.env.example
-
 # Cloudflare local state
-.wrangler/
-
 # The live ledger lives on the server, never in git: a push must not overwrite
 # the colony data that admins and residents create.
+*.apk
+*.log
+.DS_Store
+.env*
+.wrangler/
+build/
+coverage/
 data/*.sqlite
 data/*.sqlite-journal
+dist/downloads/
+node_modules/
+public/downloads/
