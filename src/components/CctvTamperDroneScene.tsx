@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { AlertTriangle, Bell, Camera, CheckCircle2, FileVideo, Radio, ShieldAlert, Siren } from 'lucide-react';
+import { AlertTriangle, Bell, Camera, CheckCircle2, FileVideo, Radio, ShieldAlert, Siren, Volume2, VolumeX } from 'lucide-react';
 
 /**
  * The CCTV-tamper film on the homepage.
@@ -14,6 +14,7 @@ import { AlertTriangle, Bell, Camera, CheckCircle2, FileVideo, Radio, ShieldAler
  */
 
 const FILM = '/tamper-film.mp4';
+const SOUND_KEY = 'smarta-tamper-sound';
 const POSTER = '/tamper-poster.jpg';
 
 /** Cue points in seconds, matched to the edit of the film. */
@@ -29,24 +30,35 @@ export const CctvTamperDroneScene: React.FC = () => {
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [time, setTime] = useState(0);
   const [ready, setReady] = useState(false);
+  // the rotor sound is part of the film itself, so it stays in sync; browsers only allow it after
+  // the visitor turns it on (or taps the footage), and we remember that choice.
+  const [sound, setSound] = useState(false);
 
-  // only fetch the film when the stage is close to the viewport
+  useEffect(() => {
+    try {
+      setSound(localStorage.getItem(SOUND_KEY) === 'on');
+    } catch {
+      /* private mode */
+    }
+  }, []);
+
+  // only fetch the film when the stage is close to the viewport, and keep it playing while it is
+  const [inView, setInView] = useState(false);
+
   useEffect(() => {
     const stage = stageRef.current;
     const video = videoRef.current;
-    if (!stage || !video || typeof IntersectionObserver === 'undefined') {
-      if (video) video.src = FILM;
+    if (!stage || !video) return;
+    if (typeof IntersectionObserver === 'undefined') {
+      video.src = FILM;
+      setInView(true);
       return;
     }
     const observer = new IntersectionObserver(
       (entries) => {
         const visible = entries.some((entry) => entry.isIntersecting);
-        if (visible) {
-          if (!video.src) video.src = FILM;
-          void video.play().catch(() => undefined);
-        } else if (!video.paused) {
-          video.pause();
-        }
+        setInView(visible);
+        if (visible && !video.src) video.src = FILM;
       },
       { rootMargin: '220px 0px', threshold: 0.05 },
     );
@@ -54,6 +66,61 @@ export const CctvTamperDroneScene: React.FC = () => {
     return () => observer.disconnect();
   }, []);
 
+  /**
+   * Playback + rotor sound. Chrome pauses an autoplaying video the moment it is unmuted, so the
+   * unmute path retries once on a short delay and only keeps "sound on" if the film really plays.
+   */
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    video.muted = !sound;
+    if (!inView) {
+      if (!video.paused) video.pause();
+      return;
+    }
+    if (!video.src) video.src = FILM;
+    let cancelled = false;
+    const start = (attempt: number) => {
+      video.play().catch(() => {
+        if (cancelled) return;
+        if (attempt < 3) {
+          window.setTimeout(() => !cancelled && start(attempt + 1), 180 * (attempt + 1));
+        } else if (!video.muted) {
+          video.muted = true;
+          setSound(false);
+          void video.play().catch(() => undefined);
+        }
+      });
+    };
+    start(0);
+    return () => {
+      cancelled = true;
+    };
+  }, [inView, sound, ready]);
+
+  const enableSound = () => {
+    const video = videoRef.current;
+    if (video) video.muted = false;
+    setSound(true);
+    try {
+      localStorage.setItem(SOUND_KEY, 'on');
+    } catch {
+      /* private mode */
+    }
+  };
+
+  const toggleSound = () => {
+    if (sound) {
+      setSound(false);
+      try {
+        localStorage.setItem(SOUND_KEY, 'off');
+      } catch {
+        /* private mode */
+      }
+    } else {
+      enableSound();
+    }
+  };
   const covered = time >= CUE.covered;
   const droneUp = time >= CUE.droneUp;
   const tracking = time >= CUE.tracking;
@@ -118,11 +185,14 @@ export const CctvTamperDroneScene: React.FC = () => {
           <video
             ref={videoRef}
             poster={POSTER}
-            muted
+            muted={!sound}
             loop
             playsInline
             preload="none"
             onLoadedData={() => setReady(true)}
+            onClick={() => {
+              if (!sound) enableSound();
+            }}
             onTimeUpdate={(event) => setTime(event.currentTarget.currentTime)}
             className="absolute inset-0 w-full h-full object-cover"
             aria-label="CCTV footage of a thief covering the camera and the drone tracking him"
@@ -152,6 +222,24 @@ export const CctvTamperDroneScene: React.FC = () => {
             </p>
           </div>
 
+          {/* rotor sound: part of the film's own audio track */}
+          <button
+            type="button"
+            onClick={toggleSound}
+            className={`absolute bottom-3 left-3 z-30 flex items-center gap-1.5 rounded-full border px-2.5 py-1.5 backdrop-blur-sm transition-colors ${
+              sound
+                ? 'border-cyan-400/60 bg-cyan-500/20 text-cyan-200'
+                : 'border-slate-600 bg-slate-950/80 text-slate-300 hover:border-cyan-400/60'
+            }`}
+            aria-pressed={sound}
+            aria-label={sound ? 'Turn the rotor sound off' : 'Turn the rotor sound on'}
+          >
+            {sound ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+            <span className="text-[10px] font-black tracking-wide">
+              {sound ? 'ROTOR SOUND ON' : 'TAP FOR SOUND'}
+            </span>
+          </button>
+
           {tracking && (
             <div className="absolute top-16 right-3 rounded-lg bg-emerald-500/15 border border-emerald-400/50 px-2.5 py-1.5 backdrop-blur-sm">
               <p className="text-[9.5px] font-mono font-bold text-emerald-300 flex items-center gap-1">
@@ -162,7 +250,7 @@ export const CctvTamperDroneScene: React.FC = () => {
 
           {/* alarm banner */}
           <div
-            className="absolute left-1/2 -translate-x-1/2 bottom-3 sm:bottom-4 z-20 transition-all duration-300"
+            className="absolute left-1/2 -translate-x-1/2 bottom-3 sm:bottom-4 z-10 pointer-events-none transition-all duration-300"
             style={{ opacity: alarm ? 1 : 0, transform: `translateX(-50%) translateY(${alarm ? 0 : 12}px)` }}
           >
             <div className="flex items-center gap-2 rounded-full bg-red-600 px-3 sm:px-4 py-2 shadow-[0_0_30px_rgba(239,68,68,0.55)]">
