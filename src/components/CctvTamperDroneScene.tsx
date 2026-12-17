@@ -41,12 +41,12 @@ function walk(stops: Stop[], time: number): { x: number; y: number } {
 /** y is height above the pavement in stage pixels. */
 const THIEF_PATH: Stop[] = [
   { t: 0, x: 4, y: 0 },
-  { t: 4.4, x: 50, y: 0 },
-  { t: 6.0, x: 54.5, y: 96 },
-  { t: 7.4, x: 54.5, y: 196 },
-  { t: 9.6, x: 54.5, y: 196 },
-  { t: 11.0, x: 57, y: 96 },
-  { t: 12.4, x: 61, y: 0 },
+  { t: 4.2, x: 50, y: 0 },
+  { t: 5.6, x: 51.8, y: 34 },
+  { t: 7.0, x: 51.8, y: 72 },
+  { t: 9.6, x: 51.8, y: 72 },
+  { t: 10.8, x: 53.5, y: 34 },
+  { t: 12.0, x: 60, y: 0 },
   { t: 17.0, x: 94, y: 0 },
   { t: 20.2, x: 106, y: 0 },
   { t: CYCLE, x: 106, y: 0 },
@@ -99,43 +99,33 @@ const CctvCamera: React.FC<{ covered: boolean }> = ({ covered }) => (
 );
 
 /**
- * The thief. He is deliberately lit: cyan rim light down one side, a warm bounce on the other,
- * a shadow on the ground and a bright eye slit, so he reads against the night wall.
+ * The thief, as a real photograph rather than a drawing.
+ *
+ * OWNER 17 Dec: "ninza cartoonist lg raha hai ninja ko v real human bnao". Three photoreal poses
+ * were shot on a green screen and cut out here: running, climbing and reaching up to cover the
+ * camera. The figure is mirrored for the direction of travel and gets a soft ground shadow.
  */
-const Ninja: React.FC<{ running: boolean; climbing: boolean }> = ({ running, climbing }) => (
-  <svg viewBox="0 0 72 112" className="w-[62px] h-[98px] sm:w-[78px] sm:h-[122px] drop-shadow-[0_12px_16px_rgba(0,0,0,0.75)]">
-    <g style={{ transformOrigin: '36px 70px', transform: climbing ? 'rotate(-7deg)' : 'none', transition: 'transform 0.4s' }}>
-      {/* scarf */}
-      <path d="M26 40 C12 34 5 46 2 56 C11 50 19 50 26 53 Z" fill="#111827" stroke="#334155" strokeWidth="0.6" />
-      {/* legs */}
-      <g style={{ transformOrigin: '34px 84px', animation: running ? 'ninjaRun 0.42s ease-in-out infinite alternate' : 'none' }}>
-        <path d="M30 78 L26 104 L19 104 L26 78 Z" fill="#0b1120" stroke="#38bdf8" strokeWidth="0.8" strokeOpacity="0.55" />
-        <path d="M38 78 L45 102 L52 102 L42 78 Z" fill="#131c2e" stroke="#94a3b8" strokeWidth="0.6" strokeOpacity="0.5" />
-        <path d="M19 104 L28 104 L28 109 L17 109 Z" fill="#243244" />
-        <path d="M45 102 L54 102 L54 107 L44 107 Z" fill="#243244" />
-      </g>
-      {/* torso */}
-      <path d="M26 38 L46 38 L49 78 L24 78 Z" fill="#0e1626" stroke="#38bdf8" strokeWidth="1" strokeOpacity="0.6" />
-      <path d="M26 38 L36 38 L36 78 L24 78 Z" fill="#152034" />
-      {/* chest strap and belt */}
-      <path d="M27 45 L45 62 L45 67 L27 50 Z" fill="#334155" opacity="0.85" />
-      <rect x="25" y="70" width="24" height="5" rx="2" fill="#334155" opacity="0.9" />
-      {/* arms */}
-      <path d="M25 40 L14 58 L19 62 L29 46 Z" fill="#0e1626" stroke="#38bdf8" strokeWidth="0.9" strokeOpacity="0.5" />
-      <path d="M47 40 L58 52 L54 57 L44 46 Z" fill="#131c2e" stroke="#94a3b8" strokeWidth="0.7" strokeOpacity="0.55" />
-      <circle cx="16" cy="60" r="3.4" fill="#1e293b" />
-      <circle cx="56" cy="55" r="3.4" fill="#1e293b" />
-      {/* hood */}
-      <path d="M22 14 C22 2 50 2 50 14 L50 36 C50 43 22 43 22 36 Z" fill="#0e1626" stroke="#38bdf8" strokeWidth="1" strokeOpacity="0.65" />
-      <path d="M24 16 C24 7 48 7 48 16 L48 27 C48 33 24 33 24 27 Z" fill="#152034" />
-      {/* eye slit */}
-      <rect x="26" y="18" width="20" height="6" rx="3" fill="#e2e8f0" />
-      <circle cx="32" cy="21" r="2" fill="#0b1120" />
-      <circle cx="40" cy="21" r="2" fill="#0b1120" />
-      {/* mask knot */}
-      <path d="M50 26 L60 30 L56 36 L49 31 Z" fill="#111827" stroke="#334155" strokeWidth="0.6" />
-    </g>
-  </svg>
+type ThiefPose = 'run' | 'climb' | 'cover';
+
+const THIEF_SPRITE: Record<ThiefPose, string> = {
+  run: '/thief-run.png',
+  climb: '/thief-climb.png',
+  cover: '/thief-cover.png',
+};
+
+const Ninja: React.FC<{ pose: ThiefPose; mirror: boolean }> = ({ pose, mirror }) => (
+  <div style={{ animation: pose === 'run' ? 'thiefStride 0.34s ease-in-out infinite alternate' : 'none' }}>
+    <img
+      src={THIEF_SPRITE[pose]}
+      alt="Intruder"
+      draggable={false}
+      className="select-none h-[112px] sm:h-[138px] w-auto drop-shadow-[0_14px_18px_rgba(0,0,0,0.8)]"
+      style={{
+        transform: `scaleX(${mirror ? -1 : 1})`,
+        filter: 'brightness(1.14) contrast(1.06) saturate(0.96)',
+      }}
+    />
+  </div>
 );
 
 const Drone: React.FC = () => (
@@ -184,8 +174,9 @@ export const CctvTamperDroneScene: React.FC = () => {
   const thief = useMemo(() => walk(THIEF_PATH, clock), [clock]);
   const drone = useMemo(() => walk(DRONE_PATH, clock), [clock]);
 
-  const climbing = clock >= 5.4 && clock <= 11.2;
-  const running = clock < 5.4 || clock > 11.2;
+  const climbing = clock >= 5.2 && clock <= 12.1;
+  const covering = clock >= 6.9 && clock <= 9.9;
+  const pose: ThiefPose = covering ? 'cover' : climbing ? 'climb' : 'run';
   const covered = clock >= 7.8;
   const droneUp = clock >= 12.2;
   const tracking = clock >= 14.4;
@@ -207,7 +198,7 @@ export const CctvTamperDroneScene: React.FC = () => {
   return (
     <section id="tamper" className="relative overflow-hidden bg-slate-950 py-16 px-4 sm:px-6 border-y border-slate-800">
       <style>{`
-        @keyframes ninjaRun { from { transform: rotate(-12deg); } to { transform: rotate(13deg); } }
+        @keyframes thiefStride { from { transform: translateY(0) } to { transform: translateY(-3px) } }
         @keyframes tamperRotor { 0% { transform: scaleX(1); opacity: .55 } 50% { transform: scaleX(.18); opacity: .95 } 100% { transform: scaleX(1); opacity: .55 } }
         @keyframes tamperBlink { 0%,100% { opacity: .25 } 50% { opacity: 1 } }
         @keyframes tamperLight { 0%,100% { transform: rotate(-9deg) } 50% { transform: rotate(9deg) } }
@@ -297,7 +288,7 @@ export const CctvTamperDroneScene: React.FC = () => {
               transition: 'left 0.2s linear, bottom 0.2s linear',
             }}
           >
-            <Ninja running={running} climbing={climbing} />
+            <Ninja pose={pose} mirror={pose === 'run'} />
           </div>
 
           {/* tracking box */}
@@ -311,7 +302,7 @@ export const CctvTamperDroneScene: React.FC = () => {
                 transition: 'left 0.2s linear, bottom 0.2s linear',
               }}
             >
-              <div className="relative w-[104px] h-[132px] border-2 border-red-500 rounded-md shadow-[0_0_18px_rgba(239,68,68,0.55)]">
+              <div className="relative w-[108px] h-[152px] border-2 border-red-500 rounded-md shadow-[0_0_18px_rgba(239,68,68,0.55)]">
                 {['-top-1 -left-1', '-top-1 -right-1', '-bottom-1 -left-1', '-bottom-1 -right-1'].map((pos) => (
                   <span
                     key={pos}

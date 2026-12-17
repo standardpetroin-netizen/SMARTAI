@@ -28,6 +28,7 @@ import { PrioritySubscriptionModal } from './components/PrioritySubscriptionModa
 import { SubscriptionRequiredGate } from './components/SubscriptionRequiredGate';
 import { GlobalToast } from './components/GlobalToast';
 import { CctvTamperDroneScene } from './components/CctvTamperDroneScene';
+import { AnimatedFlyingDrones } from './components/AnimatedFlyingDrones';
 
 function MainAppShell() {
   const { 
@@ -61,6 +62,10 @@ function MainAppShell() {
             onOpenLeadModal={() => setIsLeadModalOpen(true)}
             isProvisioningOpen={isProvisioningOpen}
           />
+
+          {/* OWNER 17 Dec: "phle jaise drone ud raha tha site mai usko v rkho" - the drones fly
+              again across the whole marketing site, above the sections but below the modals. */}
+          <AnimatedFlyingDrones />
 
           <main className="flex-1 bg-white">
             {/* 1. Hero with Society High-Rise Architectural Picture & Perspective Switcher */}
