@@ -793,6 +793,28 @@ app.post('/api/society-panel/credentials/:id/reissue', async (req: Request, res:
   }
 });
 
+app.delete('/api/society-panel/credentials/:id', async (req: Request, res: Response) => {
+  try {
+    // Revoking an ID is how the admin stops someone's access when they leave the colony.
+    await executeSql(`DELETE FROM colony_credentials WHERE society_id = ? AND id = ?`, [
+      societyOf(req),
+      String(req.params.id),
+    ]);
+    res.json({ success: true });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.delete('/api/society-panel/bills/:id', async (req: Request, res: Response) => {
+  try {
+    await executeSql(`DELETE FROM unit_bills WHERE society_id = ? AND id = ?`, [societyOf(req), String(req.params.id)]);
+    res.json({ success: true });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
 /* ------------------------------- unit bills ------------------------------ */
 
 app.get('/api/bill-types', (_req: Request, res: Response) => {

@@ -4248,6 +4248,25 @@ app.post("/api/society-panel/credentials/:id/reissue", async (req, res) => {
     res.status(500).json({ error: String(err) });
   }
 });
+app.delete("/api/society-panel/credentials/:id", async (req, res) => {
+  try {
+    await executeSql(`DELETE FROM colony_credentials WHERE society_id = ? AND id = ?`, [
+      societyOf(req),
+      String(req.params.id)
+    ]);
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+app.delete("/api/society-panel/bills/:id", async (req, res) => {
+  try {
+    await executeSql(`DELETE FROM unit_bills WHERE society_id = ? AND id = ?`, [societyOf(req), String(req.params.id)]);
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
 app.get("/api/bill-types", (_req, res) => {
   res.json(Object.entries(BILL_TYPES).map(([type, label]) => ({ type, label })));
 });
