@@ -48,6 +48,17 @@ import {
   receiptsForSociety,
 } from './src/server/payments.js';
 import {
+  ensureAlarmLayer,
+  alarmSettings,
+  saveAlarmSettings,
+  trackAlarm,
+  alarmBoard,
+  acknowledgeAlarm,
+  escalateDueAlarms,
+  closeAlarm,
+  sirenFor,
+} from './src/server/alarms.js';
+import {
   ensureBooksLayer,
   billingSettings,
   saveBillingSettings,
@@ -217,6 +228,7 @@ async function initDatabase(): Promise<void> {
     await ensureGuardLayer();
     await ensurePaymentLayer();
     await ensureBooksLayer();
+    await ensureAlarmLayer();
     console.log('[smartaisociety] Database ready (colony + device fabric + issued IDs active)');
   } catch (err) {
     console.error('[smartaisociety] Database init failed, starting in degraded mode:', err);
@@ -1174,6 +1186,74 @@ app.post('/api/society-panel/bills', async (req: Request, res: Response) => {
    `books` surface, which is admin-only in permissions.ts: a guard or a resident
    token is refused before it reaches the treasury.
    ========================================================================= */
+
+/* =========================================================================
+   The alarm chain — an alarm nobody answered escalates on its own.
+   OWNER 17 Dec: "thik hai ye sb features add kro". Residents, guards and the admin can all
+   acknowledge; silence past the deadline goes to the committee and then to the whole colony.
+   ========================================================================= */
+
+app.get('/api/alarms/board', async (req: Request, res: Response) => {
+  try {
+    const societyId = societyOf(req);
+    res.json({ settings: await alarmSettings(societyId), alarms: await alarmBoard(societyId) });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.get('/api/alarms/siren', async (req: Request, res: Response) => {
+  try {
+    res.json({ alarm: await sirenFor(societyOf(req)) });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/alarms/:id/ack', async (req: Request, res: Response) => {
+  try {
+    const societyId = societyOf(req);
+    const claim = await claimOf(req);
+    const by = String(req.body?.by || claim?.unit || (await roleOf(req)) || 'someone');
+    const out = await acknowledgeAlarm(societyId, String(req.params.id), by);
+    if (!out.ok) return res.status(404).json({ error: out.error });
+    res.json({ success: true, ...out });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.get('/api/alarms/settings', async (req: Request, res: Response) => {
+  try {
+    res.json(await alarmSettings(societyOf(req)));
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.put('/api/alarms/settings', async (req: Request, res: Response) => {
+  try {
+    const societyId = societyOf(req);
+    const next = await saveAlarmSettings(societyId, req.body || {});
+    await logAdminAction({
+      societyId,
+      method: 'PUT',
+      path: '/api/alarms/settings',
+      summary: `alarm ack window ${next.ack_seconds}s, escalate to ${next.escalate_to}`,
+    });
+    res.json({ success: true, settings: next });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/alarms/escalate-now', async (_req: Request, res: Response) => {
+  try {
+    res.json(await escalateDueAlarms());
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
 
 app.get('/api/books/settings', async (req: Request, res: Response) => {
   try {
@@ -2960,6 +3040,7 @@ app.post('/api/security/alerts', async (req: Request, res: Response) => {
       location, description || 'Urgent Security Incident Reported at Gate', intruderJson
     ]);
 
+    await trackAlarm(society_id, id);
     const [created] = await querySql(`SELECT * FROM security_alerts WHERE id = ?`, [id]);
     res.status(201).json({
       success: true,
@@ -2982,6 +3063,7 @@ app.post('/api/security/alerts/:id/resolve', async (req: Request, res: Response)
       SET status = ?, resolved_at = ?, resolved_by = ?
       WHERE id = ?
     `, [action, now, resolved_by, id]);
+    await closeAlarm(String(id), String(resolved_by));
 
     const [updated] = await querySql(`SELECT * FROM security_alerts WHERE id = ?`, [id]);
     res.json(updated);
@@ -4143,6 +4225,12 @@ if (fs.existsSync(distIndex)) {
         'so the <code>dist/</code> folder is generated, then restart the app.</p>');
   });
 }
+
+// The alarm clock. Every 15 seconds the unacknowledged alarms are checked against their deadline,
+// so escalation happens even when nobody is looking at a screen.
+setInterval(() => {
+  void escalateDueAlarms().catch(() => undefined);
+}, 15000);
 
 const portValue: string | number = String(PORT).startsWith('/') ? String(PORT) : Number(PORT);
 void initDatabase();

@@ -404,6 +404,20 @@ class Api {
   static Future<Map<String, dynamic>> bills({String unit = ''}) async =>
       asMap(await get('/api/bills${unit.isEmpty ? '' : '?unit=${Uri.encodeComponent(unit)}'}'));
 
+  /* The alarm chain: board, siren and the acknowledgement that stops escalation. */
+
+  static Future<Map<String, dynamic>> alarmBoard() async => asMap(await get('/api/alarms/board'));
+
+  static Future<Map<String, dynamic>> alarmSiren() async => asMap(await get('/api/alarms/siren'));
+
+  static Future<Map<String, dynamic>> alarmAck(String id, String by) async =>
+      asMap(await post('/api/alarms/$id/ack', {'by': by}));
+
+  static Future<Map<String, dynamic>> alarmSettings() async => asMap(await get('/api/alarms/settings'));
+
+  static Future<Map<String, dynamic>> alarmSaveSettings(Map<String, dynamic> body) async =>
+      asMap(await put('/api/alarms/settings', body));
+
   /* ---------------------------------------------------------------------
      The society's books: billing run, late fee, ledger, desk money, matching.
      OWNER 17 Dec: "thik hai ye sb features add kro".

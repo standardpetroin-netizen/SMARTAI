@@ -61,6 +61,9 @@ const RESIDENT: Record<string, Rule> = {
   // OWNER 17 Dec: "resident aur guard ke paas sirf uska video aayega live feed ka aur alarm hoga" -
   // the live feed is a read, the control stays with the admin.
   cctv: { methods: ['GET'] },
+  // OWNER 17 Dec: an alarm is only worth the person who sees it in time, so a resident and a
+  // guard may read the alarm board and acknowledge an alarm - nothing else of the treasury.
+  alarms: { methods: ['GET', 'POST'] },
   bills: { methods: ['GET', 'POST'] },
   receipts: { methods: ['GET'] },
   'bill-types': { methods: ['GET'] },
@@ -78,6 +81,7 @@ const GUARD: Record<string, Rule> = {
   deliveries: { methods: ['GET', 'POST', 'PUT'] },
   'security/alerts': { methods: ['GET', 'POST'] },
   'security/incidents': { methods: ['GET', 'POST'] },
+  alarms: { methods: ['GET', 'POST'] },
   cctv: { methods: ['GET'] },
   notices: { methods: ['GET'] },
   colony: { methods: ['GET'] },

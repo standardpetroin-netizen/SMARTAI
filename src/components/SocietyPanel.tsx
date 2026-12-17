@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useCivicOps } from '../context/CivicOpsContext';
 import { 
   Building2, 
@@ -98,6 +98,53 @@ export const SocietyPanel: React.FC = () => {
   const [activeTab, setActiveTab] = useState<'overview' | 'residents' | 'billing' | 'books' | 'complaints' | 'notices' | 'security' | 'shifts' | 'water' | 'drone' | 'images'>(() => {
     return activeSocietyPanelTab || 'overview';
   });
+  // The alarm chain: every active alarm carries a 60s acknowledgement clock and escalates if
+  // nobody answers. Polled here so the committee sees the same countdown the phones see.
+  const [alarmBoard, setAlarmBoard] = useState<
+    { settings: { ack_seconds: number }; alarms: { id: string; alert_type: string; severity: string; location: string; description: string; seconds_left: number; acked_by: string | null; escalations: number }[] }
+  >({ settings: { ack_seconds: 60 }, alarms: [] });
+  const [ackBusy, setAckBusy] = useState('');
+
+  useEffect(() => {
+    let live = true;
+    const load = async () => {
+      try {
+        const res = await fetch(`/api/alarms/board?society_id=${encodeURIComponent(societyConfig.id)}`);
+        if (!res.ok) return;
+        const data = await res.json();
+        if (live) setAlarmBoard(data);
+      } catch {
+        // a quiet network is not an alarm state
+      }
+    };
+    void load();
+    const timer = window.setInterval(load, 10000);
+    return () => {
+      live = false;
+      window.clearInterval(timer);
+    };
+  }, [societyConfig.id]);
+
+  const ackAlarm = async (id: string) => {
+    setAckBusy(id);
+    try {
+      await fetch(`/api/alarms/${id}/ack?society_id=${encodeURIComponent(societyConfig.id)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ by: societyConfig.adminName || 'Committee' }),
+      });
+      setAlarmBoard((prev) => ({
+        ...prev,
+        alarms: prev.alarms.map((a) => (a.id === id ? { ...a, acked_by: societyConfig.adminName || 'Committee' } : a)),
+      }));
+      showToast('Alarm acknowledged', 'Escalation stopped for this alarm.', 'success');
+    } catch {
+      showToast('Could not acknowledge', 'Check the connection and try again.', 'warning');
+    } finally {
+      setAckBusy('');
+    }
+  };
+
 
   // Modal states
   const [isAddResidentOpen, setIsAddResidentOpen] = useState(false);
@@ -1252,6 +1299,65 @@ export const SocietyPanel: React.FC = () => {
           ========================================================================= */}
       {activeTab === 'security' && (
         <div className="space-y-6">
+          {/* Alarm chain: acknowledgement clock + escalation */}
+          <div className="bg-white rounded-3xl border border-slate-200/80 p-5 shadow-xs">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-black text-slate-900 flex items-center gap-2">
+                  <ShieldCheck className="w-4 h-4 text-rose-600" /> Alarm chain
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Every alarm gets {alarmBoard.settings?.ack_seconds || 60} seconds to be acknowledged. Silence escalates to the
+                  committee and the guard cabin, then to every resident.
+                </p>
+              </div>
+              <span className="text-[10px] font-mono font-bold px-2.5 py-1 rounded-full bg-slate-100 text-slate-600">
+                {alarmBoard.alarms.filter((a) => !a.acked_by).length} waiting · {alarmBoard.alarms.length} active
+              </span>
+            </div>
+            {alarmBoard.alarms.length === 0 ? (
+              <p className="mt-3 text-xs text-slate-400">No active alarm. The colony is quiet.</p>
+            ) : (
+              <div className="mt-3 space-y-2">
+                {alarmBoard.alarms.map((a) => {
+                  const acked = Boolean(a.acked_by);
+                  return (
+                    <div
+                      key={a.id}
+                      className={`rounded-2xl border px-3 py-2.5 flex flex-col sm:flex-row sm:items-center gap-2 ${
+                        acked ? 'border-emerald-200 bg-emerald-50/60' : 'border-rose-200 bg-rose-50/60'
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p className="text-xs font-black text-slate-900">
+                          {a.alert_type} · <span className="font-mono text-[10px] text-slate-500">{a.location}</span>
+                        </p>
+                        <p className="text-[11px] text-slate-600 truncate">{a.description}</p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span
+                          className={`text-[10px] font-mono font-bold px-2 py-1 rounded-lg ${
+                            acked ? 'bg-emerald-100 text-emerald-700' : a.escalations > 0 ? 'bg-rose-600 text-white' : 'bg-amber-100 text-amber-800'
+                          }`}
+                        >
+                          {acked ? `ACK · ${a.acked_by}` : a.escalations > 0 ? 'ESCALATED' : `${a.seconds_left}s`}
+                        </span>
+                        {!acked && (
+                          <button
+                            onClick={() => ackAlarm(a.id)}
+                            disabled={ackBusy === a.id}
+                            className="px-2.5 py-1.5 bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-[10px] font-bold rounded-lg cursor-pointer"
+                          >
+                            {ackBusy === a.id ? 'Saving…' : 'Acknowledge'}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
           {/* Quick Shift Management Banner */}
           <div className="bg-gradient-to-r from-indigo-600 to-blue-700 rounded-3xl p-5 text-white shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4 border border-indigo-500/30">
             <div className="flex items-center gap-3">

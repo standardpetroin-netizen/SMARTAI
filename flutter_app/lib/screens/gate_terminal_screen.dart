@@ -11,6 +11,7 @@ import '../services/photo.dart';
 import '../services/session.dart';
 import '../l10n/l10n.dart';
 import '../theme.dart';
+import '../widgets/alarm_siren.dart';
 import '../widgets/kit.dart';
 import 'cctv_screen.dart';
 
@@ -131,6 +132,7 @@ class _GateTerminalScreenState extends State<GateTerminalScreen> {
         builder: (context, data) => Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            AlarmSirenBar(by: s(data.profile, 'badge_number', 'Gate 01')),
             _GuardCard(
               profile: data.profile,
               onDutyToggle: () => _toggleDuty(data),

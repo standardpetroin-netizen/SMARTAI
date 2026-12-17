@@ -7,6 +7,7 @@ import '../services/api_service.dart';
 import '../services/session.dart';
 import '../l10n/l10n.dart';
 import '../theme.dart';
+import '../widgets/alarm_siren.dart';
 import '../widgets/kit.dart';
 import '../widgets/payment_sheet.dart';
 
@@ -110,6 +111,7 @@ class _ResidentScreenState extends State<ResidentScreen> {
       body: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          AlarmSirenBar(by: ColonySession.unit.isNotEmpty ? ColonySession.unit : ''),
           _TabBar(
             tabs: _tabs,
             index: _tab,
