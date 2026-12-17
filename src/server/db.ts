@@ -1,10 +1,41 @@
 import type { Database } from 'sql.js';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 
 let db: Database | null = null;
-const DB_DIR = path.resolve(process.cwd(), 'data');
+
+/**
+ * Where the live ledger is kept.
+ *
+ * Hostinger redeploys this app by checking the repository out again, so anything inside
+ * the checkout - including data/smartaisociety.sqlite - is replaced on every push. That
+ * quietly erased issued guard/resident IDs, bills and the geofence each time a change
+ * shipped. The ledger now lives outside the checkout, in the account's home directory,
+ * unless SMARTAI_DATA_DIR points somewhere else.
+ */
+function resolveDataDir(): string {
+  const candidates = [
+    process.env.SMARTAI_DATA_DIR,
+    path.join(os.homedir() || '', 'smartaisociety-data'),
+    path.resolve(process.cwd(), 'data'),
+  ].filter((value): value is string => Boolean(value && value.trim()));
+
+  for (const candidate of candidates) {
+    try {
+      fs.mkdirSync(candidate, { recursive: true });
+      fs.accessSync(candidate, fs.constants.W_OK);
+      return candidate;
+    } catch {
+      continue;
+    }
+  }
+  return path.resolve(process.cwd(), 'data');
+}
+
+const DB_DIR = resolveDataDir();
 const DB_PATH = path.join(DB_DIR, 'smartaisociety.sqlite');
+export const DB_LOCATION = DB_PATH;
 
 /**
  * Initialize SQLite Database using sql.js (WebAssembly)

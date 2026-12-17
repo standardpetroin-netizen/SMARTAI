@@ -6,7 +6,8 @@ import {
   getDb, 
   querySql, 
   executeSql, 
-  exportHostingerSqlDump 
+  exportHostingerSqlDump,
+  DB_LOCATION,
 } from './src/server/db.js';
 import {
   ensureColonyLayer,
@@ -768,6 +769,21 @@ app.post('/api/society-panel/enroll', async (req: Request, res: Response) => {
       pin: issued.pin,
       credential_id: issued.id,
       note: 'Give these two to the person. The PIN is shown once and can be reissued by the admin.',
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.get('/api/society-panel/storage', async (_req: Request, res: Response) => {
+  try {
+    const fs = await import('fs');
+    const stats = fs.statSync(DB_LOCATION);
+    res.json({
+      ledger_path: DB_LOCATION,
+      size_bytes: stats.size,
+      updated_at: stats.mtime.toISOString(),
+      note: 'The ledger lives outside the repository, so a deploy no longer replaces it.',
     });
   } catch (err: unknown) {
     res.status(500).json({ error: String(err) });

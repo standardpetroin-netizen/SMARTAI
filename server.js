@@ -28,10 +28,29 @@ var import_fs2 = __toESM(require("fs"));
 
 // src/server/db.ts
 var import_fs = __toESM(require("fs"));
+var import_os = __toESM(require("os"));
 var import_path = __toESM(require("path"));
 var db = null;
-var DB_DIR = import_path.default.resolve(process.cwd(), "data");
+function resolveDataDir() {
+  const candidates = [
+    process.env.SMARTAI_DATA_DIR,
+    import_path.default.join(import_os.default.homedir() || "", "smartaisociety-data"),
+    import_path.default.resolve(process.cwd(), "data")
+  ].filter((value) => Boolean(value && value.trim()));
+  for (const candidate of candidates) {
+    try {
+      import_fs.default.mkdirSync(candidate, { recursive: true });
+      import_fs.default.accessSync(candidate, import_fs.default.constants.W_OK);
+      return candidate;
+    } catch {
+      continue;
+    }
+  }
+  return import_path.default.resolve(process.cwd(), "data");
+}
+var DB_DIR = resolveDataDir();
 var DB_PATH = import_path.default.join(DB_DIR, "smartaisociety.sqlite");
+var DB_LOCATION = DB_PATH;
 var runtime = globalThis;
 function readPersistedDb() {
   try {
@@ -4675,6 +4694,20 @@ app.post("/api/society-panel/enroll", async (req, res) => {
       pin: issued.pin,
       credential_id: issued.id,
       note: "Give these two to the person. The PIN is shown once and can be reissued by the admin."
+    });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+app.get("/api/society-panel/storage", async (_req, res) => {
+  try {
+    const fs3 = await import("fs");
+    const stats = fs3.statSync(DB_LOCATION);
+    res.json({
+      ledger_path: DB_LOCATION,
+      size_bytes: stats.size,
+      updated_at: stats.mtime.toISOString(),
+      note: "The ledger lives outside the repository, so a deploy no longer replaces it."
     });
   } catch (err) {
     res.status(500).json({ error: String(err) });
