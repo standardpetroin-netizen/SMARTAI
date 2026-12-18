@@ -20,6 +20,7 @@ import { INSTALLATION_FEE, PER_USER_MONTHLY, inr } from '../data/hardwarePricing
 
 type Status = {
   platform: { configured: boolean; key_id: string; mode: string; webhook: boolean };
+  webhook?: { events: number; last: { event: string; handled: string; signature_ok: boolean; created_at: string } | null };
   society: { key_id: string; enabled: boolean; configured: boolean };
   plan: { installation_fee: number; per_user_monthly: number };
   subscription: { status?: string; flats?: number; renews_on?: string; active?: boolean } | null;
@@ -219,10 +220,26 @@ export const RazorpayDesk: React.FC<Props> = ({ societyId, showToast }) => {
               className="mt-1 w-full px-3 py-2 rounded-xl border border-slate-200 font-mono text-xs focus:outline-none focus:ring-2 focus:ring-blue-600"
             />
           </label>
-          <p className="text-[10px] text-slate-400">
-            Webhook URL: <span className="font-mono">/api/payments/razorpay/webhook</span>. Without it a payment is
-            still confirmed when the app asks about the order.
-          </p>
+          <div className="rounded-xl bg-slate-50 border border-slate-200 px-3 py-2 space-y-1">
+            <p className="text-[10px] text-slate-500">
+              Webhook URL in the Razorpay dashboard:{' '}
+              <span className="font-mono text-slate-700">https://smartaisociety.com/</span> or{' '}
+              <span className="font-mono text-slate-700">/api/payments/razorpay/webhook</span>. Both are accepted.
+            </p>
+            {status?.webhook?.last ? (
+              <p className="text-[10px] text-emerald-700 font-semibold">
+                Last webhook: {status.webhook.last.event} · {status.webhook.last.handled} ·{' '}
+                {String(status.webhook.last.created_at).slice(0, 16).replace('T', ' ')} ·{' '}
+                {status.webhook.last.signature_ok ? 'signed' : 'unsigned, confirmed with Razorpay'}
+                {' '}({status.webhook.events} total)
+              </p>
+            ) : (
+              <p className="text-[10px] text-slate-400">
+                No webhook has reached us yet. A payment is still confirmed when the app asks about the order, and the
+                webhook secret is optional: every event is checked with Razorpay before any bill is marked paid.
+              </p>
+            )}
+          </div>
           <button
             type="submit"
             disabled={busy}

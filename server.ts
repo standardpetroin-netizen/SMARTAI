@@ -48,6 +48,7 @@ import {
   pollOrder as rzpPollOrder,
   razorpayStatus,
   savePlatformKeys,
+  webhookHealth,
   saveSocietyKeys,
   subscriptionOf,
   verifyPayment as rzpVerifyPayment,
@@ -206,20 +207,29 @@ app.use('/api/colony/branding', express.json({ limit: '2mb' }));
 app.use('/api/society-panel/enroll', express.json({ limit: '6mb' }));
 // Razorpay signs the exact bytes it sent, so the webhook keeps its raw body. This must be
 // mounted before express.json() or the signature can never match.
-app.post(
-  '/api/payments/razorpay/webhook',
-  express.raw({ type: '*/*', limit: '1mb' }),
-  async (req: Request, res: Response) => {
-    try {
-      const raw = Buffer.isBuffer(req.body) ? req.body.toString('utf8') : String(req.body || '');
-      const out = await rzpWebhook(raw, String(req.headers['x-razorpay-signature'] || ''));
-      if (!out.ok) return res.status(400).json({ error: out.error });
-      res.json({ received: true, handled: out.handled });
-    } catch (err: unknown) {
-      res.status(500).json({ error: String(err) });
-    }
+const razorpayWebhook = async (req: Request, res: Response) => {
+  try {
+    const raw = Buffer.isBuffer(req.body) ? req.body.toString('utf8') : String(req.body || '');
+    const out = await rzpWebhook(raw, String(req.headers['x-razorpay-signature'] || ''));
+    if (!out.ok) return res.status(400).json({ error: out.error });
+    res.json({ received: true, handled: out.handled });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
   }
-);
+};
+
+app.post('/api/payments/razorpay/webhook', express.raw({ type: '*/*', limit: '1mb' }), razorpayWebhook);
+
+// The dashboard is pointed at the site root, so the root accepts the same signed call. A browser
+// GET still gets the site; only a POST with a Razorpay signature or event header is treated as one.
+app.post('/', express.raw({ type: '*/*', limit: '1mb' }), (req: Request, res: Response, next) => {
+  const looksRazorpay =
+    Boolean(req.headers['x-razorpay-signature']) ||
+    Boolean(req.headers['x-razorpay-event-id']) ||
+    String(req.headers['user-agent'] || '').includes('Razorpay');
+  if (!looksRazorpay) return next();
+  return razorpayWebhook(req, res);
+});
 app.use(express.json());
 
 // The colony ledger is live data: never let a browser or proxy serve a cached
@@ -1142,7 +1152,8 @@ app.get('/api/payments/razorpay/status', async (req: Request, res: Response) => 
     const status = await razorpayStatus(societyOf(req));
     const subscription = await subscriptionOf(societyOf(req));
     const held = await heldForSociety(societyOf(req));
-    res.json({ ...status, subscription, held_for_society: held });
+    const webhook = await webhookHealth();
+    res.json({ ...status, subscription, held_for_society: held, webhook });
   } catch (err: unknown) {
     res.status(500).json({ error: String(err) });
   }

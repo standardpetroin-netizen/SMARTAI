@@ -118,6 +118,18 @@ export async function ensureRazorpayLayer(): Promise<void> {
     )
   `);
   await executeSql(`
+    CREATE TABLE IF NOT EXISTS razorpay_webhook_events (
+      id TEXT PRIMARY KEY,
+      event TEXT DEFAULT '',
+      rzp_order_id TEXT DEFAULT '',
+      rzp_payment_id TEXT DEFAULT '',
+      signature_ok INTEGER DEFAULT 0,
+      handled TEXT DEFAULT '',
+      note TEXT DEFAULT '',
+      created_at TEXT
+    )
+  `);
+  await executeSql(`
     CREATE TABLE IF NOT EXISTS platform_subscriptions (
       society_id TEXT PRIMARY KEY,
       plan TEXT DEFAULT 'pro',
@@ -566,20 +578,65 @@ export async function pollOrder(orderRef: string): Promise<{ ok: boolean; error?
 }
 
 /**
+ * A webhook body is only a claim. Before any money is treated as received the payment is fetched
+ * back from the account that took the order, so a forged or replayed webhook cannot close a bill.
+ * This is also what lets the webhook work when no signing secret has been pasted yet.
+ */
+async function fetchPaymentForOrder(order: OrderRow, paymentId: string): Promise<any | null> {
+  try {
+    const keys = await keysFor(order.society_id, order.purpose as OrderPurpose);
+    if (!keys.keyId || !keys.keySecret) return null;
+    const payment = await call('GET', `/payments/${encodeURIComponent(paymentId)}`, keys);
+    if (!payment || String(payment.id || '') !== paymentId) return null;
+    return payment;
+  } catch {
+    return null;
+  }
+}
+
+async function logWebhookEvent(input: {
+  event: string;
+  orderId: string;
+  paymentId: string;
+  signatureOk: boolean;
+  handled: string;
+  note?: string;
+}): Promise<void> {
+  await executeSql(
+    `INSERT INTO razorpay_webhook_events (id, event, rzp_order_id, rzp_payment_id, signature_ok, handled, note, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      `rzw_${crypto.randomBytes(8).toString('hex')}`,
+      input.event,
+      input.orderId,
+      input.paymentId,
+      input.signatureOk ? 1 : 0,
+      input.handled,
+      String(input.note || '').slice(0, 300),
+      new Date().toISOString(),
+    ]
+  );
+}
+
+/**
  * Razorpay webhooks are the safety net: a resident who pays and closes the tab still gets a paid
  * bill. The body must be the raw bytes, so the route reads it with express.raw before json.
  */
-export async function handleWebhook(rawBody: string, signature: string): Promise<{ ok: boolean; error?: string; handled?: string }> {
+export async function handleWebhook(
+  rawBody: string,
+  signature: string
+): Promise<{ ok: boolean; error?: string; handled?: string }> {
   const platform = await platformKeys();
   const secrets = [platform.webhookSecret].filter(Boolean);
-  if (!secrets.length) return { ok: false, error: 'No webhook secret is configured.' };
-  const valid = secrets.some((secret) => {
-    const expected = crypto.createHmac('sha256', secret).update(rawBody).digest('hex');
-    const a = Buffer.from(expected, 'utf8');
-    const b = Buffer.from(String(signature || ''), 'utf8');
-    return a.length === b.length && crypto.timingSafeEqual(a, b);
-  });
-  if (!valid) return { ok: false, error: 'Bad webhook signature.' };
+  const signatureOk =
+    Boolean(signature) &&
+    secrets.length > 0 &&
+    secrets.some((secret) => {
+      const expected = crypto.createHmac('sha256', secret).update(rawBody).digest('hex');
+      const a = Buffer.from(expected, 'utf8');
+      const b = Buffer.from(String(signature || ''), 'utf8');
+      return a.length === b.length && crypto.timingSafeEqual(a, b);
+    });
 
   let event: any;
   try {
@@ -587,24 +644,95 @@ export async function handleWebhook(rawBody: string, signature: string): Promise
   } catch {
     return { ok: false, error: 'Webhook body is not JSON.' };
   }
+
+  const eventName = String(event?.event || '');
   const entity = event?.payload?.payment?.entity;
-  if (!entity) return { ok: true, handled: 'ignored' };
+  if (!entity) {
+    // The dashboard is subscribed to 69 events; anything without a payment is simply noted.
+    await logWebhookEvent({ event: eventName, orderId: '', paymentId: '', signatureOk, handled: 'ignored' });
+    return { ok: true, handled: 'ignored' };
+  }
+
   const orderId = String(entity.order_id || '');
+  const paymentId = String(entity.id || '');
   const rows = await querySql(`SELECT * FROM razorpay_orders WHERE rzp_order_id = ? LIMIT 1`, [orderId]);
   const order = rows[0] as unknown as OrderRow | undefined;
-  if (!order) return { ok: true, handled: 'no matching order' };
-  if (String(event.event) === 'payment.failed') {
+  if (!order) {
+    await logWebhookEvent({ event: eventName, orderId, paymentId, signatureOk, handled: 'no matching order' });
+    return { ok: true, handled: 'no matching order' };
+  }
+  if (order.status === 'paid') {
+    await logWebhookEvent({ event: eventName, orderId, paymentId, signatureOk, handled: 'already paid' });
+    return { ok: true, handled: 'already paid' };
+  }
+
+  // The body says what happened; Razorpay is asked what actually happened.
+  const provider = await fetchPaymentForOrder(order, paymentId);
+  if (!provider) {
+    // Without a confirmed payment nothing is settled. A 400 makes Razorpay retry, which is what
+    // we want when the lookup failed on a network blip.
+    await logWebhookEvent({
+      event: eventName,
+      orderId,
+      paymentId,
+      signatureOk,
+      handled: 'unconfirmed',
+      note: 'Razorpay could not be asked about this payment.',
+    });
+    return { ok: false, error: 'The payment could not be confirmed with Razorpay.' };
+  }
+
+  const providerStatus = String(provider.status || '');
+  if (providerStatus === 'failed') {
     await executeSql(`UPDATE razorpay_orders SET status = 'failed', failure_reason = ? WHERE id = ?`, [
-      String(entity.error_description || 'Payment failed at Razorpay.'),
+      String(provider.error_description || entity.error_description || 'Payment failed at Razorpay.'),
       order.id,
     ]);
+    await logWebhookEvent({ event: eventName, orderId, paymentId, signatureOk, handled: 'failed' });
     return { ok: true, handled: 'failed' };
   }
-  if (!(String(entity.status) === 'captured' || entity.captured === true)) {
-    return { ok: true, handled: `ignored ${entity.status}` };
+  if (!(providerStatus === 'captured' || provider.captured === true)) {
+    await logWebhookEvent({
+      event: eventName,
+      orderId,
+      paymentId,
+      signatureOk,
+      handled: `ignored ${providerStatus || 'unknown'}`,
+    });
+    return { ok: true, handled: `ignored ${providerStatus || 'unknown'}` };
   }
-  const out = await settle(order, String(entity.id), 'webhook', Number(entity.amount || 0));
-  return { ok: out.ok, error: out.error, handled: 'settled' };
+
+  const out = await settle(order, paymentId, 'webhook', Number(provider.amount || 0));
+  await logWebhookEvent({
+    event: eventName,
+    orderId,
+    paymentId,
+    signatureOk,
+    handled: out.ok ? 'settled' : 'not settled',
+    note: out.error || '',
+  });
+  return { ok: out.ok, error: out.error, handled: out.ok ? 'settled' : 'not settled' };
+}
+
+/** What the panel shows so the owner can see the webhook is really arriving. */
+export async function webhookHealth(): Promise<{
+  events: number;
+  last: { event: string; handled: string; signature_ok: boolean; created_at: string } | null;
+}> {
+  const rows = await querySql(`SELECT COUNT(*) AS n FROM razorpay_webhook_events`);
+  const last = await querySql(`SELECT * FROM razorpay_webhook_events ORDER BY created_at DESC LIMIT 1`);
+  const row = last[0];
+  return {
+    events: Number(rows[0]?.n || 0),
+    last: row
+      ? {
+          event: String(row.event || ''),
+          handled: String(row.handled || ''),
+          signature_ok: Boolean(row.signature_ok),
+          created_at: String(row.created_at || ''),
+        }
+      : null,
+  };
 }
 
 export async function subscriptionOf(societyId: string): Promise<Record<string, unknown> | null> {
