@@ -7171,6 +7171,10 @@ app.put("/api/colony/policy", async (req, res) => {
     res.status(500).json({ error: String(err) });
   }
 });
+var APK_RELEASE = "https://github.com/standardpetroin-netizen/SMARTAI/releases/latest/download/smartaisociety-apk.zip";
+app.get("/download/android", (_req, res) => {
+  res.redirect(302, APK_RELEASE);
+});
 app.get("/api/health", async (_req, res) => {
   try {
     const tableCounts = await querySql(`
@@ -10783,7 +10787,12 @@ if (import_fs3.default.existsSync(distIndex)) {
     console.log("[smartaisociety] Serving Flutter all-in-one app from " + flutterAppDir);
   }
   app.use(import_express.default.static(distDir));
-  app.get("*", (_req, res) => {
+  app.get("*", (req, res) => {
+    const looksLikeFile = /\.[a-z0-9]{2,5}$/i.test(req.path) || req.path.startsWith("/downloads/");
+    if (looksLikeFile) {
+      res.status(404).json({ error: "NOT_FOUND", path: req.path });
+      return;
+    }
     res.sendFile(distIndex);
   });
   console.log("[smartaisociety] Serving static build from " + distDir);

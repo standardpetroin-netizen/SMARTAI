@@ -682,6 +682,13 @@ app.put('/api/colony/policy', async (req: Request, res: Response) => {
   }
 });
 
+// One link to hand out for the Android build. The APK itself lives on the GitHub release, so the
+// site stays light and the link keeps working for every future version.
+const APK_RELEASE = 'https://github.com/standardpetroin-netizen/SMARTAI/releases/latest/download/smartaisociety-apk.zip';
+app.get('/download/android', (_req: Request, res: Response) => {
+  res.redirect(302, APK_RELEASE);
+});
+
 app.get('/api/health', async (_req: Request, res: Response) => {
   try {
     const tableCounts = await querySql(`
@@ -4761,7 +4768,14 @@ if (fs.existsSync(distIndex)) {
   }
 
   app.use(express.static(distDir));
-  app.get('*', (_req: Request, res: Response) => {
+  app.get('*', (req: Request, res: Response) => {
+    // A request for a file that is not there is not a page. Answering with the app shell and a
+    // 200 hid broken downloads behind a screen of HTML, so files now get an honest 404.
+    const looksLikeFile = /\.[a-z0-9]{2,5}$/i.test(req.path) || req.path.startsWith('/downloads/');
+    if (looksLikeFile) {
+      res.status(404).json({ error: 'NOT_FOUND', path: req.path });
+      return;
+    }
     res.sendFile(distIndex);
   });
   console.log('[smartaisociety] Serving static build from ' + distDir);
