@@ -1540,11 +1540,37 @@ export const CivicOpsProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       }),
     }).catch((err) => console.log('[SQL Backend Sync Note]:', err));
 
+    // The gate itself runs on its own pass: the server mints the OTP and sends it to the flat, so the
+    // guard can ask the delivery boy for a code the website never prints.
+    fetch('/api/gate/delivery/pre-approve', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        society_id: societyConfig.id,
+        unit: entry.unit,
+        carrier: entry.carrier,
+        permission: entry.permission === 'Allow to Doorstep' ? 'Doorstep' : 'Leave at Gate',
+        item_desc: entry.notes,
+        expected_window: entry.expectedWindow,
+      }),
+    })
+      .then((res) => res.json())
+      .then((json) => {
+        if (json?.otp) {
+          showToast(
+            'Gate OTP ban gaya',
+            `${entry.carrier} parcel for ${entry.unit}. Gate OTP ${json.otp}. Delivery boy ko yahi code dein, guard isi se entry dega.`,
+            'success'
+          );
+        }
+      })
+      .catch((err) => console.log('[Gate Pass Sync Note]:', err));
+
     setDeliveries((prev) => [newDelivery, ...prev]);
 
     showToast(
       'Pre-Approved Delivery Synced to Gate',
-      `${entry.carrier} parcel for ${entry.unit} registered. Gate Passcode: ${entry.passcode}. Guard terminal notified!`,
+      `${entry.carrier} parcel for ${entry.unit} registered. Guard ko order, flat aur aapka OTP dikhega.`,
       'success'
     );
   };

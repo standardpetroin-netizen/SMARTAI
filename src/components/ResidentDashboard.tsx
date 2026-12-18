@@ -24,6 +24,7 @@ import {
   Check,
   LogOut
 } from 'lucide-react';
+import ResidentDeliveryGate from './ResidentDeliveryGate';
 import { useCivicOps } from '../context/CivicOpsContext';
 import { CarrierType } from '../types';
 import { SectionAuthScreen } from './SectionAuthScreen';
@@ -676,6 +677,8 @@ export const ResidentDashboard: React.FC = () => {
                 ))}
             </div>
           </div>
+          {/* The gate's own OTP flow: this is the code the guard asks the delivery boy for. */}
+          <ResidentDeliveryGate unit={currentUnit} />
         </section>
       )}
 
