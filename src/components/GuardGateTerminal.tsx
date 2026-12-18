@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { 
   MapPin, 
   Search, 
@@ -86,6 +86,24 @@ export const GuardGateTerminal: React.FC = () => {
   // Delivery Passcode
   const [courierNameInput, setCourierNameInput] = useState<string>('');
   const [enteredPasscode, setEnteredPasscode] = useState<string>('');
+  // OWNER 18 Dec: the guard must not see the resident's code. He looks the delivery up, checks the
+  // photo and the order, and types the OTP the boy reads out from the resident's phone.
+  const [gatePass, setGatePass] = useState<{
+    id: string;
+    unit: string;
+    resident_name: string;
+    carrier: string;
+    order_ref: string;
+    item_desc: string;
+    permission: string;
+    agent_name: string;
+    photo: string;
+    status: string;
+    attempts_left: number;
+  } | null>(null);
+  const [gateOtp, setGateOtp] = useState('');
+  const [gateNote, setGateNote] = useState('');
+  const [gateBusy, setGateBusy] = useState(false);
   const [passcodeMatchNote, setPasscodeMatchNote] = useState<string | null>(null);
 
   // Manual visitor state
@@ -220,15 +238,6 @@ export const GuardGateTerminal: React.FC = () => {
     }
   };
 
-  const handleVerifyAndAdmit = () => {
-    if (!matchedDelivery) return;
-    admitDelivery(matchedDelivery.id, courierNameInput || matchedDelivery.agentName || 'Verified Courier');
-    setCourierNameInput('');
-    setEnteredPasscode('');
-    setPasscodeMatchNote('Admitted successfully! Barrier gate opened & resident notified.');
-    setTimeout(() => setPasscodeMatchNote(null), 4000);
-  };
-
   const handleCreateManualEntry = (e: React.FormEvent) => {
     e.preventDefault();
     if (!manualVisitorName.trim()) return;
@@ -248,16 +257,47 @@ export const GuardGateTerminal: React.FC = () => {
     setManualVehicle('');
   };
 
-  const handleCheckPasscode = (val: string) => {
-    setEnteredPasscode(val);
-    if (matchedDelivery && val.length >= 4) {
-      if (val === matchedDelivery.passcode) {
-        setPasscodeMatchNote('✓ Passcode Validated: Matches resident pre-approval.');
-      } else {
-        setPasscodeMatchNote('⚠️ Passcode mismatch: Check resident instructions.');
+  const loadGatePass = useCallback(async () => {
+    try {
+      const res = await fetch('/api/gate/delivery/queue');
+      const json = await res.json();
+      const waiting = (json?.passes || []).find((pass: { status: string }) => pass.status === 'AWAITING_OTP');
+      setGatePass(waiting || null);
+    } catch {
+      setGatePass(null);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadGatePass();
+  }, [loadGatePass]);
+
+  /// The code the resident received decides, and only the server can say whether it matches.
+  const handleGateVerify = async () => {
+    if (!gatePass) return;
+    if (gateOtp.trim().length !== 4) {
+      setGateNote('Delivery boy se 4 digit ka OTP lein.');
+      return;
+    }
+    setGateBusy(true);
+    try {
+      const res = await fetch(`/api/gate/delivery/${gatePass.id}/verify`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ otp: gateOtp.trim(), guard_name: guardProfile?.name || 'Guard', gate: 'Gate 02' }),
+      });
+      const json = await res.json();
+      setGateNote(json?.note || (res.ok ? 'OTP sahi. Entry de di gayi.' : 'OTP match nahi hua.'));
+      setGateOtp('');
+      if (res.ok) {
+        setPasscodeMatchNote('Barrier opened, entry logged with the delivery boy photo.');
+        setTimeout(() => setPasscodeMatchNote(null), 4000);
+        await loadGatePass();
       }
-    } else {
-      setPasscodeMatchNote(null);
+    } catch {
+      setGateNote('Verify fail ho gaya.');
+    } finally {
+      setGateBusy(false);
     }
   };
 
@@ -888,23 +928,59 @@ export const GuardGateTerminal: React.FC = () => {
             </div>
           </div>
 
-          {matchedDelivery && (
-            <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
-              <div>
-                <span className="font-bold text-slate-900 text-sm">
-                  {matchedDelivery.carrier} Delivery for {matchedDelivery.unit}
-                </span>
-                <p className="text-slate-500 mt-0.5">
-                  Policy: <strong>{matchedDelivery.permission}</strong> • Passcode: <strong className="font-mono">{matchedDelivery.passcode}</strong>
-                </p>
+          {gatePass ? (
+            <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200 space-y-3 text-xs">
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-start">
+                {/* The face the guard checks against the person holding the parcel. */}
+                <div className="relative h-16 w-16 shrink-0 overflow-hidden rounded-xl border border-slate-200 bg-violet-50">
+                  {gatePass.photo?.startsWith('data:image') ? (
+                    <img src={gatePass.photo} alt={gatePass.agent_name || gatePass.carrier} className="h-full w-full object-cover" />
+                  ) : (
+                    <div className="flex h-full w-full items-center justify-center text-[10px] text-rose-600">no photo</div>
+                  )}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <span className="font-bold text-slate-900 text-sm">
+                    {gatePass.carrier} · {gatePass.order_ref || 'no order no'}
+                  </span>
+                  <p className="text-slate-600 mt-0.5">{gatePass.item_desc || 'Order details nahi diye'}</p>
+                  <p className="text-slate-500 mt-0.5">
+                    Flat <strong>{gatePass.unit}</strong> · {gatePass.resident_name || 'resident'} · {gatePass.permission}
+                    {gatePass.agent_name ? ` · ${gatePass.agent_name}` : ''}
+                  </p>
+                  <p className="text-[11px] text-amber-700 mt-1">
+                    OTP resident ke phone par gaya hai. Delivery boy se code lein.
+                  </p>
+                </div>
               </div>
-
-              <button
-                onClick={handleVerifyAndAdmit}
-                className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow-xs transition-all cursor-pointer flex items-center gap-1.5"
-              >
-                <CheckCircle2 className="w-4 h-4" /> Admit Courier
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  value={gateOtp}
+                  onChange={(event) => setGateOtp(event.target.value.replace(/[^0-9]/g, '').slice(0, 4))}
+                  placeholder="OTP"
+                  inputMode="numeric"
+                  className="w-24 rounded-xl border border-slate-300 px-3 py-2 text-center font-mono text-sm tracking-widest outline-none focus:border-violet-400"
+                />
+                <button
+                  onClick={handleGateVerify}
+                  disabled={gateBusy}
+                  className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow-xs transition-all cursor-pointer flex items-center gap-1.5 disabled:opacity-60"
+                >
+                  <CheckCircle2 className="w-4 h-4" /> Verify & admit
+                </button>
+                <button
+                  onClick={loadGatePass}
+                  className="px-3 py-2 rounded-xl border border-slate-200 text-slate-600 text-xs"
+                >
+                  Refresh
+                </button>
+                <span className="text-[11px] text-slate-400">{gatePass.attempts_left} koshish baaki</span>
+              </div>
+              {gateNote && <p className="text-[11px] text-slate-700">{gateNote}</p>}
+            </div>
+          ) : (
+            <div className="bg-slate-50 p-4 rounded-2xl border border-dashed border-slate-300 text-xs text-slate-500">
+              Gate par koi delivery nahi. Delivery boy aaye to naya pass banaiye.
             </div>
           )}
         </div>
