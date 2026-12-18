@@ -1186,6 +1186,20 @@ export interface BackupResult {
 
 /** A real SQL dump on disk, with the counts read back so "backup taken" is not just a promise. */
 export async function runBackup(): Promise<BackupResult> {
+  // A binary copy next to the dump: it restores in one step, the dump is for the accountant and for
+  // moving to MySQL. Keeping both means a damaged ledger always has something exact to fall back to.
+  try {
+    const source = DB_LOCATION;
+    if (fs.existsSync(source)) {
+      const backupDir = path.join(path.dirname(source), 'backups');
+      fs.mkdirSync(backupDir, { recursive: true });
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+      fs.copyFileSync(source, path.join(backupDir, `smartaisociety-${stamp}.sqlite`));
+      pruneBackups(backupDir, 10);
+    }
+  } catch (err) {
+    console.error('[smartaisociety] binary snapshot failed:', err);
+  }
   const dump = await exportHostingerSqlDump();
   const dir = path.join(path.dirname(DB_LOCATION), 'backups');
   fs.mkdirSync(dir, { recursive: true });
@@ -1195,6 +1209,43 @@ export async function runBackup(): Promise<BackupResult> {
   const tables = (dump.match(/CREATE TABLE/gi) || []).length;
   const inserts = (dump.match(/INSERT INTO/gi) || []).length;
   return { file: path.basename(file), bytes: Buffer.byteLength(dump), tables, inserts, taken_at: new Date().toISOString() };
+}
+
+/** Keep the newest few of each kind, so the disk does not fill with old copies. */
+function pruneBackups(dir: string, keep: number): void {
+  try {
+    const groups = ['.sqlite', '.sql'];
+    for (const ext of groups) {
+      const files = fs
+        .readdirSync(dir)
+        .filter((name) => name.endsWith(ext))
+        .sort();
+      for (const name of files.slice(0, Math.max(files.length - keep, 0))) {
+        fs.unlinkSync(path.join(dir, name));
+      }
+    }
+  } catch {
+    /* pruning is housekeeping, never a reason to fail a backup */
+  }
+}
+
+/**
+ * OWNER 18 Dec 2026: the live ledger once came back malformed and there was nothing to restore from
+ * automatically. A snapshot now runs by itself once a day, so the next time something goes wrong the
+ * self-heal in db.ts has a good copy to fall back to.
+ */
+export async function dailyBackupIfDue(): Promise<BackupResult | null> {
+  const dir = path.join(path.dirname(DB_LOCATION), 'backups');
+  const today = new Date().toISOString().slice(0, 10);
+  try {
+    if (fs.existsSync(dir)) {
+      const done = fs.readdirSync(dir).some((name) => name.startsWith(`smartaisociety-${today}`));
+      if (done) return null;
+    }
+  } catch {
+    /* fall through and take one */
+  }
+  return runBackup();
 }
 
 /** Reads the newest dump back and proves it parses: tables, inserts and the societies it holds. */

@@ -74,6 +74,9 @@ export async function getDb(): Promise<Database> {
   );
 
   let existing = readPersistedDb();
+  if (existing && !looksLikeSqlite(existing)) {
+    existing = null;
+  }
 
   if (!existing && runtime.__SMARTAI_STORE__) {
     try {
@@ -88,13 +91,191 @@ export async function getDb(): Promise<Database> {
     existing = runtime.__SMARTAI_SEED__;
   }
 
-  db = existing ? new SQL.Database(existing) : new SQL.Database();
+  // Opening a damaged file throws "database disk image is malformed". Instead of serving that error to
+  // every resident, the damaged file is kept aside and the newest good backup is used; with no backup
+  // at all the society starts from the seeded schema so the gates and the app keep working.
+  if (existing) {
+    try {
+      db = new SQL.Database(existing);
+      if (!ledgerIsSane(db)) throw new Error('integrity check failed');
+    } catch (err) {
+      console.error('[smartaisociety] ledger could not be opened, recovering:', err);
+      quarantineLedger();
+      db = null;
+      const recovered = await newestGoodBackup(SQL);
+      db = recovered || new SQL.Database();
+      if (!recovered) console.error('[smartaisociety] no usable backup found, started a fresh ledger');
+    }
+  } else {
+    db = new SQL.Database();
+  }
 
   initSchema(db);
   saveDb(db);
   return db;
 }
 
+/**
+ * sql.js opens a partially written file without complaining and hands back a database with no tables,
+ * which is exactly the state that made the live site answer "malformed" to every request. So the
+ * verdict is: the integrity check must say ok AND the schema must actually be there.
+ */
+function ledgerIsSane(database: Database): boolean {
+  try {
+    const integrity = database.exec('PRAGMA integrity_check');
+    const verdict = String(integrity?.[0]?.values?.[0]?.[0] ?? '').toLowerCase();
+    if (verdict && verdict !== 'ok') return false;
+    const objects = database.exec(`SELECT count(*) FROM sqlite_master WHERE type = 'table'`);
+    return Number(objects?.[0]?.values?.[0]?.[0] ?? 0) > 0;
+  } catch {
+    return false;
+  }
+}
+
+/** A SQLite file always starts with this 16 byte phrase. A truncated or overwritten file does not. */
+function looksLikeSqlite(buffer: Uint8Array): boolean {
+  if (!buffer || buffer.length < 100) return false;
+  // "SQLite format 3" followed by a NUL byte: the header every SQLite file starts with.
+  const header = String.fromCharCode(...Array.from(buffer.subarray(0, 16)));
+  return header === 'SQLite format 3\u0000';
+}
+
+/** Move the damaged file out of the way, so the next boot does not try to open it again. */
+function quarantineLedger(): void {
+  try {
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const target = `${DB_PATH}.corrupt-${stamp}`;
+    fs.renameSync(DB_PATH, target);
+    console.error(`[smartaisociety] damaged ledger kept at ${target}`);
+  } catch (err) {
+    console.error('[smartaisociety] could not move the damaged ledger aside:', err);
+  }
+}
+
+/**
+ * The desk writes MySQL flavoured dumps (VARCHAR, ENGINE=InnoDB, NOW()), which SQLite refuses. A dump
+ * is still the only backup an older host may have, so it is replayed statement by statement with the
+ * MySQL parts translated and anything unparseable skipped: a partial restore of real bills beats an
+ * empty ledger.
+ */
+function mysqlToSqlite(statement: string): string {
+  let out = statement.replace(/`/g, '');
+  out = out.replace(/\bVARCHAR\s*\(\s*\d+\s*\)/gi, 'TEXT');
+  out = out.replace(/\bCHAR\s*\(\s*\d+\s*\)/gi, 'TEXT');
+  out = out.replace(/\b(TINYTEXT|MEDIUMTEXT|LONGTEXT|TEXT)\b/gi, 'TEXT');
+  out = out.replace(/\b(TINYINT|SMALLINT|MEDIUMINT|BIGINT|INT)\s*\(\s*\d+\s*\)/gi, 'INTEGER');
+  out = out.replace(/\b(TINYINT|SMALLINT|MEDIUMINT|BIGINT|INT)\b/gi, 'INTEGER');
+  out = out.replace(/\b(DECIMAL|NUMERIC|DOUBLE|FLOAT)\s*\([^)]*\)/gi, 'REAL');
+  out = out.replace(/\b(DECIMAL|NUMERIC|DOUBLE|FLOAT)\b/gi, 'REAL');
+  out = out.replace(/\b(TIMESTAMP|DATETIME|DATE|TIME)\b/gi, 'TEXT');
+  out = out.replace(/\b(LONGBLOB|MEDIUMBLOB|TINYBLOB|BLOB)\b/gi, 'BLOB');
+  out = out.replace(/\bBOOLEAN\b/gi, 'INTEGER');
+  out = out.replace(/\bENUM\s*\([^)]*\)/gi, 'TEXT');
+  out = out.replace(/\bJSON\b/gi, 'TEXT');
+  out = out.replace(/\bUNSIGNED\b/gi, '');
+  out = out.replace(/\bAUTO_INCREMENT\b/gi, '');
+  out = out.replace(/\bCHARACTER SET \w+/gi, '');
+  out = out.replace(/\bCOLLATE[= ]\w+/gi, '');
+  out = out.replace(/\bON UPDATE CURRENT_TIMESTAMP\b/gi, '');
+  out = out.replace(/\)\s*ENGINE\s*=\s*\w+[^;]*/gi, ')');
+  out = out.replace(/\bNOW\s*\(\s*\)/gi, 'CURRENT_TIMESTAMP');
+  return out.replace(/\s+/g, ' ').trim();
+}
+
+/** Split a dump into statements, so one unsupported line cannot lose the whole restore. */
+function splitStatements(dump: string): string[] {
+  const statements: string[] = [];
+  let current = '';
+  for (const line of dump.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('--') || trimmed.startsWith('/*!')) continue;
+    if (/^(CREATE DATABASE|USE |SET |LOCK TABLES|UNLOCK TABLES|DELIMITER)/i.test(trimmed)) continue;
+    current += ` ${trimmed}`;
+    if (trimmed.endsWith(';')) {
+      statements.push(current.trim());
+      current = '';
+    }
+  }
+  if (current.trim()) statements.push(current.trim());
+  return statements;
+}
+
+function replayDump(database: Database, dump: string): { ok: number; failed: number } {
+  let ok = 0;
+  let failed = 0;
+  for (const statement of splitStatements(dump)) {
+    const translated = mysqlToSqlite(statement);
+    if (!translated || translated === ';') continue;
+    // Index and foreign key lines inside a CREATE TABLE are the usual casualties; they are not needed
+    // to read the data back, and initSchema recreates what the app needs.
+    try {
+      database.run(translated);
+      ok += 1;
+    } catch {
+      failed += 1;
+    }
+  }
+  return { ok, failed };
+}
+
+/** The newest backup that actually opens and passes a quick check. */
+async function newestGoodBackup(SQL: { Database: new (data?: Uint8Array) => Database }): Promise<Database | null> {
+  const dir = path.join(DB_DIR, 'backups');
+  try {
+    if (!fs.existsSync(dir)) return null;
+    const files = fs
+      .readdirSync(dir)
+      .filter((name) => name.endsWith('.sqlite') || name.endsWith('.db'))
+      .sort()
+      .reverse();
+    for (const name of files.slice(0, 5)) {
+      try {
+        const bytes = fs.readFileSync(path.join(dir, name));
+        const candidate = new SQL.Database(bytes);
+        candidate.exec('PRAGMA quick_check');
+        console.error(`[smartaisociety] recovered the ledger from backup ${name}`);
+        return candidate;
+      } catch {
+        continue;
+      }
+    }
+    // The desk takes SQL dumps rather than binary copies, so those are replayed into a fresh ledger.
+    const dumps = fs
+      .readdirSync(dir)
+      .filter((name) => name.endsWith('.sql'))
+      .sort()
+      .reverse();
+    for (const name of dumps.slice(0, 3)) {
+      try {
+        const dump = fs.readFileSync(path.join(dir, name), 'utf8');
+        const candidate = new SQL.Database();
+        const replay = replayDump(candidate, dump);
+        const societies = candidate.exec('SELECT count(*) AS n FROM societies');
+        const count = Number(societies?.[0]?.values?.[0]?.[0] ?? 0);
+        if (count > 0) {
+          console.error(
+            `[smartaisociety] replayed the ledger from SQL dump ${name}: ${count} societies, ${replay.ok} statements ok, ${replay.failed} skipped`
+          );
+          return candidate;
+        }
+      } catch (err) {
+        console.error(`[smartaisociety] dump ${name} did not replay:`, err);
+        continue;
+      }
+    }
+  } catch (err) {
+    console.error('[smartaisociety] backup scan failed:', err);
+  }
+  return null;
+}
+
+/**
+ * OWNER 18 Dec 2026 incident: the live ledger came back "database disk image is malformed".
+ * The cause was this write: `writeFileSync` truncates the file first, so a restart, a second worker or
+ * a deploy landing in that instant leaves half a database on disk and every request after it fails.
+ * The write now goes to a temporary file, is flushed, and is renamed over the real one, which is atomic
+ * on every POSIX filesystem. A reader either sees the old complete file or the new complete file.
+ */
 export function saveDb(database: Database): void {
   try {
     const data = database.export();
@@ -103,7 +284,15 @@ export function saveDb(database: Database): void {
       if (!fs.existsSync(DB_DIR)) {
         fs.mkdirSync(DB_DIR, { recursive: true });
       }
-      fs.writeFileSync(DB_PATH, Buffer.from(data));
+      const tmp = `${DB_PATH}.tmp-${process.pid}`;
+      const fd = fs.openSync(tmp, 'w');
+      try {
+        fs.writeFileSync(fd, Buffer.from(data));
+        fs.fsyncSync(fd);
+      } finally {
+        fs.closeSync(fd);
+      }
+      fs.renameSync(tmp, DB_PATH);
     } catch {
       // Read-only or diskless runtime: the edge store below keeps the state.
     }

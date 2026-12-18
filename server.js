@@ -67,6 +67,9 @@ async function getDb() {
     runtime.__SQLJS_CONFIG__ ?? (runtime.__SQLJS_WASM_BINARY__ ? { wasmBinary: runtime.__SQLJS_WASM_BINARY__ } : void 0)
   );
   let existing = readPersistedDb();
+  if (existing && !looksLikeSqlite(existing)) {
+    existing = null;
+  }
   if (!existing && runtime.__SMARTAI_STORE__) {
     try {
       existing = await runtime.__SMARTAI_STORE__.load();
@@ -77,10 +80,144 @@ async function getDb() {
   if (!existing && runtime.__SMARTAI_SEED__) {
     existing = runtime.__SMARTAI_SEED__;
   }
-  db = existing ? new SQL.Database(existing) : new SQL.Database();
+  if (existing) {
+    try {
+      db = new SQL.Database(existing);
+      if (!ledgerIsSane(db)) throw new Error("integrity check failed");
+    } catch (err) {
+      console.error("[smartaisociety] ledger could not be opened, recovering:", err);
+      quarantineLedger();
+      db = null;
+      const recovered = await newestGoodBackup(SQL);
+      db = recovered || new SQL.Database();
+      if (!recovered) console.error("[smartaisociety] no usable backup found, started a fresh ledger");
+    }
+  } else {
+    db = new SQL.Database();
+  }
   initSchema(db);
   saveDb(db);
   return db;
+}
+function ledgerIsSane(database) {
+  try {
+    const integrity = database.exec("PRAGMA integrity_check");
+    const verdict = String(integrity?.[0]?.values?.[0]?.[0] ?? "").toLowerCase();
+    if (verdict && verdict !== "ok") return false;
+    const objects = database.exec(`SELECT count(*) FROM sqlite_master WHERE type = 'table'`);
+    return Number(objects?.[0]?.values?.[0]?.[0] ?? 0) > 0;
+  } catch {
+    return false;
+  }
+}
+function looksLikeSqlite(buffer) {
+  if (!buffer || buffer.length < 100) return false;
+  const header = String.fromCharCode(...Array.from(buffer.subarray(0, 16)));
+  return header === "SQLite format 3\0";
+}
+function quarantineLedger() {
+  try {
+    const stamp = (/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-");
+    const target = `${DB_PATH}.corrupt-${stamp}`;
+    import_fs.default.renameSync(DB_PATH, target);
+    console.error(`[smartaisociety] damaged ledger kept at ${target}`);
+  } catch (err) {
+    console.error("[smartaisociety] could not move the damaged ledger aside:", err);
+  }
+}
+function mysqlToSqlite(statement) {
+  let out = statement.replace(/`/g, "");
+  out = out.replace(/\bVARCHAR\s*\(\s*\d+\s*\)/gi, "TEXT");
+  out = out.replace(/\bCHAR\s*\(\s*\d+\s*\)/gi, "TEXT");
+  out = out.replace(/\b(TINYTEXT|MEDIUMTEXT|LONGTEXT|TEXT)\b/gi, "TEXT");
+  out = out.replace(/\b(TINYINT|SMALLINT|MEDIUMINT|BIGINT|INT)\s*\(\s*\d+\s*\)/gi, "INTEGER");
+  out = out.replace(/\b(TINYINT|SMALLINT|MEDIUMINT|BIGINT|INT)\b/gi, "INTEGER");
+  out = out.replace(/\b(DECIMAL|NUMERIC|DOUBLE|FLOAT)\s*\([^)]*\)/gi, "REAL");
+  out = out.replace(/\b(DECIMAL|NUMERIC|DOUBLE|FLOAT)\b/gi, "REAL");
+  out = out.replace(/\b(TIMESTAMP|DATETIME|DATE|TIME)\b/gi, "TEXT");
+  out = out.replace(/\b(LONGBLOB|MEDIUMBLOB|TINYBLOB|BLOB)\b/gi, "BLOB");
+  out = out.replace(/\bBOOLEAN\b/gi, "INTEGER");
+  out = out.replace(/\bENUM\s*\([^)]*\)/gi, "TEXT");
+  out = out.replace(/\bJSON\b/gi, "TEXT");
+  out = out.replace(/\bUNSIGNED\b/gi, "");
+  out = out.replace(/\bAUTO_INCREMENT\b/gi, "");
+  out = out.replace(/\bCHARACTER SET \w+/gi, "");
+  out = out.replace(/\bCOLLATE[= ]\w+/gi, "");
+  out = out.replace(/\bON UPDATE CURRENT_TIMESTAMP\b/gi, "");
+  out = out.replace(/\)\s*ENGINE\s*=\s*\w+[^;]*/gi, ")");
+  out = out.replace(/\bNOW\s*\(\s*\)/gi, "CURRENT_TIMESTAMP");
+  return out.replace(/\s+/g, " ").trim();
+}
+function splitStatements(dump) {
+  const statements = [];
+  let current = "";
+  for (const line of dump.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("--") || trimmed.startsWith("/*!")) continue;
+    if (/^(CREATE DATABASE|USE |SET |LOCK TABLES|UNLOCK TABLES|DELIMITER)/i.test(trimmed)) continue;
+    current += ` ${trimmed}`;
+    if (trimmed.endsWith(";")) {
+      statements.push(current.trim());
+      current = "";
+    }
+  }
+  if (current.trim()) statements.push(current.trim());
+  return statements;
+}
+function replayDump(database, dump) {
+  let ok = 0;
+  let failed = 0;
+  for (const statement of splitStatements(dump)) {
+    const translated = mysqlToSqlite(statement);
+    if (!translated || translated === ";") continue;
+    try {
+      database.run(translated);
+      ok += 1;
+    } catch {
+      failed += 1;
+    }
+  }
+  return { ok, failed };
+}
+async function newestGoodBackup(SQL) {
+  const dir = import_path.default.join(DB_DIR, "backups");
+  try {
+    if (!import_fs.default.existsSync(dir)) return null;
+    const files = import_fs.default.readdirSync(dir).filter((name) => name.endsWith(".sqlite") || name.endsWith(".db")).sort().reverse();
+    for (const name of files.slice(0, 5)) {
+      try {
+        const bytes = import_fs.default.readFileSync(import_path.default.join(dir, name));
+        const candidate = new SQL.Database(bytes);
+        candidate.exec("PRAGMA quick_check");
+        console.error(`[smartaisociety] recovered the ledger from backup ${name}`);
+        return candidate;
+      } catch {
+        continue;
+      }
+    }
+    const dumps = import_fs.default.readdirSync(dir).filter((name) => name.endsWith(".sql")).sort().reverse();
+    for (const name of dumps.slice(0, 3)) {
+      try {
+        const dump = import_fs.default.readFileSync(import_path.default.join(dir, name), "utf8");
+        const candidate = new SQL.Database();
+        const replay = replayDump(candidate, dump);
+        const societies = candidate.exec("SELECT count(*) AS n FROM societies");
+        const count = Number(societies?.[0]?.values?.[0]?.[0] ?? 0);
+        if (count > 0) {
+          console.error(
+            `[smartaisociety] replayed the ledger from SQL dump ${name}: ${count} societies, ${replay.ok} statements ok, ${replay.failed} skipped`
+          );
+          return candidate;
+        }
+      } catch (err) {
+        console.error(`[smartaisociety] dump ${name} did not replay:`, err);
+        continue;
+      }
+    }
+  } catch (err) {
+    console.error("[smartaisociety] backup scan failed:", err);
+  }
+  return null;
 }
 function saveDb(database) {
   try {
@@ -89,7 +226,15 @@ function saveDb(database) {
       if (!import_fs.default.existsSync(DB_DIR)) {
         import_fs.default.mkdirSync(DB_DIR, { recursive: true });
       }
-      import_fs.default.writeFileSync(DB_PATH, Buffer.from(data));
+      const tmp = `${DB_PATH}.tmp-${process.pid}`;
+      const fd = import_fs.default.openSync(tmp, "w");
+      try {
+        import_fs.default.writeFileSync(fd, Buffer.from(data));
+        import_fs.default.fsyncSync(fd);
+      } finally {
+        import_fs.default.closeSync(fd);
+      }
+      import_fs.default.renameSync(tmp, DB_PATH);
     } catch {
     }
     if (runtime.__SMARTAI_STORE__) {
@@ -8681,6 +8826,18 @@ async function auditTrail(societyId, limit = 100) {
   );
 }
 async function runBackup() {
+  try {
+    const source = DB_LOCATION;
+    if (import_fs2.default.existsSync(source)) {
+      const backupDir = import_path2.default.join(import_path2.default.dirname(source), "backups");
+      import_fs2.default.mkdirSync(backupDir, { recursive: true });
+      const stamp2 = (/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-");
+      import_fs2.default.copyFileSync(source, import_path2.default.join(backupDir, `smartaisociety-${stamp2}.sqlite`));
+      pruneBackups(backupDir, 10);
+    }
+  } catch (err) {
+    console.error("[smartaisociety] binary snapshot failed:", err);
+  }
   const dump = await exportHostingerSqlDump();
   const dir = import_path2.default.join(import_path2.default.dirname(DB_LOCATION), "backups");
   import_fs2.default.mkdirSync(dir, { recursive: true });
@@ -8690,6 +8847,30 @@ async function runBackup() {
   const tables = (dump.match(/CREATE TABLE/gi) || []).length;
   const inserts = (dump.match(/INSERT INTO/gi) || []).length;
   return { file: import_path2.default.basename(file), bytes: Buffer.byteLength(dump), tables, inserts, taken_at: (/* @__PURE__ */ new Date()).toISOString() };
+}
+function pruneBackups(dir, keep) {
+  try {
+    const groups = [".sqlite", ".sql"];
+    for (const ext of groups) {
+      const files = import_fs2.default.readdirSync(dir).filter((name) => name.endsWith(ext)).sort();
+      for (const name of files.slice(0, Math.max(files.length - keep, 0))) {
+        import_fs2.default.unlinkSync(import_path2.default.join(dir, name));
+      }
+    }
+  } catch {
+  }
+}
+async function dailyBackupIfDue() {
+  const dir = import_path2.default.join(import_path2.default.dirname(DB_LOCATION), "backups");
+  const today = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+  try {
+    if (import_fs2.default.existsSync(dir)) {
+      const done = import_fs2.default.readdirSync(dir).some((name) => name.startsWith(`smartaisociety-${today}`));
+      if (done) return null;
+    }
+  } catch {
+  }
+  return runBackup();
 }
 async function verifyLatestBackup() {
   const dir = import_path2.default.join(import_path2.default.dirname(DB_LOCATION), "backups");
@@ -16159,6 +16340,15 @@ if (import_fs3.default.existsSync(distIndex)) {
 setInterval(() => {
   void escalateDueAlarms().catch(() => void 0);
 }, 15e3);
+var lastBackupDay = "";
+setInterval(() => {
+  const today = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+  if (lastBackupDay === today) return;
+  lastBackupDay = today;
+  void dailyBackupIfDue().then((out) => {
+    if (out) console.log("[smartaisociety] daily backup:", out.file, out.bytes, "bytes");
+  }).catch((err) => console.error("[smartaisociety] daily backup failed:", err));
+}, 30 * 60 * 1e3);
 var lastAutoRunDay = "";
 setInterval(() => {
   const today = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);

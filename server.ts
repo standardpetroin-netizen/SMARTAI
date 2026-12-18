@@ -223,6 +223,7 @@ import {
   billingPreview,
   runBilling,
   dueAutoRuns,
+  dailyBackupIfDue,
   applyLateFees,
   flatLedger,
   collectionReport,
@@ -6246,6 +6247,19 @@ setInterval(() => {
 // The monthly billing clock. Every ten minutes it asks whether any colony has reached its billing day
 // or its grace window, so the maintenance run and the late fee happen without anyone pressing a button.
 // Both steps are idempotent per period, so the repeat calls cost nothing and bill nobody twice.
+// A daily snapshot, so a damaged ledger always has a good copy to fall back to.
+let lastBackupDay = '';
+setInterval(() => {
+  const today = new Date().toISOString().slice(0, 10);
+  if (lastBackupDay === today) return;
+  lastBackupDay = today;
+  void dailyBackupIfDue()
+    .then((out) => {
+      if (out) console.log('[smartaisociety] daily backup:', out.file, out.bytes, 'bytes');
+    })
+    .catch((err) => console.error('[smartaisociety] daily backup failed:', err));
+}, 30 * 60 * 1000);
+
 let lastAutoRunDay = '';
 setInterval(() => {
   const today = new Date().toISOString().slice(0, 10);
