@@ -6,6 +6,14 @@
     <title>smartaisociety - Autonomous Smart Living & Society Platform</title>
     <meta name="description" content="smartaisociety is the multi-tenant operating system for residential welfare associations, high-rises, and gated townships with automated society provisioning, drone surveillance, guard patrols, waste tracking, and IoT water automation." />
     <link rel="icon" type="image/png" sizes="32x32" href="/favicon32.png" />
+    <!-- Installable on a phone: manifest, icons and a small service worker that keeps the shell offline -->
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <meta name="theme-color" content="#05070D" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="SMARTAI" />
     <link rel="icon" type="image/png" sizes="64x64" href="/favicon64.png" />
     <link rel="apple-touch-icon" sizes="180x180" href="/favicon180.png" />
     <link rel="mask-icon" href="/smartai-mark.png" color="#22d3ee" />
@@ -44,6 +52,14 @@
   <body>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
+      <script>
+      // The shell is cached so a resident still sees their flat in a dead zone; API calls always go live.
+      if ('serviceWorker' in navigator) {
+        window.addEventListener('load', function () {
+          navigator.serviceWorker.register('/sw.js').catch(function () {});
+        });
+      }
+    </script>
   </body>
 </html>
 

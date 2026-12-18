@@ -204,10 +204,17 @@ async function issueOtp(societyId: string, passId: string, unit: string, phone: 
     [hashOtp(societyId, passId, otp), otp, expiresAt, societyId, passId]
   );
   // The flat is told the code, so the delivery boy has to ask the resident for it at the door.
-  const delivery = await sendTextToPhone(societyId, phone, {
-    title: 'SMARTAI delivery OTP',
-    body: `${label} aapke flat ${unit} ke liye gate par hai. Gate OTP ${otp}. Delivery boy ko yahi code dein. Code ${OTP_TTL_MINUTES} minute me expire hoga.`,
-  });
+  const delivery = await sendTextToPhone(
+    societyId,
+    phone,
+    {
+      title: 'SMARTAI delivery OTP',
+      body: `${label} aapke flat ${unit} ke liye gate par hai. Gate OTP ${otp}. Delivery boy ko yahi code dein. Code ${OTP_TTL_MINUTES} minute me expire hoga.`,
+      priority: 5,
+      tags: ['package', 'key'],
+    },
+    unit
+  );
   await executeSql(`UPDATE delivery_passes SET otp_sent_via = ? WHERE society_id = ? AND id = ?`, [
     delivery.ok ? delivery.channel : 'not sent',
     societyId,

@@ -3860,6 +3860,26 @@ async function ensureNotifyLayer() {
   await executeSql(
     `CREATE INDEX IF NOT EXISTS idx_notify_deliveries_society ON notify_deliveries(society_id, created_at)`
   );
+  await executeSql(`
+    CREATE TABLE IF NOT EXISTS notify_topics (
+      id TEXT PRIMARY KEY,
+      society_id TEXT NOT NULL,
+      unit TEXT DEFAULT '',
+      kind TEXT DEFAULT 'resident',
+      topic TEXT NOT NULL,
+      label TEXT DEFAULT '',
+      active INTEGER DEFAULT 1,
+      sends INTEGER DEFAULT 0,
+      last_ok_at TEXT DEFAULT '',
+      last_error TEXT DEFAULT '',
+      created_at TEXT,
+      updated_at TEXT
+    )
+  `);
+  await executeSql(
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_notify_topics_unit ON notify_topics(society_id, kind, unit)`
+  );
+  await executeSql(`CREATE UNIQUE INDEX IF NOT EXISTS idx_notify_topics_topic ON notify_topics(topic)`);
 }
 async function channelSettings(societyId) {
   const row = await channelRow(societyId);
@@ -4066,7 +4086,11 @@ async function sendFcm(serviceAccount, token2, message) {
   }
   return { ok: true, providerId: String(json?.name || "") };
 }
-async function sendTextToPhone(societyId, phone, message) {
+async function sendTextToPhone(societyId, phone, message, unit) {
+  if (unit) {
+    const free = await sendFlatAlert(societyId, unit, message);
+    if (free.ok) return free;
+  }
   const row = await channelRow(societyId);
   const number = String(phone || "").trim();
   if (!number) return { ok: false, channel: "none", error: "No phone number on the flat." };
@@ -4085,7 +4109,141 @@ async function sendTextToPhone(societyId, phone, message) {
     if (sms.ok) return { ok: true, channel: "sms" };
     return { ok: false, channel: "none", error: sms.error };
   }
-  return { ok: false, channel: "none", error: "no channel is configured" };
+  return {
+    ok: false,
+    channel: "none",
+    error: unit ? "flat ne free phone alerts on nahi kiye aur koi paid channel configured nahi hai" : "no channel is configured"
+  };
+}
+var NTFY_BASE = String(process.env.NTFY_BASE || "https://ntfy.sh").replace(/\/+$/, "");
+var notifyLayerReady = false;
+async function ensureTopicLayer() {
+  if (notifyLayerReady) return;
+  await ensureNotifyLayer();
+  notifyLayerReady = true;
+}
+function topicSlug(value) {
+  return String(value || "flat").toLowerCase().replace(/[^a-z0-9]+/g, "").slice(0, 12) || "flat";
+}
+function topicView(row) {
+  const topic = String(row.topic || "");
+  return {
+    id: String(row.id || ""),
+    unit: String(row.unit || ""),
+    kind: String(row.kind || "resident"),
+    topic,
+    label: String(row.label || ""),
+    active: Number(row.active ?? 1) === 1,
+    subscribe_url: `${NTFY_BASE}/${topic}`,
+    app_url: `ntfy://${NTFY_BASE.replace(/^https?:\/\//, "")}/${topic}`,
+    sends: Number(row.sends || 0),
+    last_ok_at: String(row.last_ok_at || ""),
+    last_error: String(row.last_error || "")
+  };
+}
+async function enablePhoneTopic(societyId, unit, kind = "resident", label = "") {
+  await ensureTopicLayer();
+  const flat = String(unit || "").toUpperCase().trim();
+  const existing = await querySql(
+    `SELECT * FROM notify_topics WHERE society_id = ? AND kind = ? AND UPPER(unit) = ? LIMIT 1`,
+    [societyId, kind, flat]
+  );
+  if (existing[0]) {
+    await executeSql(`UPDATE notify_topics SET active = 1, updated_at = ? WHERE id = ?`, [
+      (/* @__PURE__ */ new Date()).toISOString(),
+      String(existing[0].id)
+    ]);
+    return topicView({ ...existing[0], active: 1 });
+  }
+  const topic = `smartai-${topicSlug(flat)}-${import_node_crypto.default.randomBytes(5).toString("hex")}`;
+  const now4 = (/* @__PURE__ */ new Date()).toISOString();
+  await executeSql(
+    `INSERT INTO notify_topics (id, society_id, unit, kind, topic, label, active, sends, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, 1, 0, ?, ?)`,
+    [`ntp_${import_node_crypto.default.randomBytes(8).toString("hex")}`, societyId, flat, kind, topic, label || flat, now4, now4]
+  );
+  const rows = await querySql(
+    `SELECT * FROM notify_topics WHERE society_id = ? AND kind = ? AND UPPER(unit) = ? LIMIT 1`,
+    [societyId, kind, flat]
+  );
+  return topicView(rows[0] || {});
+}
+async function phoneTopicFor(societyId, unit, kind = "resident") {
+  await ensureTopicLayer();
+  const rows = await querySql(
+    `SELECT * FROM notify_topics WHERE society_id = ? AND kind = ? AND UPPER(unit) = ? AND active = 1 LIMIT 1`,
+    [societyId, kind, String(unit || "").toUpperCase().trim()]
+  );
+  return rows[0] ? topicView(rows[0]) : null;
+}
+async function disablePhoneTopic(societyId, unit, kind = "resident") {
+  await executeSql(
+    `UPDATE notify_topics SET active = 0, updated_at = ? WHERE society_id = ? AND kind = ? AND UPPER(unit) = ?`,
+    [(/* @__PURE__ */ new Date()).toISOString(), societyId, kind, String(unit || "").toUpperCase().trim()]
+  );
+  return true;
+}
+async function listPhoneTopics(societyId) {
+  await ensureTopicLayer();
+  const rows = await querySql(
+    `SELECT * FROM notify_topics WHERE society_id = ? ORDER BY active DESC, unit ASC LIMIT 400`,
+    [societyId]
+  );
+  return rows.map(topicView);
+}
+async function sendNtfy(topic, message) {
+  const clean = String(topic || "").trim();
+  if (!clean) return { ok: false, error: "No topic." };
+  const headers = {
+    Title: message.title.slice(0, 120),
+    Priority: String(message.priority ?? 3),
+    Tags: (message.tags || ["bell"]).join(",")
+  };
+  if (message.click) headers.Click = message.click;
+  try {
+    const res = await fetch(`${NTFY_BASE}/${encodeURIComponent(clean)}`, {
+      method: "POST",
+      headers: { ...headers, "Content-Type": "text/plain; charset=utf-8" },
+      body: message.body.slice(0, 3e3),
+      signal: AbortSignal.timeout(8e3)
+    });
+    const text = await res.text();
+    if (!res.ok) return { ok: false, error: `ntfy ${res.status}: ${text.slice(0, 120)}` };
+    let id5 = "";
+    try {
+      id5 = String(JSON.parse(text).id || "");
+    } catch {
+      id5 = "";
+    }
+    return { ok: true, providerId: id5 };
+  } catch (err) {
+    return { ok: false, error: String(err.message).slice(0, 160) };
+  }
+}
+async function sendFlatAlert(societyId, unit, message) {
+  const target = await phoneTopicFor(societyId, unit);
+  if (!target) return { ok: false, channel: "none", error: "flat ne phone alerts on nahi kiye" };
+  const out = await sendNtfy(target.topic, message);
+  await executeSql(
+    `UPDATE notify_topics SET sends = sends + 1, last_ok_at = ?, last_error = ?, updated_at = ? WHERE id = ?`,
+    [out.ok ? (/* @__PURE__ */ new Date()).toISOString() : target.last_ok_at, out.ok ? "" : String(out.error || ""), (/* @__PURE__ */ new Date()).toISOString(), target.id]
+  );
+  if (!out.ok) return { ok: false, channel: "ntfy", error: out.error };
+  await executeSql(
+    `INSERT INTO notify_deliveries (id, society_id, notification_id, channel, target, audience, status, provider_id,
+       error, severity, created_at) VALUES (?, ?, ?, 'ntfy', ?, ?, 'sent', ?, '', ?, ?)`,
+    [
+      `ndl_${import_node_crypto.default.randomBytes(8).toString("hex")}`,
+      societyId,
+      "",
+      `flat ${unit}`,
+      "unit",
+      out.providerId || "",
+      message.priority && message.priority >= 4 ? "CRITICAL" : "INFO",
+      (/* @__PURE__ */ new Date()).toISOString()
+    ]
+  );
+  return { ok: true, channel: "ntfy" };
 }
 async function sendWhatsApp(row, phone, message) {
   const to = String(phone || "").replace(/[^0-9]/g, "");
@@ -4229,7 +4387,34 @@ async function deliverNotification(input) {
       }
     }
   }
-  if (!serviceAccount && !whatsappReady && !smsReady) {
+  const topics = input.unit ? [await phoneTopicFor(input.societyId, input.unit)].filter(Boolean) : (await listPhoneTopics(input.societyId)).filter((topic) => topic.active && topic.kind === "resident");
+  const topicList = input.audience === "all" ? topics.slice(0, 400) : topics.slice(0, input.unit ? 1 : 40);
+  for (const topic of topicList) {
+    attempted += 1;
+    try {
+      const out = await sendNtfy(topic.topic, {
+        title: input.title,
+        body: input.body,
+        priority: critical ? 5 : 3,
+        tags: critical ? ["rotating_light"] : ["bell"]
+      });
+      await executeSql(
+        `UPDATE notify_topics SET sends = sends + 1, last_ok_at = ?, last_error = ?, updated_at = ? WHERE id = ?`,
+        [out.ok ? (/* @__PURE__ */ new Date()).toISOString() : topic.last_ok_at, out.ok ? "" : String(out.error || ""), (/* @__PURE__ */ new Date()).toISOString(), topic.id]
+      );
+      if (out.ok) {
+        sent += 1;
+        await logDelivery(input, "ntfy", `flat ${topic.unit}`, "sent", out.providerId || "", "", input.audience);
+      } else {
+        failed += 1;
+        await logDelivery(input, "ntfy", `flat ${topic.unit}`, "failed", "", out.error || "", input.audience);
+      }
+    } catch (err) {
+      failed += 1;
+      await logDelivery(input, "ntfy", `flat ${topic.unit}`, "failed", "", String(err.message), input.audience);
+    }
+  }
+  if (!serviceAccount && !whatsappReady && !smsReady && topicList.length === 0) {
     await logDelivery(input, "whatsapp", "", "skipped", "", "no channel is configured", input.audience);
     return { attempted: 0, sent: 0, failed: 0, skipped: "no channel is configured" };
   }
@@ -5426,10 +5611,17 @@ async function issueOtp(societyId, passId, unit, phone, label) {
     `UPDATE delivery_passes SET otp_hash = ?, otp_show = ?, otp_expires_at = ?, otp_attempts = 0, status = 'AWAITING_OTP', otp_verified_at = '' WHERE society_id = ? AND id = ?`,
     [hashOtp(societyId, passId, otp), otp, expiresAt, societyId, passId]
   );
-  const delivery = await sendTextToPhone(societyId, phone, {
-    title: "SMARTAI delivery OTP",
-    body: `${label} aapke flat ${unit} ke liye gate par hai. Gate OTP ${otp}. Delivery boy ko yahi code dein. Code ${OTP_TTL_MINUTES} minute me expire hoga.`
-  });
+  const delivery = await sendTextToPhone(
+    societyId,
+    phone,
+    {
+      title: "SMARTAI delivery OTP",
+      body: `${label} aapke flat ${unit} ke liye gate par hai. Gate OTP ${otp}. Delivery boy ko yahi code dein. Code ${OTP_TTL_MINUTES} minute me expire hoga.`,
+      priority: 5,
+      tags: ["package", "key"]
+    },
+    unit
+  );
   await executeSql(`UPDATE delivery_passes SET otp_sent_via = ? WHERE society_id = ? AND id = ?`, [
     delivery.ok ? delivery.channel : "not sent",
     societyId,
@@ -7895,6 +8087,64 @@ async function applyLateFees(societyId, asOf) {
     percent: settings.late_fee_percent,
     lines
   };
+}
+async function dueAutoRuns(asOf = /* @__PURE__ */ new Date()) {
+  const societies = await querySql(`SELECT id FROM societies LIMIT 500`);
+  const period = periodOf(asOf);
+  const results = [];
+  for (const row of societies) {
+    const societyId = String(row.id || "");
+    if (!societyId) continue;
+    try {
+      const settings = await billingSettings(societyId);
+      const day2 = Math.min(Math.max(Number(settings.billing_day) || 1, 1), 28);
+      const result = {
+        society_id: societyId,
+        period,
+        billed: 0,
+        total_billed: 0,
+        late_fee: 0,
+        late_fee_flats: 0,
+        skipped: ""
+      };
+      if (asOf.getDate() >= day2) {
+        const run = await runBilling(societyId, period);
+        result.billed = run.created;
+        result.total_billed = run.total_billed;
+      } else {
+        result.skipped = `billing day ${day2} se pehle`;
+      }
+      const grace = Math.max(Number(settings.grace_days) || 0, 0);
+      const due = dueDateFor(period, day2);
+      const graceEnd = /* @__PURE__ */ new Date(`${due}T00:00:00`);
+      graceEnd.setDate(graceEnd.getDate() + grace);
+      if (asOf >= graceEnd) {
+        const late = await applyLateFees(societyId, isoDay(asOf));
+        result.late_fee = late.total_fee;
+        result.late_fee_flats = late.applied;
+      }
+      if (result.billed > 0 || result.late_fee_flats > 0) {
+        await logAdminAction({
+          societyId,
+          method: "POST",
+          path: "/api/books/auto-run",
+          summary: `auto billing ${period}: ${result.billed} bills Rs ${result.total_billed}, late fee Rs ${result.late_fee} on ${result.late_fee_flats} flats`
+        });
+      }
+      results.push(result);
+    } catch (err) {
+      results.push({
+        society_id: societyId,
+        period,
+        billed: 0,
+        total_billed: 0,
+        late_fee: 0,
+        late_fee_flats: 0,
+        skipped: String(err.message).slice(0, 120)
+      });
+    }
+  }
+  return results;
 }
 async function flatLedger(societyId, unitRaw) {
   const unit = String(unitRaw || "").toUpperCase();
@@ -11489,6 +11739,93 @@ app.get("/api/notify/status", async (req, res) => {
     res.status(500).json({ error: String(err) });
   }
 });
+app.get("/api/notify/topic", async (req, res) => {
+  try {
+    await ensureNotifyLayer();
+    const scope = await residentUnit(req);
+    if (scope.bindNeeded) return res.status(403).json(BIND_REQUIRED);
+    const unit = scope.restricted ? String(scope.unit) : String(req.query.unit || "").toUpperCase();
+    if (!unit) return res.status(400).json({ error: "unit is required" });
+    const topic = await phoneTopicFor(societyOf(req), unit);
+    res.json({
+      unit,
+      enabled: Boolean(topic),
+      topic,
+      how_to: "Free ntfy app install karein, phir is link par tap karein. Uske baad gate OTP aur alarms phone par aayenge.",
+      apps: { android: "https://play.google.com/store/apps/details?id=io.heckel.ntfy", ios: "https://apps.apple.com/app/ntfy/id1625396347" }
+    });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+app.post("/api/notify/topic", async (req, res) => {
+  try {
+    await ensureNotifyLayer();
+    const scope = await residentUnit(req);
+    if (scope.bindNeeded) return res.status(403).json(BIND_REQUIRED);
+    const unit = scope.restricted ? String(scope.unit) : String(req.body?.unit || "").toUpperCase();
+    if (!unit) return res.status(400).json({ error: "unit is required" });
+    const topic = await enablePhoneTopic(societyOf(req), unit, "resident", String(req.body?.label || ""));
+    const ping = await sendFlatAlert(societyOf(req), unit, {
+      title: "SMARTAI alerts on",
+      body: `Flat ${unit} ke phone alerts on ho gaye. Gate OTP, alarm aur dues reminder yahin aayenge.`,
+      priority: 3,
+      tags: ["white_check_mark"]
+    });
+    res.json({ ok: true, topic, test: ping });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+app.delete("/api/notify/topic", async (req, res) => {
+  try {
+    await ensureNotifyLayer();
+    const scope = await residentUnit(req);
+    if (scope.bindNeeded) return res.status(403).json(BIND_REQUIRED);
+    const unit = scope.restricted ? String(scope.unit) : String(req.query.unit || "").toUpperCase();
+    if (!unit) return res.status(400).json({ error: "unit is required" });
+    await disablePhoneTopic(societyOf(req), unit);
+    res.json({ ok: true, unit, enabled: false });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+app.post("/api/notify/topic/test", async (req, res) => {
+  try {
+    await ensureNotifyLayer();
+    const scope = await residentUnit(req);
+    if (scope.bindNeeded) return res.status(403).json(BIND_REQUIRED);
+    const unit = scope.restricted ? String(scope.unit) : String(req.body?.unit || "").toUpperCase();
+    if (!unit) return res.status(400).json({ error: "unit is required" });
+    const out = await sendFlatAlert(societyOf(req), unit, {
+      title: "SMARTAI test alert",
+      body: `Test: flat ${unit} ke phone par alert pahunch gaya.`,
+      priority: 4,
+      tags: ["test_tube"]
+    });
+    res.json({ ok: out.ok, result: out });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+app.get("/api/notify/topics", async (req, res) => {
+  try {
+    if (!await adminOnly(req, res)) return;
+    await ensureNotifyLayer();
+    const topics = await listPhoneTopics(societyOf(req));
+    res.json({
+      topics,
+      summary: {
+        total: topics.length,
+        on: topics.filter((topic) => topic.active).length,
+        sends: topics.reduce((sum, topic) => sum + topic.sends, 0)
+      },
+      cost: "Rs 0. ntfy.sh is a free relay: no account, no key, no per message charge."
+    });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
 app.post("/api/notify/settings", async (req, res) => {
   try {
     if (!await adminOnly(req, res)) return;
@@ -12920,6 +13257,39 @@ app.get("/api/books/preview", async (req, res) => {
   try {
     const period = String(req.query.period || periodOf());
     res.json(await billingPreview(societyOf(req), period));
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+app.get("/api/books/auto-run", async (req, res) => {
+  try {
+    if (!await adminOnly(req, res)) return;
+    await ensureBooksLayer();
+    const settings = await billingSettings(societyOf(req));
+    res.json({
+      settings: { billing_day: settings.billing_day, grace_days: settings.grace_days, late_fee_percent: settings.late_fee_percent },
+      period: periodOf(),
+      due_date: dueDateFor(periodOf(), settings.billing_day),
+      schedule: `Har mahine ${settings.billing_day} tareekh ko bill, ${settings.grace_days} din baad late fee ${settings.late_fee_percent}%`,
+      next_check: "Server har 10 minute me dekhta hai, din me ek baar 6am ke baad run karta hai."
+    });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+app.post("/api/books/auto-run", async (req, res) => {
+  try {
+    if (!await adminOnly(req, res)) return;
+    await ensureBooksLayer();
+    const out = await dueAutoRuns();
+    const mine = out.find((run) => run.society_id === societyOf(req));
+    await logAdminAction({
+      societyId: societyOf(req),
+      method: "POST",
+      path: "/api/books/auto-run",
+      summary: `auto run checked: ${mine?.billed ?? 0} bills, late fee Rs ${mine?.late_fee ?? 0}`
+    });
+    res.json({ success: true, result: mine || null, societies: out.length });
   } catch (err) {
     res.status(500).json({ error: String(err) });
   }
@@ -15789,6 +16159,17 @@ if (import_fs3.default.existsSync(distIndex)) {
 setInterval(() => {
   void escalateDueAlarms().catch(() => void 0);
 }, 15e3);
+var lastAutoRunDay = "";
+setInterval(() => {
+  const today = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+  const hour = (/* @__PURE__ */ new Date()).getHours();
+  if (lastAutoRunDay === today || hour < 6) return;
+  lastAutoRunDay = today;
+  void dueAutoRuns().then((runs) => {
+    const worked = runs.filter((run) => run.billed > 0 || run.late_fee_flats > 0);
+    if (worked.length) console.log("[smartaisociety] auto billing:", JSON.stringify(worked));
+  }).catch((err) => console.error("[smartaisociety] auto billing failed:", err));
+}, 10 * 60 * 1e3);
 var portValue = String(PORT).startsWith("/") ? String(PORT) : Number(PORT);
 void initDatabase();
 var server = app.listen(portValue, "0.0.0.0", () => {

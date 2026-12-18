@@ -11,6 +11,7 @@ import '../theme.dart';
 import '../widgets/alarm_siren.dart';
 import '../widgets/kit.dart';
 import 'resident/delivery_gate_card.dart';
+import 'resident/phone_alerts_card.dart';
 import '../widgets/payment_sheet.dart';
 
 class ResidentScreen extends StatefulWidget {
@@ -1064,6 +1065,9 @@ class _GateTab extends StatelessWidget {
         // The owner's own flow: the guard sees the boy's photo and the order, and the OTP here is
         // what the delivery boy has to say at the barrier.
         ResidentDeliveryGateCard(unit: unit),
+        const SizedBox(height: 14),
+        // Free phone delivery for the OTP above: no WhatsApp or SMS account needed.
+        const PhoneAlertsCard(),
         const SizedBox(height: 18),
         SectionTitle(
           title: 'Pre-approved courier parcels',

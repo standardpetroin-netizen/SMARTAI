@@ -52,6 +52,10 @@ export default function NotifyDesk({ societyId, token }: { societyId: string; to
   });
   const [testNumber, setTestNumber] = useState('');
   const [bot, setBot] = useState<{ ready: boolean; messages: number; last: Record<string, unknown> | null } | null>(null);
+  // Free relay roster: which flats turned phone alerts on, and a test that proves a phone rings.
+  const [topics, setTopics] = useState<{ topics: { unit: string; topic: string; active: boolean; sends: number; last_ok_at: string }[]; summary: { total: number; on: number; sends: number } } | null>(null);
+  const [topicNote, setTopicNote] = useState('');
+  const [topicUnit, setTopicUnit] = useState('');
   const [botPhone, setBotPhone] = useState('');
   const [botText, setBotText] = useState('mera kitna baaki hai');
   const [botReply, setBotReply] = useState('');
@@ -69,6 +73,53 @@ export default function NotifyDesk({ societyId, token }: { societyId: string; to
       setBotReply(first ? `${first.intent.toUpperCase()}\n${first.body}` : body.error || 'Koi reply nahi bana.');
     } catch (err) {
       setBotReply(String((err as Error).message));
+    }
+  };
+
+  const loadTopics = useCallback(async () => {
+    if (!societyId) return;
+    try {
+      const res = await fetch(`/api/notify/topics?society_id=${encodeURIComponent(societyId)}`, { headers: HEADERS(societyId, token) });
+      const json = await res.json();
+      setTopics(json?.topics ? json : null);
+    } catch {
+      setTopics(null);
+    }
+  }, [societyId, token]);
+
+  const enableTopic = async (unit: string) => {
+    if (!unit.trim()) {
+      setTopicNote('Flat number likhein.');
+      return;
+    }
+    setTopicNote('On kar rahe…');
+    try {
+      const res = await fetch('/api/notify/topic', {
+        method: 'POST',
+        headers: HEADERS(societyId, token),
+        body: JSON.stringify({ unit: unit.trim().toUpperCase(), society_id: societyId }),
+      });
+      const json = await res.json();
+      setTopicNote(json?.topic ? `Flat ${json.topic.unit} alerts on. Link: ${json.topic.subscribe_url}` : 'On nahi hua.');
+      setTopicUnit('');
+      await loadTopics();
+    } catch {
+      setTopicNote('On nahi hua.');
+    }
+  };
+
+  const testTopic = async (unit: string) => {
+    setTopicNote(`Flat ${unit} ko test bhej rahe…`);
+    try {
+      const res = await fetch('/api/notify/topic/test', {
+        method: 'POST',
+        headers: HEADERS(societyId, token),
+        body: JSON.stringify({ unit, society_id: societyId }),
+      });
+      const json = await res.json();
+      setTopicNote(json?.ok ? `Flat ${unit}: test alert relay par chala gaya.` : `Flat ${unit}: ${json?.result?.error || 'fail'}`);
+    } catch {
+      setTopicNote('Test fail.');
     }
   };
 
@@ -94,7 +145,8 @@ export default function NotifyDesk({ societyId, token }: { societyId: string; to
 
   useEffect(() => {
     load();
-  }, [load]);
+    loadTopics();
+  }, [load, loadTopics]);
 
   const save = async () => {
     setBusy('save');
@@ -167,6 +219,77 @@ export default function NotifyDesk({ societyId, token }: { societyId: string; to
 
   return (
     <div className="space-y-4">
+      {/* FREE FIRST. Everything else on this desk costs money or needs a vendor account; this needs
+          neither, so it is the channel a colony should switch on today. */}
+      <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-4">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <p className="text-[10px] font-black uppercase tracking-widest text-emerald-700">Free phone alerts (ntfy)</p>
+            <p className="mt-0.5 text-[11px] text-slate-600">
+              No WhatsApp account, no SMS credits, no Firebase project. A flat turns it on once, subscribes in the free
+              ntfy app, and its gate OTPs, alarms and dues reminders arrive as normal phone notifications. Cost: Rs 0.
+            </p>
+          </div>
+          <span className="rounded-full border border-emerald-300 bg-white px-2 py-0.5 text-[10px] font-bold text-emerald-700">
+            {topics?.summary.on ?? 0} flats on · {topics?.summary.sends ?? 0} alerts sent
+          </span>
+        </div>
+
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <input
+            value={topicUnit}
+            onChange={(event) => setTopicUnit(event.target.value.toUpperCase())}
+            placeholder="Flat (e.g. B-402)"
+            className="w-36 rounded-lg border border-slate-300 px-3 py-1.5 text-xs outline-none focus:border-emerald-400"
+          />
+          <button
+            type="button"
+            onClick={() => enableTopic(topicUnit)}
+            className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white"
+          >
+            Alerts on karein
+          </button>
+          <button type="button" onClick={loadTopics} className="rounded-lg border border-slate-200 px-3 py-1.5 text-xs text-slate-600">
+            Refresh
+          </button>
+        </div>
+
+        {topicNote && <p className="mt-2 text-[11px] text-slate-700">{topicNote}</p>}
+
+        {topics && topics.topics.length > 0 && (
+          <div className="mt-3 overflow-x-auto">
+            <table className="w-full text-left text-[11px]">
+              <thead className="text-[9px] uppercase tracking-wider text-slate-400">
+                <tr>
+                  <th className="py-1 pr-3">Flat</th>
+                  <th className="py-1 pr-3">Topic</th>
+                  <th className="py-1 pr-3">Alerts</th>
+                  <th className="py-1 pr-3">Last</th>
+                  <th className="py-1">Test</th>
+                </tr>
+              </thead>
+              <tbody>
+                {topics.topics.slice(0, 12).map((row) => (
+                  <tr key={row.topic} className="border-t border-emerald-100">
+                    <td className="py-1 pr-3 font-semibold text-slate-700">{row.unit}</td>
+                    <td className="py-1 pr-3 font-mono text-[10px] text-slate-500">{row.topic}</td>
+                    <td className="py-1 pr-3 text-slate-600">{row.active ? row.sends : 'off'}</td>
+                    <td className="py-1 pr-3 text-slate-400">
+                      {row.last_ok_at ? new Date(row.last_ok_at).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }) : '-'}
+                    </td>
+                    <td className="py-1">
+                      <button type="button" onClick={() => testTopic(row.unit)} className="rounded border border-emerald-200 px-2 py-0.5 text-[10px] text-emerald-700">
+                        Send
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
       {/* The resident WhatsApp bot: the same ledger, answered on the app the society already uses */}
       <div className="rounded-xl border border-slate-200 bg-white p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">

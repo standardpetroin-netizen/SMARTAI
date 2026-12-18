@@ -44,6 +44,11 @@ import {
   removeDevice,
   deliveryLog,
   sendTest,
+  enablePhoneTopic,
+  phoneTopicFor,
+  disablePhoneTopic,
+  listPhoneTopics,
+  sendFlatAlert,
 } from './src/server/notify.js';
 import {
   ensureGstLayer,
@@ -217,6 +222,7 @@ import {
   saveBillingSettings,
   billingPreview,
   runBilling,
+  dueAutoRuns,
   applyLateFees,
   flatLedger,
   collectionReport,
@@ -231,6 +237,7 @@ import {
   runBackup,
   verifyLatestBackup,
   periodOf,
+  dueDateFor,
 } from './src/server/books.js';
 import {
   ensureGuardLayer,
@@ -1258,6 +1265,102 @@ app.get('/api/notify/status', async (req: Request, res: Response) => {
     await ensureNotifyLayer();
   await ensureBotLayer();
     res.json(await channelStatus(societyOf(req)));
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+/* --- free phone alerts (ntfy): nothing to buy, nothing to paste --- */
+// OWNER 18 Dec 2026: instead of a paid WhatsApp/SMS account, a flat turns this on once and its gate
+// OTPs and alarms arrive as ordinary phone notifications through the free ntfy relay.
+app.get('/api/notify/topic', async (req: Request, res: Response) => {
+  try {
+    await ensureNotifyLayer();
+    const scope = await residentUnit(req);
+    if (scope.bindNeeded) return res.status(403).json(BIND_REQUIRED);
+    const unit = scope.restricted ? String(scope.unit) : String(req.query.unit || '').toUpperCase();
+    if (!unit) return res.status(400).json({ error: 'unit is required' });
+    const topic = await phoneTopicFor(societyOf(req), unit);
+    res.json({
+      unit,
+      enabled: Boolean(topic),
+      topic,
+      how_to: 'Free ntfy app install karein, phir is link par tap karein. Uske baad gate OTP aur alarms phone par aayenge.',
+      apps: { android: 'https://play.google.com/store/apps/details?id=io.heckel.ntfy', ios: 'https://apps.apple.com/app/ntfy/id1625396347' },
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/notify/topic', async (req: Request, res: Response) => {
+  try {
+    await ensureNotifyLayer();
+    const scope = await residentUnit(req);
+    if (scope.bindNeeded) return res.status(403).json(BIND_REQUIRED);
+    const unit = scope.restricted ? String(scope.unit) : String(req.body?.unit || '').toUpperCase();
+    if (!unit) return res.status(400).json({ error: 'unit is required' });
+    const topic = await enablePhoneTopic(societyOf(req), unit, 'resident', String(req.body?.label || ''));
+    // The welcome push also proves the phone really rings before an emergency depends on it.
+    const ping = await sendFlatAlert(societyOf(req), unit, {
+      title: 'SMARTAI alerts on',
+      body: `Flat ${unit} ke phone alerts on ho gaye. Gate OTP, alarm aur dues reminder yahin aayenge.`,
+      priority: 3,
+      tags: ['white_check_mark'],
+    });
+    res.json({ ok: true, topic, test: ping });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.delete('/api/notify/topic', async (req: Request, res: Response) => {
+  try {
+    await ensureNotifyLayer();
+    const scope = await residentUnit(req);
+    if (scope.bindNeeded) return res.status(403).json(BIND_REQUIRED);
+    const unit = scope.restricted ? String(scope.unit) : String(req.query.unit || '').toUpperCase();
+    if (!unit) return res.status(400).json({ error: 'unit is required' });
+    await disablePhoneTopic(societyOf(req), unit);
+    res.json({ ok: true, unit, enabled: false });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/notify/topic/test', async (req: Request, res: Response) => {
+  try {
+    await ensureNotifyLayer();
+    const scope = await residentUnit(req);
+    if (scope.bindNeeded) return res.status(403).json(BIND_REQUIRED);
+    const unit = scope.restricted ? String(scope.unit) : String(req.body?.unit || '').toUpperCase();
+    if (!unit) return res.status(400).json({ error: 'unit is required' });
+    const out = await sendFlatAlert(societyOf(req), unit, {
+      title: 'SMARTAI test alert',
+      body: `Test: flat ${unit} ke phone par alert pahunch gaya.`,
+      priority: 4,
+      tags: ['test_tube'],
+    });
+    res.json({ ok: out.ok, result: out });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.get('/api/notify/topics', async (req: Request, res: Response) => {
+  try {
+    if (!(await adminOnly(req, res))) return;
+    await ensureNotifyLayer();
+    const topics = await listPhoneTopics(societyOf(req));
+    res.json({
+      topics,
+      summary: {
+        total: topics.length,
+        on: topics.filter((topic) => topic.active).length,
+        sends: topics.reduce((sum, topic) => sum + topic.sends, 0),
+      },
+      cost: 'Rs 0. ntfy.sh is a free relay: no account, no key, no per message charge.',
+    });
   } catch (err: unknown) {
     res.status(500).json({ error: String(err) });
   }
@@ -2884,6 +2987,42 @@ app.get('/api/books/preview', async (req: Request, res: Response) => {
   try {
     const period = String(req.query.period || periodOf());
     res.json(await billingPreview(societyOf(req), period));
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+// What the monthly clock did, and a way to run it now without waiting for the tick.
+app.get('/api/books/auto-run', async (req: Request, res: Response) => {
+  try {
+    if (!(await adminOnly(req, res))) return;
+    await ensureBooksLayer();
+    const settings = await billingSettings(societyOf(req));
+    res.json({
+      settings: { billing_day: settings.billing_day, grace_days: settings.grace_days, late_fee_percent: settings.late_fee_percent },
+      period: periodOf(),
+      due_date: dueDateFor(periodOf(), settings.billing_day),
+      schedule: `Har mahine ${settings.billing_day} tareekh ko bill, ${settings.grace_days} din baad late fee ${settings.late_fee_percent}%`,
+      next_check: 'Server har 10 minute me dekhta hai, din me ek baar 6am ke baad run karta hai.',
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/books/auto-run', async (req: Request, res: Response) => {
+  try {
+    if (!(await adminOnly(req, res))) return;
+    await ensureBooksLayer();
+    const out = await dueAutoRuns();
+    const mine = out.find((run) => run.society_id === societyOf(req));
+    await logAdminAction({
+      societyId: societyOf(req),
+      method: 'POST',
+      path: '/api/books/auto-run',
+      summary: `auto run checked: ${mine?.billed ?? 0} bills, late fee Rs ${mine?.late_fee ?? 0}`,
+    });
+    res.json({ success: true, result: mine || null, societies: out.length });
   } catch (err: unknown) {
     res.status(500).json({ error: String(err) });
   }
@@ -6103,6 +6242,23 @@ app.get('/robots.txt', (req: Request, res: Response) => {
 setInterval(() => {
   void escalateDueAlarms().catch(() => undefined);
 }, 15000);
+
+// The monthly billing clock. Every ten minutes it asks whether any colony has reached its billing day
+// or its grace window, so the maintenance run and the late fee happen without anyone pressing a button.
+// Both steps are idempotent per period, so the repeat calls cost nothing and bill nobody twice.
+let lastAutoRunDay = '';
+setInterval(() => {
+  const today = new Date().toISOString().slice(0, 10);
+  const hour = new Date().getHours();
+  if (lastAutoRunDay === today || hour < 6) return; // once a day, after 6am
+  lastAutoRunDay = today;
+  void dueAutoRuns()
+    .then((runs) => {
+      const worked = runs.filter((run) => run.billed > 0 || run.late_fee_flats > 0);
+      if (worked.length) console.log('[smartaisociety] auto billing:', JSON.stringify(worked));
+    })
+    .catch((err) => console.error('[smartaisociety] auto billing failed:', err));
+}, 10 * 60 * 1000);
 
 const portValue: string | number = String(PORT).startsWith('/') ? String(PORT) : Number(PORT);
 void initDatabase();

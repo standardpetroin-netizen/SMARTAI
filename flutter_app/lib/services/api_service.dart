@@ -322,6 +322,18 @@ class Api {
   /// The resident's own passes, with the code they read out to the delivery boy.
   static Future<Map<String, dynamic>> gateMyPasses() async => asMap(await get('/api/gate/delivery/mine'));
 
+  /// Free phone alerts (ntfy): no vendor, no key, no per-message cost.
+  static Future<Map<String, dynamic>> phoneAlertStatus() async =>
+      asMap(await get('/api/notify/topic'));
+  static Future<Map<String, dynamic>> phoneAlertEnable() async =>
+      asMap(await post('/api/notify/topic', const {}));
+  static Future<Map<String, dynamic>> phoneAlertDisable() async =>
+      asMap(await delete('/api/notify/topic'));
+  static Future<Map<String, dynamic>> phoneAlertTest() async =>
+      asMap(await post('/api/notify/topic/test', const {}));
+  static Future<Map<String, dynamic>> phoneAlertTopics() async =>
+      asMap(await get('/api/notify/topics'));
+
   static Future<Map<String, dynamic>> gateAgents({String? q}) async =>
       asMap(await get('/api/gate/agents${q == null || q.isEmpty ? '' : '?q=${Uri.encodeComponent(q)}'}'));
 

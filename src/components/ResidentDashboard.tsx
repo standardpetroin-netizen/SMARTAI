@@ -25,6 +25,7 @@ import {
   LogOut
 } from 'lucide-react';
 import ResidentDeliveryGate from './ResidentDeliveryGate';
+import PhoneAlertsCard from './PhoneAlertsCard';
 import { useCivicOps } from '../context/CivicOpsContext';
 import { CarrierType } from '../types';
 import { SectionAuthScreen } from './SectionAuthScreen';
@@ -679,6 +680,9 @@ export const ResidentDashboard: React.FC = () => {
           </div>
           {/* The gate's own OTP flow: this is the code the guard asks the delivery boy for. */}
           <ResidentDeliveryGate unit={currentUnit} />
+
+          {/* Free phone delivery for the OTP above: no WhatsApp or SMS account needed. */}
+          <PhoneAlertsCard unit={currentUnit} />
         </section>
       )}
 

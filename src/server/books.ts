@@ -416,6 +416,85 @@ export interface Ledger {
   days_overdue: number;
 }
 
+/**
+ * The monthly clock.
+ *
+ * OWNER 18 Dec 2026: "monthly auto bill run" was still a button the secretary had to remember to
+ * press, which in a real colony means the run happens on the 14th some months and not at all in
+ * others. This decides, for every society, whether today is the day: the run fires on the colony's own
+ * billing_day, and the late fee lands once the grace days have passed. Both are idempotent per period,
+ * so a restart or a second call in the same minute cannot bill a flat twice.
+ */
+export interface AutoRunResult {
+  society_id: string;
+  period: string;
+  billed: number;
+  total_billed: number;
+  late_fee: number;
+  late_fee_flats: number;
+  skipped: string;
+}
+
+export async function dueAutoRuns(asOf = new Date()): Promise<AutoRunResult[]> {
+  const societies = await querySql(`SELECT id FROM societies LIMIT 500`);
+  const period = periodOf(asOf);
+  const results: AutoRunResult[] = [];
+  for (const row of societies) {
+    const societyId = String(row.id || '');
+    if (!societyId) continue;
+    try {
+      const settings = await billingSettings(societyId);
+      const day = Math.min(Math.max(Number(settings.billing_day) || 1, 1), 28);
+      const result: AutoRunResult = {
+        society_id: societyId,
+        period,
+        billed: 0,
+        total_billed: 0,
+        late_fee: 0,
+        late_fee_flats: 0,
+        skipped: '',
+      };
+      if (asOf.getDate() >= day) {
+        const run = await runBilling(societyId, period);
+        result.billed = run.created;
+        result.total_billed = run.total_billed;
+      } else {
+        result.skipped = `billing day ${day} se pehle`;
+      }
+      // Late fees only after the grace window, and only on bills that are still unpaid.
+      const grace = Math.max(Number(settings.grace_days) || 0, 0);
+      const due = dueDateFor(period, day);
+      const graceEnd = new Date(`${due}T00:00:00`);
+      graceEnd.setDate(graceEnd.getDate() + grace);
+      if (asOf >= graceEnd) {
+        const late = await applyLateFees(societyId, isoDay(asOf));
+        result.late_fee = late.total_fee;
+        result.late_fee_flats = late.applied;
+      }
+      if (result.billed > 0 || result.late_fee_flats > 0) {
+        await logAdminAction({
+          societyId,
+          method: 'POST',
+          path: '/api/books/auto-run',
+          summary: `auto billing ${period}: ${result.billed} bills Rs ${result.total_billed}, late fee Rs ${result.late_fee} on ${result.late_fee_flats} flats`,
+        });
+      }
+      results.push(result);
+    } catch (err) {
+      results.push({
+        society_id: societyId,
+        period,
+        billed: 0,
+        total_billed: 0,
+        late_fee: 0,
+        late_fee_flats: 0,
+        skipped: String((err as Error).message).slice(0, 120),
+      });
+    }
+  }
+  return results;
+}
+
 export async function flatLedger(societyId: string, unitRaw: string): Promise<Ledger> {
   const unit = String(unitRaw || '').toUpperCase();
   const residents = await querySql(

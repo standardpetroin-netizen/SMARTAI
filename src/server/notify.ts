@@ -25,7 +25,7 @@ import { executeSql, querySql } from './db.js';
  *     whole colony. CRITICAL always goes out.
  */
 
-export type Channel = 'fcm' | 'whatsapp' | 'sms';
+export type Channel = 'fcm' | 'whatsapp' | 'sms' | 'ntfy';
 
 interface ChannelRow {
   society_id: string;
@@ -90,6 +90,30 @@ export async function ensureNotifyLayer(): Promise<void> {
   await executeSql(
     `CREATE INDEX IF NOT EXISTS idx_notify_deliveries_society ON notify_deliveries(society_id, created_at)`
   );
+  // OWNER 18 Dec 2026: "iski jagah koi free option batao agar ye free hai tho thik hai".
+  // WhatsApp, SMS and FCM all need a paid or vendor account. ntfy.sh does not: it is a free public
+  // push relay with no account, no key and no per-message cost. A flat that turns alerts on gets its
+  // own unguessable topic; the server publishes to it and the free ntfy app on the phone rings.
+  await executeSql(`
+    CREATE TABLE IF NOT EXISTS notify_topics (
+      id TEXT PRIMARY KEY,
+      society_id TEXT NOT NULL,
+      unit TEXT DEFAULT '',
+      kind TEXT DEFAULT 'resident',
+      topic TEXT NOT NULL,
+      label TEXT DEFAULT '',
+      active INTEGER DEFAULT 1,
+      sends INTEGER DEFAULT 0,
+      last_ok_at TEXT DEFAULT '',
+      last_error TEXT DEFAULT '',
+      created_at TEXT,
+      updated_at TEXT
+    )
+  `);
+  await executeSql(
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_notify_topics_unit ON notify_topics(society_id, kind, unit)`
+  );
+  await executeSql(`CREATE UNIQUE INDEX IF NOT EXISTS idx_notify_topics_topic ON notify_topics(topic)`);
 }
 
 const CHANNEL_FIELDS = [
@@ -362,8 +386,14 @@ async function sendFcm(
 export async function sendTextToPhone(
   societyId: string,
   phone: string,
-  message: { title: string; body: string }
+  message: { title: string; body: string; priority?: number; tags?: string[] },
+  unit?: string
 ): Promise<{ ok: boolean; channel: string; error?: string }> {
+  // Free first: if the flat turned phone alerts on, this costs nothing and needs no vendor.
+  if (unit) {
+    const free = await sendFlatAlert(societyId, unit, message);
+    if (free.ok) return free;
+  }
   const row = await channelRow(societyId);
   const number = String(phone || '').trim();
   if (!number) return { ok: false, channel: 'none', error: 'No phone number on the flat.' };
@@ -382,7 +412,206 @@ export async function sendTextToPhone(
     if (sms.ok) return { ok: true, channel: 'sms' };
     return { ok: false, channel: 'none', error: sms.error };
   }
-  return { ok: false, channel: 'none', error: 'no channel is configured' };
+  return {
+    ok: false,
+    channel: 'none',
+    error: unit
+      ? 'flat ne free phone alerts on nahi kiye aur koi paid channel configured nahi hai'
+      : 'no channel is configured',
+  };
+}
+
+
+/* --------------------------- free push, no vendor ------------------------- */
+
+/**
+ * ntfy.sh: free phone alerts with nothing to buy and nothing to paste.
+ *
+ * A resident taps "Phone alerts on" once. The server mints a random topic (e.g.
+ * smartai-b101-7f3a9c21), the resident subscribes to it in the free ntfy app (Android, iOS, or the
+ * web page itself), and from then on every gate OTP, alarm and dues reminder lands as a normal phone
+ * notification. Topics are unguessable, so one flat cannot read another's alerts, and the relay only
+ * sees the topic name and the text.
+ *
+ * Honest limit: ntfy.sh is a public relay. It answers 200 as soon as it accepts the message, which
+ * proves the push left the server, not that a phone buzzed. The delivery log says "ntfy" and keeps
+ * the relay's message id so a missing alert can be traced.
+ */
+const NTFY_BASE = String(process.env.NTFY_BASE || 'https://ntfy.sh').replace(/\/+$/, '');
+
+let notifyLayerReady = false;
+/** The gate sends an OTP before any notify route has been touched, so the tables are ensured here. */
+async function ensureTopicLayer(): Promise<void> {
+  if (notifyLayerReady) return;
+  await ensureNotifyLayer();
+  notifyLayerReady = true;
+}
+
+function topicSlug(value: string): string {
+  return String(value || 'flat')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '')
+    .slice(0, 12) || 'flat';
+}
+
+export interface PhoneTopic {
+  id: string;
+  unit: string;
+  kind: string;
+  topic: string;
+  label: string;
+  active: boolean;
+  subscribe_url: string;
+  app_url: string;
+  sends: number;
+  last_ok_at: string;
+  last_error: string;
+}
+
+function topicView(row: Record<string, unknown>): PhoneTopic {
+  const topic = String(row.topic || '');
+  return {
+    id: String(row.id || ''),
+    unit: String(row.unit || ''),
+    kind: String(row.kind || 'resident'),
+    topic,
+    label: String(row.label || ''),
+    active: Number(row.active ?? 1) === 1,
+    subscribe_url: `${NTFY_BASE}/${topic}`,
+    app_url: `ntfy://${NTFY_BASE.replace(/^https?:\/\//, '')}/${topic}`,
+    sends: Number(row.sends || 0),
+    last_ok_at: String(row.last_ok_at || ''),
+    last_error: String(row.last_error || ''),
+  };
+}
+
+/** The flat's topic, created on first use. Random suffix, so it cannot be guessed from the flat number. */
+export async function enablePhoneTopic(
+  societyId: string,
+  unit: string,
+  kind = 'resident',
+  label = ''
+): Promise<PhoneTopic> {
+  await ensureTopicLayer();
+  const flat = String(unit || '').toUpperCase().trim();
+  const existing = await querySql(
+    `SELECT * FROM notify_topics WHERE society_id = ? AND kind = ? AND UPPER(unit) = ? LIMIT 1`,
+    [societyId, kind, flat]
+  );
+  if (existing[0]) {
+    await executeSql(`UPDATE notify_topics SET active = 1, updated_at = ? WHERE id = ?`, [
+      new Date().toISOString(),
+      String(existing[0].id),
+    ]);
+    return topicView({ ...existing[0], active: 1 });
+  }
+  const topic = `smartai-${topicSlug(flat)}-${crypto.randomBytes(5).toString('hex')}`;
+  const now = new Date().toISOString();
+  await executeSql(
+    `INSERT INTO notify_topics (id, society_id, unit, kind, topic, label, active, sends, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, 1, 0, ?, ?)`,
+    [`ntp_${crypto.randomBytes(8).toString('hex')}`, societyId, flat, kind, topic, label || flat, now, now]
+  );
+  const rows = await querySql(
+    `SELECT * FROM notify_topics WHERE society_id = ? AND kind = ? AND UPPER(unit) = ? LIMIT 1`,
+    [societyId, kind, flat]
+  );
+  return topicView((rows[0] as Record<string, unknown>) || {});
+}
+
+export async function phoneTopicFor(
+  societyId: string,
+  unit: string,
+  kind = 'resident'
+): Promise<PhoneTopic | null> {
+  await ensureTopicLayer();
+  const rows = await querySql(
+    `SELECT * FROM notify_topics WHERE society_id = ? AND kind = ? AND UPPER(unit) = ? AND active = 1 LIMIT 1`,
+    [societyId, kind, String(unit || '').toUpperCase().trim()]
+  );
+  return rows[0] ? topicView(rows[0] as Record<string, unknown>) : null;
+}
+
+export async function disablePhoneTopic(societyId: string, unit: string, kind = 'resident'): Promise<boolean> {
+  await executeSql(
+    `UPDATE notify_topics SET active = 0, updated_at = ? WHERE society_id = ? AND kind = ? AND UPPER(unit) = ?`,
+    [new Date().toISOString(), societyId, kind, String(unit || '').toUpperCase().trim()]
+  );
+  return true;
+}
+
+export async function listPhoneTopics(societyId: string): Promise<PhoneTopic[]> {
+  await ensureTopicLayer();
+  const rows = await querySql(
+    `SELECT * FROM notify_topics WHERE society_id = ? ORDER BY active DESC, unit ASC LIMIT 400`,
+    [societyId]
+  );
+  return (rows as unknown as Record<string, unknown>[]).map(topicView);
+}
+
+/** Publish one message to a topic. Priority 5 rings, 4 is high, 3 default. */
+export async function sendNtfy(
+  topic: string,
+  message: { title: string; body: string; priority?: number; tags?: string[]; click?: string }
+): Promise<{ ok: boolean; providerId?: string; error?: string }> {
+  const clean = String(topic || '').trim();
+  if (!clean) return { ok: false, error: 'No topic.' };
+  const headers: Record<string, string> = {
+    Title: message.title.slice(0, 120),
+    Priority: String(message.priority ?? 3),
+    Tags: (message.tags || ['bell']).join(','),
+  };
+  if (message.click) headers.Click = message.click;
+  try {
+    const res = await fetch(`${NTFY_BASE}/${encodeURIComponent(clean)}`, {
+      method: 'POST',
+      headers: { ...headers, 'Content-Type': 'text/plain; charset=utf-8' },
+      body: message.body.slice(0, 3000),
+      signal: AbortSignal.timeout(8000),
+    });
+    const text = await res.text();
+    if (!res.ok) return { ok: false, error: `ntfy ${res.status}: ${text.slice(0, 120)}` };
+    let id = '';
+    try {
+      id = String((JSON.parse(text) as { id?: string }).id || '');
+    } catch {
+      id = '';
+    }
+    return { ok: true, providerId: id };
+  } catch (err) {
+    return { ok: false, error: String((err as Error).message).slice(0, 160) };
+  }
+}
+
+/** Send to one flat's topic and keep the record honest. */
+export async function sendFlatAlert(
+  societyId: string,
+  unit: string,
+  message: { title: string; body: string; priority?: number; tags?: string[] }
+): Promise<{ ok: boolean; channel: string; error?: string }> {
+  const target = await phoneTopicFor(societyId, unit);
+  if (!target) return { ok: false, channel: 'none', error: 'flat ne phone alerts on nahi kiye' };
+  const out = await sendNtfy(target.topic, message);
+  await executeSql(
+    `UPDATE notify_topics SET sends = sends + 1, last_ok_at = ?, last_error = ?, updated_at = ? WHERE id = ?`,
+    [out.ok ? new Date().toISOString() : target.last_ok_at, out.ok ? '' : String(out.error || ''), new Date().toISOString(), target.id]
+  );
+  if (!out.ok) return { ok: false, channel: 'ntfy', error: out.error };
+  await executeSql(
+    `INSERT INTO notify_deliveries (id, society_id, notification_id, channel, target, audience, status, provider_id,
+       error, severity, created_at) VALUES (?, ?, ?, 'ntfy', ?, ?, 'sent', ?, '', ?, ?)`,
+    [
+      `ndl_${crypto.randomBytes(8).toString('hex')}`,
+      societyId,
+      '',
+      `flat ${unit}`,
+      'unit',
+      out.providerId || '',
+      message.priority && message.priority >= 4 ? 'CRITICAL' : 'INFO',
+      new Date().toISOString(),
+    ]
+  );
+  return { ok: true, channel: 'ntfy' };
 }
 
 /* ------------------------------- WhatsApp ------------------------------- */
@@ -579,7 +808,38 @@ export async function deliverNotification(input: DeliveryInput): Promise<{
     }
   }
 
-  if (!serviceAccount && !whatsappReady && !smsReady) {
+  // Free relay: every alarm and notice also goes out over ntfy to the flats that turned it on.
+  const topics = input.unit
+    ? [await phoneTopicFor(input.societyId, input.unit)].filter(Boolean) as PhoneTopic[]
+    : (await listPhoneTopics(input.societyId)).filter((topic) => topic.active && topic.kind === 'resident');
+  const topicList = input.audience === 'all' ? topics.slice(0, 400) : topics.slice(0, input.unit ? 1 : 40);
+  for (const topic of topicList) {
+    attempted += 1;
+    try {
+      const out = await sendNtfy(topic.topic, {
+        title: input.title,
+        body: input.body,
+        priority: critical ? 5 : 3,
+        tags: critical ? ['rotating_light'] : ['bell'],
+      });
+      await executeSql(
+        `UPDATE notify_topics SET sends = sends + 1, last_ok_at = ?, last_error = ?, updated_at = ? WHERE id = ?`,
+        [out.ok ? new Date().toISOString() : topic.last_ok_at, out.ok ? '' : String(out.error || ''), new Date().toISOString(), topic.id]
+      );
+      if (out.ok) {
+        sent += 1;
+        await logDelivery(input, 'ntfy', `flat ${topic.unit}`, 'sent', out.providerId || '', '', input.audience);
+      } else {
+        failed += 1;
+        await logDelivery(input, 'ntfy', `flat ${topic.unit}`, 'failed', '', out.error || '', input.audience);
+      }
+    } catch (err) {
+      failed += 1;
+      await logDelivery(input, 'ntfy', `flat ${topic.unit}`, 'failed', '', String((err as Error).message), input.audience);
+    }
+  }
+
+  if (!serviceAccount && !whatsappReady && !smsReady && topicList.length === 0) {
     await logDelivery(input, 'whatsapp', '', 'skipped', '', 'no channel is configured', input.audience);
     return { attempted: 0, sent: 0, failed: 0, skipped: 'no channel is configured' };
   }

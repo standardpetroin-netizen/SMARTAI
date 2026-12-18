@@ -27,6 +27,7 @@ class _BooksTabState extends State<BooksTab> {
   final _amount = TextEditingController();
   final _reference = TextEditingController();
   final _ledgerUnit = TextEditingController();
+  final _csv = TextEditingController();
   final _matchUnit = TextEditingController();
 
   Map<String, dynamic> _settings = const {};
@@ -48,7 +49,7 @@ class _BooksTabState extends State<BooksTab> {
 
   @override
   void dispose() {
-    for (final c in [_period, _asOf, _unit, _amount, _reference, _ledgerUnit, _matchUnit]) {
+    for (final c in [_period, _asOf, _unit, _amount, _reference, _ledgerUnit, _matchUnit, _csv]) {
       c.dispose();
     }
     super.dispose();
@@ -89,6 +90,24 @@ class _BooksTabState extends State<BooksTab> {
       if (mounted) setState(() => _busy = false);
     }
   }
+
+  /// Bulk enrolment: a 400-flat colony cannot be typed in one resident at a time.
+  Future<void> _importCsv() => _run('import', () async {
+        final csv = _csv.text.trim();
+        if (csv.isEmpty) {
+          toastErr(context, 'CSV paste karein (unit, name, phone, role, area)');
+          return;
+        }
+        final out = asMap(await Api.booksImportResidents(csv));
+        if (!mounted) return;
+        toastOk(
+          context,
+          '${out['created']} residents banaye · ${out['skipped']} skip · colony code ${out['colony_code'] ?? ''}',
+        );
+        setState(() => _csv.text = '');
+        await _load();
+        widget.onChanged();
+      });
 
   Future<void> _preview() => _run('preview', () async {
         final out = asMap(await Api.booksPreview(_period.text));
@@ -321,6 +340,38 @@ class _BooksTabState extends State<BooksTab> {
                 dense: true,
                 color: AppColors.amber,
                 onPressed: _busy ? null : _lateFee,
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        // Onboarding: one CSV instead of 200 visits to the flats screen.
+        Glass(
+          accent: AppColors.violet,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text('Bulk onboarding (CSV)', style: AppText.h3.copyWith(fontSize: 14)),
+              const SizedBox(height: 2),
+              Text(
+                'Header optional: unit, block, name, role, phone, email, parking, area. Har resident ko apna login ID aur PIN milta hai.',
+                style: AppText.bodySmall.copyWith(fontSize: 11),
+              ),
+              const SizedBox(height: 10),
+              AppField(
+                label: 'CSV paste karein',
+                controller: _csv,
+                hint: 'B-402, A, Ramesh Verma, owner, 9876543210, 1200',
+                maxLines: 4,
+                mono: true,
+              ),
+              const SizedBox(height: 10),
+              GhostButton(
+                label: 'Import karein',
+                icon: Icons.upload_file_outlined,
+                dense: true,
+                color: AppColors.violet,
+                onPressed: _busy ? null : _importCsv,
               ),
             ],
           ),
