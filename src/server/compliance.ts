@@ -371,6 +371,25 @@ export async function addResolution(
  * One flat, one vote. A flat may change its mind while the meeting is open, which is what a show of
  * hands allows in the hall; the last vote stands and the timestamp records when.
  */
+/**
+ * The flats that may vote. The residents register is the colony's own list of flats, so it is
+ * the authority; portal logins only fall back in for a colony that has not filled the register
+ * yet. A vote from a flat nobody recognises is not a vote, it is a spoof.
+ */
+export async function votingFlats(societyId: string): Promise<string[]> {
+  const fromRegister = await querySql(
+    `SELECT DISTINCT UPPER(unit) AS u FROM residents WHERE society_id = ? AND unit IS NOT NULL AND unit != ''`,
+    [societyId]
+  );
+  const units = fromRegister.map((r) => String(r.u)).filter(Boolean);
+  if (units.length > 0) return units;
+  const fromLogins = await querySql(
+    `SELECT DISTINCT UPPER(unit) AS u FROM portal_users WHERE society_id = ? AND role = 'resident' AND unit IS NOT NULL AND unit != ''`,
+    [societyId]
+  );
+  return fromLogins.map((r) => String(r.u)).filter(Boolean);
+}
+
 export async function castVote(
   societyId: string,
   resolutionId: string,
@@ -385,6 +404,10 @@ export async function castVote(
   if (!meetings[0] || String(meetings[0].status) !== 'OPEN') return { ok: false, error: 'voting is closed for this meeting' };
   const cleanUnit = String(unit || '').trim().toUpperCase();
   if (!cleanUnit) return { ok: false, error: 'a flat number is required to vote' };
+  const flats = await votingFlats(societyId);
+  if (flats.length > 0 && !flats.includes(cleanUnit)) {
+    return { ok: false, error: `${cleanUnit} is not a flat on this society register, so it cannot vote.` };
+  }
 
   const existing = await querySql(`SELECT * FROM agm_votes WHERE resolution_id = ? AND UPPER(unit) = ? LIMIT 1`, [
     resolutionId,
@@ -432,11 +455,7 @@ export async function meetingResult(societyId: string, meetingId: string): Promi
 }> {
   const meetings = await querySql(`SELECT * FROM agm_meetings WHERE society_id = ? AND id = ? LIMIT 1`, [societyId, meetingId]);
   if (!meetings[0]) return { meeting: null, eligible_flats: 0, quorum_met: false, resolutions: [] };
-  const eligibleRows = await querySql(
-    `SELECT COUNT(DISTINCT UPPER(unit)) AS flats FROM portal_users WHERE society_id = ? AND role = 'resident' AND unit IS NOT NULL AND unit != ''`,
-    [societyId]
-  );
-  const eligible = Number(eligibleRows[0]?.flats || 0) || 1;
+  const eligible = (await votingFlats(societyId)).length || 1;
   const resolutions = await querySql(`SELECT * FROM agm_resolutions WHERE society_id = ? AND meeting_id = ? ORDER BY rowid`, [
     societyId,
     meetingId,
