@@ -1,7 +1,7 @@
 name: smartaisociety_app
 description: "smartaisociety - one app for every society terminal: residents, gate security, drone command, IoT water, committee panel and master console."
 publish_to: "none"
-version: 2.7.0+18
+version: 2.8.0+19
 
 environment:
   sdk: ">=3.0.0 <4.0.0"

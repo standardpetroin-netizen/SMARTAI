@@ -72,6 +72,24 @@ import {
   gateCheck,
   tenancySummary,
 } from './src/server/tenancy.js';
+
+import {
+  ensureDeliveryLayer,
+  preApprove,
+  walkIn,
+  verifyOtp,
+  reject as rejectDelivery,
+  markDelivered as markDeliveryDelivered,
+  resendOtp,
+  residentPasses,
+  lookup as lookupDeliveries,
+  gateQueue,
+  listAgents,
+  upsertAgent as upsertDeliveryAgent,
+  setAgentStatus as setDeliveryAgentStatus,
+  deliveryEvents,
+  deliverySummary,
+} from './src/server/delivery.js';
 import {
   ensureRecurringLayer,
   startMandate,
@@ -3867,6 +3885,207 @@ app.post('/api/deliveries', async (req: Request, res: Response) => {
 
     const created = await querySql(`SELECT * FROM deliveries WHERE id = ?`, [id]);
     res.status(201).json(created[0]);
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+
+/* --------------------------- delivery gate --------------------------- */
+
+// The guard's search: order number, delivery boy's phone, badge, flat or name.
+app.get('/api/gate/delivery/lookup', async (req: Request, res: Response) => {
+  try {
+    await ensureDeliveryLayer();
+    const q = String(req.query.q || req.query.phone || req.query.order || '').trim();
+    res.json(await lookupDeliveries(societyOf(req), q));
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.get('/api/gate/delivery/queue', async (req: Request, res: Response) => {
+  try {
+    await ensureDeliveryLayer();
+    res.json({ passes: await gateQueue(societyOf(req)), summary: await deliverySummary(societyOf(req)) });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+// A resident pre-approves a delivery from their own flat.
+app.post('/api/gate/delivery/pre-approve', async (req: Request, res: Response) => {
+  try {
+    const scope = await residentUnit(req);
+    if (scope.bindNeeded) return res.status(403).json(BIND_REQUIRED);
+    const body = (req.body || {}) as Record<string, unknown>;
+    const unit = scope.restricted ? String(scope.unit) : String(body.unit || '').toUpperCase();
+    if (!unit) return res.status(400).json({ error: 'unit is required' });
+    if (!String(body.carrier || '').trim()) return res.status(400).json({ error: 'carrier is required' });
+    const created = await preApprove({
+      societyId: societyOf(req),
+      unit,
+      carrier: String(body.carrier),
+      orderRef: String(body.order_ref || ''),
+      itemDesc: String(body.item_desc || ''),
+      permission: String(body.permission || 'Doorstep'),
+      expectedWindow: String(body.expected_window || ''),
+      agentPhone: String(body.agent_phone || ''),
+      createdBy: scope.restricted ? `resident ${unit}` : 'panel',
+    });
+    res.status(201).json(created);
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+// The boy turned up unannounced: the guard photographs him and the flat gets the OTP.
+app.post('/api/gate/delivery/walk-in', async (req: Request, res: Response) => {
+  try {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const result = await walkIn({
+      societyId: societyOf(req),
+      unit: String(body.unit || '').toUpperCase(),
+      carrier: String(body.carrier || 'Courier'),
+      orderRef: String(body.order_ref || ''),
+      itemDesc: String(body.item_desc || ''),
+      agentName: String(body.agent_name || ''),
+      agentPhone: String(body.agent_phone || ''),
+      photoPng: String(body.photo_png || ''),
+      gate: String(body.gate || 'Gate 02'),
+      guardName: String(body.guard_name || 'Guard'),
+      permission: String(body.permission || 'Doorstep'),
+    });
+    if (!result.ok) return res.status(409).json(result);
+    res.status(201).json(result);
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+// The check the owner asked for: the boy reads out the OTP, the guard types it, only a match admits.
+app.post('/api/gate/delivery/:id/verify', async (req: Request, res: Response) => {
+  try {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const otp = String(body.otp || '').replace(/[^0-9]/g, '');
+    if (otp.length !== 4) return res.status(400).json({ error: 'OTP must be 4 digits', code: 'OTP_FORMAT' });
+    const result = await verifyOtp({
+      societyId: societyOf(req),
+      passId: String(req.params.id),
+      otp,
+      guardId: String(body.guard_id || ''),
+      guardName: String(body.guard_name || 'Guard'),
+      gate: String(body.gate || 'Gate 02'),
+      photoPng: String(body.photo_png || ''),
+    });
+    if (result.ok) return res.json(result);
+    const status = result.code === 'PASS_NOT_FOUND' ? 404 : result.code === 'OTP_LOCKED' || result.code === 'AGENT_BLOCKED' ? 423 : 400;
+    res.status(status).json(result);
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/gate/delivery/:id/reject', async (req: Request, res: Response) => {
+  try {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const pass = await rejectDelivery({
+      societyId: societyOf(req),
+      passId: String(req.params.id),
+      reason: String(body.reason || 'Refused at the gate'),
+      guardName: String(body.guard_name || 'Guard'),
+    });
+    res.json({ ok: true, pass });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/gate/delivery/:id/delivered', async (req: Request, res: Response) => {
+  try {
+    const scope = await residentUnit(req);
+    if (scope.bindNeeded) return res.status(403).json(BIND_REQUIRED);
+    const pass = await markDeliveryDelivered(societyOf(req), String(req.params.id), scope.restricted ? `resident ${scope.unit}` : 'gate');
+    res.json({ ok: true, pass });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/gate/delivery/:id/resend-otp', async (req: Request, res: Response) => {
+  try {
+    const scope = await residentUnit(req);
+    if (scope.bindNeeded) return res.status(403).json(BIND_REQUIRED);
+    const result = await resendOtp(societyOf(req), String(req.params.id), scope.restricted ? `resident ${scope.unit}` : 'gate');
+    if (!result.ok) return res.status(409).json(result);
+    res.json(result);
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+// The flat's own passes, so the resident app can show the code and the live status.
+app.get('/api/gate/delivery/mine', async (req: Request, res: Response) => {
+  try {
+    const scope = await residentUnit(req);
+    if (scope.bindNeeded) return res.status(403).json(BIND_REQUIRED);
+    const unit = scope.restricted ? String(scope.unit) : String(req.query.unit || '').toUpperCase();
+    if (!unit) return res.status(400).json({ error: 'unit is required' });
+    res.json({ unit, passes: await residentPasses(societyOf(req), unit) });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+// The regular delivery boys, with the photo the guard matches against the person at the barrier.
+app.get('/api/gate/agents', async (req: Request, res: Response) => {
+  try {
+    await ensureDeliveryLayer();
+    res.json({ agents: await listAgents(societyOf(req), String(req.query.q || '')) });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/gate/agents', async (req: Request, res: Response) => {
+  try {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const agent = await upsertDeliveryAgent({
+      societyId: societyOf(req),
+      agency: String(body.agency || 'Courier'),
+      agentName: String(body.agent_name || ''),
+      phone: String(body.phone || ''),
+      badgeNo: String(body.badge_no || ''),
+      photoPng: String(body.photo_png || ''),
+      idProof: String(body.id_proof || ''),
+      actor: String(body.actor || 'admin'),
+    });
+    res.status(201).json(agent);
+  } catch (err: unknown) {
+    res.status(400).json({ error: String(err) });
+  }
+});
+
+app.post('/api/gate/agents/:id/status', async (req: Request, res: Response) => {
+  try {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const agent = await setDeliveryAgentStatus({
+      societyId: societyOf(req),
+      agentId: String(req.params.id),
+      status: String(body.status || 'BLOCKED') === 'ACTIVE' ? 'ACTIVE' : 'BLOCKED',
+      reason: String(body.reason || ''),
+      actor: String(body.actor || 'admin'),
+    });
+    res.json(agent);
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.get('/api/gate/delivery/events', async (req: Request, res: Response) => {
+  try {
+    await ensureDeliveryLayer();
+    res.json({ events: await deliveryEvents(societyOf(req), req.query.pass_id ? String(req.query.pass_id) : undefined) });
   } catch (err: unknown) {
     res.status(500).json({ error: String(err) });
   }

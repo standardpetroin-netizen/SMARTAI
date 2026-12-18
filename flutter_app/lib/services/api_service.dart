@@ -282,6 +282,61 @@ class Api {
   static Future<Map<String, dynamic>> admitDelivery(String id) async =>
       asMap(await put('/api/deliveries/$id/admit'));
 
+  // -------------------------------------------------------------- delivery gate
+  /// The guard's search: order number, delivery boy's phone, badge, flat or name.
+  static Future<Map<String, dynamic>> gateLookup(String q) async =>
+      asMap(await get('/api/gate/delivery/lookup?q=${Uri.encodeComponent(q)}'));
+
+  static Future<Map<String, dynamic>> gateQueue() async => asMap(await get('/api/gate/delivery/queue'));
+
+  /// The resident pre-approves a delivery; the response carries the OTP for their own app.
+  static Future<Map<String, dynamic>> gatePreApprove(Map<String, dynamic> body) async =>
+      asMap(await post('/api/gate/delivery/pre-approve', body));
+
+  /// A walk-in delivery: the guard photographs the boy and the flat receives the OTP.
+  static Future<Map<String, dynamic>> gateWalkIn(Map<String, dynamic> body) async =>
+      asMap(await post('/api/gate/delivery/walk-in', body));
+
+  /// The check itself: the boy reads the code out, the guard types it, a match admits him.
+  static Future<Map<String, dynamic>> gateVerifyOtp(String passId, String otp,
+          {String? guardName, String? gate, String? photoPng}) async =>
+      asMap(await post('/api/gate/delivery/$passId/verify', {
+        'otp': otp,
+        if (guardName != null) 'guard_name': guardName,
+        if (gate != null) 'gate': gate,
+        if (photoPng != null) 'photo_png': photoPng,
+      }));
+
+  static Future<Map<String, dynamic>> gateReject(String passId, String reason, {String? guardName}) async =>
+      asMap(await post('/api/gate/delivery/$passId/reject', {
+        'reason': reason,
+        if (guardName != null) 'guard_name': guardName,
+      }));
+
+  static Future<Map<String, dynamic>> gateMarkDelivered(String passId) async =>
+      asMap(await post('/api/gate/delivery/$passId/delivered', {}));
+
+  static Future<Map<String, dynamic>> gateResendOtp(String passId) async =>
+      asMap(await post('/api/gate/delivery/$passId/resend-otp', {}));
+
+  /// The resident's own passes, with the code they read out to the delivery boy.
+  static Future<Map<String, dynamic>> gateMyPasses() async => asMap(await get('/api/gate/delivery/mine'));
+
+  static Future<Map<String, dynamic>> gateAgents({String? q}) async =>
+      asMap(await get('/api/gate/agents${q == null || q.isEmpty ? '' : '?q=${Uri.encodeComponent(q)}'}'));
+
+  static Future<Map<String, dynamic>> gateEnrollAgent(Map<String, dynamic> body) async =>
+      asMap(await post('/api/gate/agents', body));
+
+  static Future<Map<String, dynamic>> gateAgentStatus(String agentId, String status, {String? reason}) async =>
+      asMap(await post('/api/gate/agents/$agentId/status', {
+        'status': status,
+        if (reason != null) 'reason': reason,
+      }));
+
+  static Future<Map<String, dynamic>> gateEvents({String? passId}) async =>
+      asMap(await get('/api/gate/delivery/events${passId == null ? '' : '?pass_id=$passId'}'));
+
   // ---------------------------------------------------------------------- water
   static Future<List<dynamic>> tanks() async => asList(await get('/api/water/tanks'));
   static Future<List<dynamic>> pumps() async => asList(await get('/api/water/pumps'));

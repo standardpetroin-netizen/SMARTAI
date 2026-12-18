@@ -79,6 +79,12 @@ const RESIDENT: Record<string, Rule> = {
   'visitor-invites': { methods: ['GET', 'POST'] },
   visitors: { methods: ['GET'] },
   deliveries: { methods: ['GET'] },
+  // OWNER 18 Dec: a resident pre-approves their own delivery and reads their own code and status.
+  // The gate's queue, the search across every flat and the delivery-boy roster are not theirs.
+  gate: {
+    methods: ['GET', 'POST'],
+    deny: ['delivery/lookup', 'delivery/queue', 'delivery/walk-in', 'delivery/events', 'agents', 'agents/lookup'],
+  },
   'security/alerts': { methods: ['GET'] },
   notifications: { methods: ['GET', 'POST'] },
   residents: { methods: ['GET'] },
@@ -124,6 +130,8 @@ const GUARD: Record<string, Rule> = {
   visitors: { methods: ['GET', 'POST', 'PUT'] },
   'visitor-invites': { methods: ['GET', 'POST'] },
   deliveries: { methods: ['GET', 'POST', 'PUT'] },
+  // The gate's delivery desk: search, walk-in with a photo, the OTP check, the roster, the log.
+  gate: { methods: ['GET', 'POST'] },
   'security/alerts': { methods: ['GET', 'POST'] },
   'security/incidents': { methods: ['GET', 'POST'] },
   alarms: { methods: ['GET', 'POST'] },

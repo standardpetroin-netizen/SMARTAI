@@ -39,6 +39,7 @@ import {
   Download,
   FileText,
   Sparkles,
+  Truck,
   ArrowUpRight,
   BarChart3,
   PieChart,
@@ -58,6 +59,7 @@ import { RazorpayDesk } from './RazorpayDesk';
 import NotifyDesk from './NotifyDesk';
 import TenancyDesk from './TenancyDesk';
 import CommandDesk from './CommandDesk';
+import DeliveryGateDesk from './DeliveryGateDesk';
 import { OpsDesk, ComplianceDesk } from './OpsAndCompliance';
 
 export const SocietyPanel: React.FC = () => {
@@ -103,7 +105,7 @@ export const SocietyPanel: React.FC = () => {
     return <SectionAuthScreen role="society_panel" />;
   }
 
-  const [activeTab, setActiveTab] = useState<'overview' | 'residents' | 'billing' | 'books' | 'complaints' | 'notices' | 'security' | 'shifts' | 'water' | 'drone' | 'images' | 'ops' | 'compliance' | 'payments' | 'command' | 'tenancy' | 'notify'>(() => {
+  const [activeTab, setActiveTab] = useState<'overview' | 'residents' | 'billing' | 'books' | 'complaints' | 'notices' | 'security' | 'shifts' | 'water' | 'drone' | 'images' | 'ops' | 'compliance' | 'payments' | 'command' | 'tenancy' | 'notify' | 'deliverygate'>(() => {
     return activeSocietyPanelTab || 'overview';
   });
   // The alarm chain: every active alarm carries a 60s acknowledgement clock and escalates if
@@ -582,6 +584,7 @@ export const SocietyPanel: React.FC = () => {
           { id: 'billing', label: 'Dues & Maintenance Ledger', icon: Receipt, count: invoices.length },
           { id: 'books', label: 'Billing Run & Books', icon: FileSpreadsheet, count: undefined },
           { id: 'payments', label: 'Razorpay & Collections', icon: CreditCard, count: undefined },
+          { id: 'deliverygate', label: 'Delivery Gate', icon: Truck, count: undefined },
           { id: 'command', label: 'Command Centre', icon: Sparkles, count: undefined },
           { id: 'tenancy', label: 'Tenant Paperwork', icon: FileCheck2, count: undefined },
           { id: 'notify', label: 'Alarm Delivery', icon: Smartphone, count: undefined },
@@ -1183,6 +1186,7 @@ export const SocietyPanel: React.FC = () => {
         />
       )}
 
+      {activeTab === 'deliverygate' && <DeliveryGateDesk societyId={societyConfig.id} />}
       {activeTab === 'command' && <CommandDesk societyId={societyConfig.id} />}
 
       {activeTab === 'tenancy' && <TenancyDesk societyId={societyConfig.id} token="" />}

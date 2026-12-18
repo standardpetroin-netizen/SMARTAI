@@ -13,6 +13,7 @@ import '../l10n/l10n.dart';
 import '../theme.dart';
 import '../widgets/alarm_siren.dart';
 import '../widgets/kit.dart';
+import 'gate_delivery_screen.dart';
 import '../widgets/voice_input_button.dart';
 import 'cctv_screen.dart';
 
@@ -327,11 +328,11 @@ class _GateTerminalScreenState extends State<GateTerminalScreen> {
                       ),
                       const SizedBox(width: 8),
                       GhostButton(
-                        label: 'Admit courier',
+                        label: 'Delivery gate',
                         icon: Icons.inventory_2_rounded,
                         dense: true,
                         color: AppColors.violet,
-                        onPressed: () => _admitCourier(context, data),
+                        onPressed: () => _openDeliveryGate(context, data),
                       ),
                     ],
                   ),
@@ -737,58 +738,14 @@ class _GateTerminalScreenState extends State<GateTerminalScreen> {
     }
   }
 
-  Future<void> _admitCourier(BuildContext context, _GateData data) async {
-    final pending = data.deliveries.where((d) => !s(d, 'status').toLowerCase().contains('admit')).toList();
-    if (pending.isEmpty) {
-      toastWarn(context, 'No pre-approved courier waiting at the gate.');
-      return;
-    }
-    await showAppSheet<void>(
-      context,
-      title: 'Courier clearance queue',
-      subtitle: 'Match the gate OTP and admit the parcel.',
-      child: Column(
-        children: pending
-            .map((d) => Padding(
-                  padding: const EdgeInsets.only(bottom: 9),
-                  child: Glass(
-                    padding: const EdgeInsets.all(12),
-                    radius: AppRadius.md,
-                    child: Row(
-                      children: [
-                        Expanded(
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text('${s(d, 'carrier', 'Courier')} → ${s(d, 'unit', '—')}',
-                                  style: AppText.bodyStyle.copyWith(fontWeight: FontWeight.w700, color: AppColors.text, fontSize: 12.5)),
-                              Text('OTP ${s(d, 'passcode', '----')} · ${s(d, 'permission', 'Leave at Gate')}',
-                                  style: AppText.monoStyle.copyWith(fontSize: 10, color: AppColors.violet)),
-                            ],
-                          ),
-                        ),
-                        GhostButton(
-                          label: 'Admit',
-                          dense: true,
-                          color: AppColors.emerald,
-                          onPressed: () async {
-                            try {
-                              await Api.admitDelivery(s(d, 'id'));
-                              if (context.mounted) Navigator.of(context).pop();
-                              _refresh();
-                              if (mounted) toastOk(this.context, 'Courier admitted at the gate.');
-                            } catch (err) {
-                              if (mounted) toastErr(this.context, '$err');
-                            }
-                          },
-                        ),
-                      ],
-                    ),
-                  ),
-                ))
-            .toList(),
-      ),
+  /// OWNER 18 Dec: the guard must see the delivery boy's photo, the order and the flat, and must
+  /// match the OTP the resident received before anyone is let in. That whole desk lives in its own
+  /// screen so the terminal stays readable.
+  Future<void> _openDeliveryGate(BuildContext context, _GateData data) async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(builder: (_) => GateDeliveryScreen(guardName: s(data.profile, 'name', 'Guard'))),
     );
+    _refresh();
   }
 
   Future<void> _markExit(dynamic visitor) async {

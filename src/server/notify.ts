@@ -353,6 +353,38 @@ async function sendFcm(
   return { ok: true, providerId: String(json?.name || '') };
 }
 
+/* ---------------------------- one-off texts ---------------------------- */
+
+/**
+ * Send one message to one phone, preferring WhatsApp and falling back to SMS. Used by the delivery
+ * gate for the OTP: the flat must receive it even when push is the only other channel configured.
+ */
+export async function sendTextToPhone(
+  societyId: string,
+  phone: string,
+  message: { title: string; body: string }
+): Promise<{ ok: boolean; channel: string; error?: string }> {
+  const row = await channelRow(societyId);
+  const number = String(phone || '').trim();
+  if (!number) return { ok: false, channel: 'none', error: 'No phone number on the flat.' };
+  if (row && String(row.whatsapp_token || '') && String(row.whatsapp_phone_id || '')) {
+    const sent = await sendWhatsApp(row, number, message);
+    if (sent.ok) return { ok: true, channel: 'whatsapp' };
+    if (row.sms_authkey) {
+      const sms = await sendSms(row, number, `${message.title}: ${message.body}`);
+      if (sms.ok) return { ok: true, channel: 'sms' };
+      return { ok: false, channel: 'none', error: sms.error || sent.error };
+    }
+    return { ok: false, channel: 'none', error: sent.error };
+  }
+  if (row && Number(row.sms_enabled || 0) === 1 && row.sms_authkey) {
+    const sms = await sendSms(row, number, `${message.title}: ${message.body}`);
+    if (sms.ok) return { ok: true, channel: 'sms' };
+    return { ok: false, channel: 'none', error: sms.error };
+  }
+  return { ok: false, channel: 'none', error: 'no channel is configured' };
+}
+
 /* ------------------------------- WhatsApp ------------------------------- */
 
 async function sendWhatsApp(

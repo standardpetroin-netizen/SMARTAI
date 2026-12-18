@@ -10,6 +10,7 @@ import '../l10n/l10n.dart';
 import '../theme.dart';
 import '../widgets/alarm_siren.dart';
 import '../widgets/kit.dart';
+import 'resident/delivery_gate_card.dart';
 import '../widgets/payment_sheet.dart';
 
 class ResidentScreen extends StatefulWidget {
@@ -1059,6 +1060,10 @@ class _GateTab extends StatelessWidget {
                   toastOk(context, 'OTP $otp copied. Share it with your visitor.');
                 }),
               )),
+        const SizedBox(height: 20),
+        // The owner's own flow: the guard sees the boy's photo and the order, and the OTP here is
+        // what the delivery boy has to say at the barrier.
+        ResidentDeliveryGateCard(unit: unit),
         const SizedBox(height: 18),
         SectionTitle(
           title: 'Pre-approved courier parcels',
