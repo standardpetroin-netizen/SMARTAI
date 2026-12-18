@@ -487,6 +487,70 @@ class Api {
   static Future<Map<String, dynamic>> payBill(String id, {String method = 'UPI', String paymentRef = ''}) async =>
       asMap(await post('/api/bills/pay', {'id': id, 'method': method, 'payment_ref': paymentRef}));
 
+  // ---- Razorpay ---------------------------------------------------------------------------
+  // The server prices every payment from what is actually owed, opens a Razorpay order, and only
+  // marks a bill paid after it has confirmed the money with Razorpay. The app never sends an amount.
+
+  /// Whether the gateway is configured, plus the colony's own-account state and the plan.
+  static Future<Map<String, dynamic>> razorpayStatus() async => asMap(await get('/api/payments/razorpay/status'));
+
+  /// Opens a Razorpay order for a bill, a clubhouse booking or the plan. Returns `checkout_url`
+  /// (the page to open) and `order_ref` (what to poll).
+  static Future<Map<String, dynamic>> razorpayOrder({
+    required String purpose,
+    String refId = '',
+    String unit = '',
+    int? flats,
+    String name = '',
+    String email = '',
+    String phone = '',
+  }) async =>
+      asMap(await post('/api/payments/razorpay/order', {
+        'purpose': purpose,
+        if (refId.isNotEmpty) 'ref_id': refId,
+        if (unit.isNotEmpty) 'unit': unit,
+        if (flats != null) 'flats': flats,
+        if (name.isNotEmpty) 'name': name,
+        if (email.isNotEmpty) 'email': email,
+        if (phone.isNotEmpty) 'phone': phone,
+        'source': 'flutter_app',
+      }));
+
+  /// The status of one order. This is also what settles a payment when the resident closed the
+  /// browser after paying, because the server asks Razorpay directly.
+  static Future<Map<String, dynamic>> razorpayOrderStatus(String orderRef) async =>
+      asMap(await get('/api/payments/razorpay/order/${Uri.encodeComponent(orderRef)}'));
+
+  /// Confirms a payment the app itself collected (signature checked, then fetched from Razorpay).
+  static Future<Map<String, dynamic>> razorpayVerify({
+    required String orderRef,
+    required String paymentId,
+    String signature = '',
+  }) async =>
+      asMap(await post('/api/payments/razorpay/verify', {
+        'order_ref': orderRef,
+        'razorpay_payment_id': paymentId,
+        if (signature.isNotEmpty) 'razorpay_signature': signature,
+      }));
+
+  /// Every payment this colony has taken through the gateway.
+  static Future<List<dynamic>> razorpayOrders() async => asList(await get('/api/payments/razorpay/orders'));
+
+  /// The society's own Razorpay keys, so resident money can land in the colony's account.
+  static Future<Map<String, dynamic>> saveRazorpaySocietyKeys({
+    String keyId = '',
+    String keySecret = '',
+    bool? enabled,
+  }) async =>
+      asMap(await post('/api/payments/razorpay/society-keys', {
+        if (keyId.isNotEmpty) 'key_id': keyId,
+        if (keySecret.isNotEmpty) 'key_secret': keySecret,
+        if (enabled != null) 'enabled': enabled,
+      }));
+
+  /// The full checkout page on the server, for a given order.
+  static String razorpayCheckoutUrl(String orderRef) => '${ApiConfig.base}/pay/${Uri.encodeComponent(orderRef)}';
+
   /// The society's own collection account: UPI id (turned into a QR for the bill) and bank details.
   static Future<Map<String, dynamic>> paymentAccount() async => asMap(await get('/api/colony/payment'));
 

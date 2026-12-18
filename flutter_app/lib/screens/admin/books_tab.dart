@@ -54,18 +54,25 @@ class _BooksTabState extends State<BooksTab> {
     super.dispose();
   }
 
+  Map<String, dynamic> _gateway = {};
+  List<dynamic> _gatewayOrders = [];
+
   Future<void> _load() async {
     try {
       final results = await Future.wait([
         Api.booksSettings(),
         Api.booksReport(_period.text),
         Api.booksUnmatched(),
+        Api.razorpayStatus(),
+        Api.razorpayOrders(),
       ]);
       if (!mounted) return;
       setState(() {
         _settings = asMap(results[0]);
         _report = asMap(results[1]);
         _unmatched = asList(results[2]);
+        _gateway = asMap(results[3]);
+        _gatewayOrders = asList(results[4]);
       });
     } on ApiException catch (err) {
       if (mounted) toastErr(context, err.message);
@@ -176,6 +183,72 @@ class _BooksTabState extends State<BooksTab> {
             onPressed: _load,
           ),
         ),
+        // OWNER 18 Dec 2026: residents pay through Razorpay, so the treasury shows what the
+        // gateway has actually taken and what is still held on the platform account for this colony.
+        if (_gateway.isNotEmpty) ...[
+          Glass(
+            accent: AppColors.violet,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Icon(Icons.bolt_rounded, size: 16, color: AppColors.violet),
+                    const SizedBox(width: 6),
+                    Text('Razorpay collections', style: AppText.h3.copyWith(fontSize: 14)),
+                    const Spacer(),
+                    Pill(
+                      asMap(_gateway['platform'])['configured'] == true
+                          ? '${asMap(_gateway['platform'])['mode']}'
+                          : 'not set',
+                      color: asMap(_gateway['platform'])['configured'] == true ? AppColors.emerald : AppColors.amber,
+                      dense: true,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                KeyValue(
+                  label: 'Resident money lands in',
+                  value: asMap(_gateway['society'])['enabled'] == true ? 'colony account' : 'platform account',
+                ),
+                KeyValue(
+                  label: 'Held for this colony',
+                  value: money(asMap(_gateway['held_for_society'])['amount_inr'] ?? 0),
+                ),
+                if (_gatewayOrders.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  ..._gatewayOrders.take(4).map((o) {
+                    final order = asMap(o);
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              '${order['label'] ?? ''}'.isEmpty ? '${order['purpose']}' : '${order['label']}',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: AppText.bodySmall.copyWith(fontSize: 11.5),
+                            ),
+                          ),
+                          Text(money((order['amount_paise'] ?? 0) / 100),
+                              style: AppText.monoStyle.copyWith(fontSize: 11.5, color: AppColors.text)),
+                          const SizedBox(width: 8),
+                          Pill('${order['status']}', dense: true),
+                        ],
+                      ),
+                    );
+                  }),
+                ],
+                Text(
+                  'Keys and the colony account are set in the website panel under Razorpay & Collections.',
+                  style: AppText.bodySmall.copyWith(fontSize: 10.5, color: AppColors.faint),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+        ],
         MetricGrid(
           columns: 3,
           children: [

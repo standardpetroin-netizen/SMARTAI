@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../services/api_service.dart';
 import '../../theme.dart';
@@ -352,9 +353,29 @@ class _ResidentOpsTabState extends State<ResidentOpsTab> {
                       label: 'Pay',
                       dense: true,
                       color: AppColors.emerald,
+                      // OWNER 18 Dec 2026: a clubhouse slot is a real charge, so it is paid
+                      // through Razorpay and confirmed by the server, not flipped locally.
                       onPressed: () => _run(() async {
-                        final out = await Api.post('/api/amenity-bookings/${b['id']}/pay', {'method': 'UPI'});
-                        _toast('Confirmed · receipt ${asMap(out['booking'])['receipt_no']}');
+                        final order = await Api.razorpayOrder(
+                          purpose: 'amenity',
+                          refId: '${b['id']}',
+                          unit: '${b['unit'] ?? ''}',
+                        );
+                        final orderRef = '${order['order_ref'] ?? ''}';
+                        await launchUrl(
+                          Uri.parse(Api.razorpayCheckoutUrl(orderRef)),
+                          mode: LaunchMode.externalApplication,
+                        );
+                        Map<String, dynamic> status = {};
+                        for (var i = 0; i < 40; i++) {
+                          await Future<void>.delayed(const Duration(seconds: 3));
+                          status = await Api.razorpayOrderStatus(orderRef);
+                          final state = '${status['status'] ?? ''}';
+                          if (state == 'paid' || state == 'failed') break;
+                        }
+                        _toast('${status['status'] ?? ''}' == 'paid'
+                            ? 'Confirmed · receipt ${status['receipt_no'] ?? orderRef}'
+                            : 'Not paid yet. The slot stays held until it is paid.');
                       }),
                     )
                   else if (b['status'] == 'CONFIRMED')

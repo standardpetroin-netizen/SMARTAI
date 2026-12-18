@@ -38,6 +38,21 @@ import { readColonyToken, roleOf, denyControl, normalizeRole, claimOf, issueColo
 import { colonyRoleGate, surfacesFor } from './src/server/permissions.js';
 import { invoicePdfForBill, invoicePdf } from './src/server/invoice.js';
 import {
+  createOrder as rzpCreateOrder,
+  ensureRazorpayLayer,
+  handleWebhook as rzpWebhook,
+  heldForSociety,
+  orderByRef as rzpOrderByRef,
+  ordersFor as rzpOrdersFor,
+  platformKeys,
+  pollOrder as rzpPollOrder,
+  razorpayStatus,
+  savePlatformKeys,
+  saveSocietyKeys,
+  subscriptionOf,
+  verifyPayment as rzpVerifyPayment,
+} from './src/server/razorpay.js';
+import {
   ensurePaymentLayer,
   paymentAccountOf,
   savePaymentAccount,
@@ -189,6 +204,22 @@ const PORT = process.env.PORT || 3000;
 app.use('/api/colony/branding', express.json({ limit: '2mb' }));
 // An enrolment carries the person's photo and ID proof inline, so this one route gets room.
 app.use('/api/society-panel/enroll', express.json({ limit: '6mb' }));
+// Razorpay signs the exact bytes it sent, so the webhook keeps its raw body. This must be
+// mounted before express.json() or the signature can never match.
+app.post(
+  '/api/payments/razorpay/webhook',
+  express.raw({ type: '*/*', limit: '1mb' }),
+  async (req: Request, res: Response) => {
+    try {
+      const raw = Buffer.isBuffer(req.body) ? req.body.toString('utf8') : String(req.body || '');
+      const out = await rzpWebhook(raw, String(req.headers['x-razorpay-signature'] || ''));
+      if (!out.ok) return res.status(400).json({ error: out.error });
+      res.json({ received: true, handled: out.handled });
+    } catch (err: unknown) {
+      res.status(500).json({ error: String(err) });
+    }
+  }
+);
 app.use(express.json());
 
 // The colony ledger is live data: never let a browser or proxy serve a cached
@@ -292,6 +323,7 @@ async function initDatabase(): Promise<void> {
     await ensureComplianceLayer();
     await ensureOpsLayer();
     await ensureFacilitiesLayer();
+    await ensureRazorpayLayer();
     console.log('[smartaisociety] Database ready (colony + device fabric + issued IDs active)');
   } catch (err) {
     console.error('[smartaisociety] Database init failed, starting in degraded mode:', err);
@@ -1096,6 +1128,265 @@ app.put('/api/colony/payment', async (req: Request, res: Response) => {
   } catch (err: unknown) {
     res.status(500).json({ error: String(err) });
   }
+});
+
+
+/* ---------------------------------------------------------------------------------------------
+ * Razorpay. The site and the app both pay through these routes, and the amount is always worked
+ * out on the server from what is actually owed (see src/server/razorpay.ts).
+ * ------------------------------------------------------------------------------------------- */
+
+/** What the panel and the app may know: whether keys exist and in which mode, never the secret. */
+app.get('/api/payments/razorpay/status', async (req: Request, res: Response) => {
+  try {
+    const status = await razorpayStatus(societyOf(req));
+    const subscription = await subscriptionOf(societyOf(req));
+    const held = await heldForSociety(societyOf(req));
+    res.json({ ...status, subscription, held_for_society: held });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+/** Platform keys are ours; only the owner's console may set them. */
+app.post('/api/payments/razorpay/settings', async (req: Request, res: Response) => {
+  try {
+    const role = await roleOf(req);
+    // Keys decide where money goes, so this is not an anonymous console route: a signed-in
+    // society admin (or the owner key) has to be the one setting them.
+    const token = String(req.headers['x-colony-token'] || '');
+    const ownerKey = String(req.headers['x-owner-key'] || '');
+    const ownerOk = Boolean(process.env.SMARTAI_OWNER_KEY) && ownerKey === String(process.env.SMARTAI_OWNER_KEY);
+    if (!ownerOk && (role !== 'admin' || !token)) {
+      return res.status(403).json({ error: 'ADMIN_ONLY', message: 'Sign in as the society admin to change payment keys.' });
+    }
+    const out = await savePlatformKeys({
+      keyId: req.body.key_id,
+      keySecret: req.body.key_secret,
+      webhookSecret: req.body.webhook_secret,
+    });
+    res.json({ success: true, ...out });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+/** A colony's own account, so resident money can land with the colony. Admin only. */
+app.post('/api/payments/razorpay/society-keys', async (req: Request, res: Response) => {
+  try {
+    const role = await roleOf(req);
+    const token = String(req.headers['x-colony-token'] || '');
+    if (role !== 'admin' || !token) {
+      return res.status(403).json({ error: 'ADMIN_ONLY', message: 'Sign in as the society admin to change payment keys.' });
+    }
+    const out = await saveSocietyKeys(societyOf(req), {
+      keyId: req.body.key_id,
+      keySecret: req.body.key_secret,
+      enabled: req.body.enabled,
+    });
+    res.json({ success: true, ...out });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+/**
+ * Create an order. purpose=bill for a flat's bill, amenity for a clubhouse slot, platform_plan
+ * when the society itself is paying us.
+ */
+app.post('/api/payments/razorpay/order', async (req: Request, res: Response) => {
+  try {
+    const societyId = societyOf(req);
+    const role = await roleOf(req);
+    const purpose = String(req.body.purpose || 'bill') as 'bill' | 'amenity' | 'platform_plan';
+    if (purpose === 'platform_plan' && role !== 'admin') {
+      return res.status(403).json({ error: 'ADMIN_ONLY', message: 'Only the society admin can buy the plan.' });
+    }
+    // A resident pays for their own flat, whatever the body asks for.
+    const scope = await residentUnit(req);
+    let unit = String(req.body.unit || '').toUpperCase();
+    if (purpose === 'bill') {
+      if (scope.bindNeeded) return res.status(403).json(BIND_REQUIRED);
+      if (scope.restricted) unit = scope.unit;
+    }
+    const order = await rzpCreateOrder({
+      societyId,
+      purpose,
+      refId: req.body.ref_id || req.body.bill_id || req.body.booking_id,
+      unit,
+      flats: req.body.flats,
+      payerName: req.body.name,
+      payerEmail: req.body.email,
+      payerPhone: req.body.phone,
+      notes: { source: String(req.body.source || 'api') },
+    });
+    res.json(order);
+  } catch (err: unknown) {
+    const status = Number((err as any)?.status) || 500;
+    res.status(status).json({ error: String((err as Error).message || err) });
+  }
+});
+
+/** The browser or app returns here after paying. Signature plus a fetch from Razorpay. */
+app.post('/api/payments/razorpay/verify', async (req: Request, res: Response) => {
+  try {
+    const out = await rzpVerifyPayment({
+      orderRef: String(req.body.order_ref || ''),
+      razorpayPaymentId: String(req.body.razorpay_payment_id || req.body.payment_id || ''),
+      razorpaySignature: String(req.body.razorpay_signature || '') || undefined,
+    });
+    if (!out.ok) return res.status(400).json({ error: out.error });
+    res.json({ success: true, order: out.order, receipt_no: out.receipt_no });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+/** The app polls this after the resident finishes in the browser, so a closed tab still settles. */
+app.get('/api/payments/razorpay/order/:ref', async (req: Request, res: Response) => {
+  try {
+    const order = await rzpOrderByRef(String(req.params.ref));
+    if (!order) return res.status(404).json({ error: 'Unknown order.' });
+    if (order.status === 'paid') return res.json({ status: 'paid', order, receipt_no: order.receipt_no });
+    const out = await rzpPollOrder(order.id);
+    res.json({
+      status: out.order?.status || order.status,
+      order: out.order || order,
+      receipt_no: out.receipt_no || null,
+      note: out.ok ? undefined : out.error,
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+/** Every payment this colony has taken, newest first, for the books tab. */
+app.get('/api/payments/razorpay/orders', async (req: Request, res: Response) => {
+  try {
+    const role = await roleOf(req);
+    if (role === 'guard') return res.status(403).json({ error: 'ROLE_FORBIDDEN' });
+    const orders = await rzpOrdersFor(societyOf(req), Number(req.query.limit || 40));
+    if (role === 'resident') {
+      const scope = await residentUnit(req);
+      const mine = orders.filter((o) => !scope.restricted || String(o.unit).toUpperCase() === scope.unit);
+      return res.json({ orders: mine });
+    }
+    res.json({ orders, held_for_society: await heldForSociety(societyOf(req)) });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+/**
+ * The page the Flutter app opens. It is plain Razorpay checkout, so the same page works in an
+ * Android browser, an in-app view and a desktop tab, and no native SDK is needed in the app.
+ */
+app.get('/pay/:ref', async (req: Request, res: Response) => {
+  const order = await rzpOrderByRef(String(req.params.ref)).catch(() => null);
+  if (!order) {
+    res.status(404).type('html').send('<!doctype html><meta charset="utf-8"><title>Payment not found</title>' +
+      '<body style="font-family:system-ui;padding:2rem">This payment link is not valid.</body>');
+    return;
+  }
+  if (order.status === 'paid') {
+    res.type('html').send('<!doctype html><meta charset="utf-8"><title>Already paid</title>' +
+      '<body style="font-family:system-ui;padding:2rem;text-align:center">' +
+      '<h2>This payment is already complete</h2><p>Receipt: ' + (order.receipt_no || order.id) + '</p></body>');
+    return;
+  }
+  const keys = await platformKeys();
+  const societyKeys = await rzpOrderByRef(order.id);
+  void societyKeys;
+  const status = await razorpayStatus(order.society_id);
+  const keyId = order.key_owner === 'society'
+    ? String((status.society as Record<string, unknown>)?.key_id || '')
+    : String((status.platform as Record<string, unknown>)?.key_id || keys.keyId || '');
+  const amount = Number(order.amount_paise);
+  const rupees = (amount / 100).toLocaleString('en-IN');
+  const safeLabel = String(order.label || 'Payment').replace(/[<>&]/g, '');
+  const body = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pay ₹${rupees} · SMARTAI</title>
+<style>
+  :root{color-scheme:dark}
+  body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#05070d;color:#e6edf7;
+       min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px}
+  .card{width:100%;max-width:420px;background:linear-gradient(160deg,#0b1220,#111a2b);border:1px solid #1e293b;
+        border-radius:20px;padding:22px;box-shadow:0 20px 60px rgba(0,0,0,.5)}
+  .brand{font-size:11px;letter-spacing:.18em;color:#64748b;text-transform:uppercase}
+  h1{font-size:30px;margin:6px 0 2px}
+  p{margin:0;color:#8fa3bf;font-size:13px;line-height:1.5}
+  .row{display:flex;justify-content:space-between;gap:10px;font-size:13px;padding:8px 0;border-bottom:1px solid #162033}
+  .row:last-of-type{border-bottom:0}
+  .k{color:#64748b}
+  button{width:100%;margin-top:16px;padding:14px;border:0;border-radius:14px;font-size:15px;font-weight:700;
+         background:linear-gradient(135deg,#06b6d4,#2563eb);color:#fff;cursor:pointer}
+  button:disabled{opacity:.6}
+  .ok{color:#10b981;font-weight:700}
+  .err{color:#ef4444;font-size:13px;margin-top:10px}
+  #done{display:none;text-align:center;padding:10px 0}
+</style></head>
+<body><div class="card">
+  <div id="pay">
+    <div class="brand">SMARTAI · secure payment</div>
+    <h1>₹${rupees}</h1>
+    <p>${safeLabel}</p>
+    <div style="margin:14px 0">
+      <div class="row"><span class="k">Order</span><span>${order.id}</span></div>
+      <div class="row"><span class="k">Paying to</span><span>${order.key_owner === 'society' ? 'Society account' : 'SMARTAI account'}</span></div>
+    </div>
+    <button id="go">Pay ₹${rupees}</button>
+    <div class="err" id="err"></div>
+  </div>
+  <div id="done">
+    <h1 class="ok">Payment received</h1>
+    <p id="msg">Your receipt is ready.</p>
+  </div>
+</div>
+<script src="https://checkout.razorpay.com/v1/checkout.js"></script>
+<script>
+  var ORDER_REF = ${JSON.stringify(order.id)};
+  var KEY = ${JSON.stringify(keyId)};
+  var AMOUNT = ${amount};
+  var LABEL = ${JSON.stringify(safeLabel)};
+  function finish(paymentId, signature) {
+    fetch('/api/payments/razorpay/verify', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ order_ref: ORDER_REF, razorpay_payment_id: paymentId, razorpay_signature: signature })
+    }).then(function (r) { return r.json(); }).then(function (d) {
+      if (d.success) {
+        document.getElementById('pay').style.display = 'none';
+        document.getElementById('done').style.display = 'block';
+        document.getElementById('msg').textContent = 'Receipt ' + (d.receipt_no || d.order.id) + '. You can close this window.';
+      } else {
+        document.getElementById('err').textContent = d.error || 'We could not confirm the payment.';
+      }
+    }).catch(function () {
+      document.getElementById('err').textContent = 'Network problem while confirming the payment.';
+    });
+  }
+  document.getElementById('go').onclick = function () {
+    if (typeof Razorpay === 'undefined') {
+      document.getElementById('err').textContent = 'Could not load the payment window. Check your connection.';
+      return;
+    }
+    var rzp = new Razorpay({
+      key: KEY, order_id: ${JSON.stringify(order.rzp_order_id)}, amount: AMOUNT, currency: 'INR',
+      name: 'SMARTAI', description: LABEL,
+      prefill: { name: ${JSON.stringify(order.payer_name || '')}, email: ${JSON.stringify(order.payer_email || '')}, contact: ${JSON.stringify(order.payer_phone || '')} },
+      theme: { color: '#2563eb' },
+      handler: function (r) { finish(r.razorpay_payment_id, r.razorpay_signature); },
+      modal: { ondismiss: function () { document.getElementById('err').textContent = 'Payment window closed before paying.'; } }
+    });
+    rzp.on('payment.failed', function (r) {
+      document.getElementById('err').textContent = (r.error && r.error.description) || 'The payment failed.';
+    });
+    rzp.open();
+  };
+</script>
+</body></html>`;
+  res.type('html').send(body);
 });
 
 /** The exact UPI string for one bill, so the app can draw a scannable QR. */

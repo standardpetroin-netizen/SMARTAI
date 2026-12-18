@@ -133,6 +133,8 @@ class _PayBillSheetState extends State<PayBillSheet> {
   final _ref = TextEditingController();
   String _method = 'UPI';
   bool _busy = false;
+  bool _paying = false;
+  String _gatewayError = '';
 
   @override
   void dispose() {
@@ -154,6 +156,76 @@ class _PayBillSheetState extends State<PayBillSheet> {
       if (!mounted) return;
       setState(() => _busy = false);
       toastErr(context, e.message);
+    }
+  }
+
+  /**
+   * Razorpay, the way a phone can actually finish it.
+   *
+   * OWNER 18 Dec 2026: "integrate Razorpay now to whole system from flutter app and site both".
+   * The order is created and priced on the server, the checkout page opens in the phone's browser,
+   * and the app then asks the server about the order until it is paid. Polling matters because the
+   * resident may pay and close the browser without coming back, and the server confirms with
+   * Razorpay directly, so the bill is never left pending after the money has left the account.
+   */
+  Future<void> _payWithRazorpay() async {
+    setState(() {
+      _paying = true;
+      _gatewayError = '';
+    });
+    try {
+      final order = await Api.razorpayOrder(
+        purpose: 'bill',
+        refId: s(widget.bill, 'id'),
+        unit: widget.unit,
+      );
+      final orderRef = s(order, 'order_ref');
+      final url = Api.razorpayCheckoutUrl(orderRef);
+      final opened = await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+      if (!opened) {
+        setState(() {
+          _paying = false;
+          _gatewayError = 'Could not open the payment window. Try again, or pay by UPI below.';
+        });
+        return;
+      }
+      // Ask for up to two minutes; the resident may take a while on a slow UPI app.
+      Map<String, dynamic> status = {};
+      for (var i = 0; i < 40; i++) {
+        await Future<void>.delayed(const Duration(seconds: 3));
+        if (!mounted) return;
+        status = await Api.razorpayOrderStatus(orderRef);
+        if (s(status, 'status') == 'paid') break;
+        if (s(status, 'status') == 'failed') break;
+      }
+      if (!mounted) return;
+      setState(() => _paying = false);
+      if (s(status, 'status') == 'paid') {
+        final receipt = asMap(status['order']);
+        widget.onPaid(receipt);
+        Navigator.of(context).pop();
+        final ref = s(status, 'receipt_no');
+        await showReceiptSheet(context, {
+          'receipt_no': ref,
+          'bill_label': s(widget.bill, 'label', s(widget.bill, 'bill_type')),
+          'amount': numOf(widget.bill, 'amount', 0),
+          'unit': widget.unit,
+          'method': 'Razorpay',
+          'paid_at': DateTime.now().toIso8601String(),
+        });
+        return;
+      }
+      setState(() {
+        _gatewayError = s(status, 'status') == 'failed'
+            ? 'Razorpay reported that the payment failed. Nothing was charged.'
+            : 'No payment reached us yet. If money left your account it will show here within a minute.';
+      });
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _paying = false;
+        _gatewayError = e.message;
+      });
     }
   }
 
@@ -200,6 +272,22 @@ class _PayBillSheetState extends State<PayBillSheet> {
               ),
             ),
           ],
+        ),
+        const SizedBox(height: 12),
+        AppButton(
+          label: _paying ? 'Waiting for Razorpay…' : 'Pay ${compactMoney(amount)} with Razorpay',
+          icon: Icons.bolt_rounded,
+          expand: true,
+          onPressed: _paying ? null : _payWithRazorpay,
+        ),
+        if (_gatewayError.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          Text(_gatewayError, style: AppText.bodySmall.copyWith(fontSize: 11.5, color: AppColors.amber)),
+        ],
+        const SizedBox(height: 6),
+        Text(
+          'UPI, cards, net banking and wallets. The receipt is minted the moment Razorpay confirms it.',
+          style: AppText.bodySmall.copyWith(fontSize: 10.5, color: AppColors.faint),
         ),
         const SizedBox(height: 12),
         const PaymentFlowDiagram(),

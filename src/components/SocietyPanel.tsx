@@ -52,6 +52,7 @@ import { DroneSurveillanceView } from './DroneSurveillanceView';
 import { SectionAuthScreen } from './SectionAuthScreen';
 import { ImageManagementSection } from './ImageManagementSection';
 import { BillingBooks } from './BillingBooks';
+import { RazorpayDesk } from './RazorpayDesk';
 import { OpsDesk, ComplianceDesk } from './OpsAndCompliance';
 
 export const SocietyPanel: React.FC = () => {
@@ -97,7 +98,7 @@ export const SocietyPanel: React.FC = () => {
     return <SectionAuthScreen role="society_panel" />;
   }
 
-  const [activeTab, setActiveTab] = useState<'overview' | 'residents' | 'billing' | 'books' | 'complaints' | 'notices' | 'security' | 'shifts' | 'water' | 'drone' | 'images' | 'ops' | 'compliance'>(() => {
+  const [activeTab, setActiveTab] = useState<'overview' | 'residents' | 'billing' | 'books' | 'complaints' | 'notices' | 'security' | 'shifts' | 'water' | 'drone' | 'images' | 'ops' | 'compliance' | 'payments'>(() => {
     return activeSocietyPanelTab || 'overview';
   });
   // The alarm chain: every active alarm carries a 60s acknowledgement clock and escalates if
@@ -575,6 +576,7 @@ export const SocietyPanel: React.FC = () => {
           { id: 'residents', label: 'Flats & Directory', icon: Users, count: residentsList.length },
           { id: 'billing', label: 'Dues & Maintenance Ledger', icon: Receipt, count: invoices.length },
           { id: 'books', label: 'Billing Run & Books', icon: FileSpreadsheet, count: undefined },
+          { id: 'payments', label: 'Razorpay & Collections', icon: CreditCard, count: undefined },
           { id: 'complaints', label: 'Helpdesk & SLA Tickets', icon: AlertCircle, count: complaints.length },
           { id: 'notices', label: 'Circulars & Notices', icon: Bell, count: notices.length },
           { id: 'security', label: 'Gate Security & Access', icon: ShieldCheck, count: visitors.length },
@@ -1155,6 +1157,19 @@ export const SocietyPanel: React.FC = () => {
               type === 'error' ? 'Books' : type === 'info' ? 'Books' : 'Books updated',
               message,
               type === 'error' ? 'warning' : type === 'info' ? 'info' : 'success'
+            )
+          }
+        />
+      )}
+
+      {activeTab === 'payments' && (
+        <RazorpayDesk
+          societyId={societyConfig.id}
+          showToast={(message, type) =>
+            showToast(
+              type === 'error' ? 'Razorpay' : 'Razorpay',
+              message,
+              type === 'error' ? 'warning' : type === 'warning' ? 'warning' : 'success'
             )
           }
         />

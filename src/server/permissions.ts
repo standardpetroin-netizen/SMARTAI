@@ -31,6 +31,8 @@ const PUBLIC_PREFIXES = [
   'colonies/unlock',
   'colony/login',
   'societies',
+  // Razorpay calls this one itself; the signature is what proves it is Razorpay.
+  'payments/razorpay/webhook',
 ];
 
 interface Rule {
@@ -51,6 +53,9 @@ const RESIDENT: Record<string, Rule> = {
   complaints: { methods: ['GET', 'POST'] },
   invoices: { methods: ['GET', 'POST'] },
   'facility-bookings': { methods: ['GET', 'POST'] },
+  // A resident pays their own bills and clubhouse slots through Razorpay. The keys and the
+  // platform plan stay with the admin, so those two paths are denied inside the surface.
+  payments: { methods: ['GET', 'POST'], deny: ['razorpay/settings'] },
   'visitor-invites': { methods: ['GET', 'POST'] },
   visitors: { methods: ['GET'] },
   deliveries: { methods: ['GET'] },

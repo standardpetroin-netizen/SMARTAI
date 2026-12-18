@@ -16,6 +16,7 @@ import {
 import { QrCodeSvg } from './QrCodeSvg';
 import { useSmartAISociety } from '../context/SmartAISocietyContext';
 import { INSTALLATION_FEE, PER_USER_MONTHLY, inr } from '../data/hardwarePricing';
+import { payWithRazorpay } from '../lib/razorpayCheckout';
 
 interface PrioritySubscriptionModalProps {
   isOpen: boolean;
@@ -55,22 +56,38 @@ export const PrioritySubscriptionModal: React.FC<PrioritySubscriptionModalProps>
   const monthly = userCount * PER_USER_MONTHLY;
   const payableNow = INSTALLATION_FEE + monthly;
 
-  const handlePayOnPriority = (e: React.FormEvent) => {
+  /**
+   * OWNER 18 Dec 2026: the society pays us on this screen, so this is a real Razorpay charge.
+   * The amount is priced again on the server from the resident count, and the subscription only
+   * turns on once Razorpay confirms the money.
+   */
+  const handlePayOnPriority = async (e: React.FormEvent) => {
     e.preventDefault();
     setIsProcessing(true);
+    const result = await payWithRazorpay({
+      purpose: 'platform_plan',
+      flats: userCount,
+      societyId: societyConfig.id,
+      name: adminName || societyConfig.name,
+      email: adminEmail,
+      phone: adminPhone,
+      source: 'site_plan_checkout',
+    });
+    setIsProcessing(false);
 
-    setTimeout(() => {
-      const generatedId = `SS-PLAN-${Math.floor(100000 + Math.random() * 900000)}`;
-      setOrderReceiptId(generatedId);
-      setIsProcessing(false);
-      setIsPaid(true);
+    if (result.cancelled) {
+      showToast('Payment cancelled', 'Nothing was charged. You can start again whenever you are ready.', 'info');
+      return;
+    }
+    if (!result.ok) {
+      showToast('Payment not completed', result.error || 'Razorpay did not confirm the payment.', 'alert');
+      return;
+    }
 
-      activatePrioritySubscription('pro', userCount, payableNow);
-
-      if (onSuccess) {
-        onSuccess();
-      }
-    }, 1200);
+    setOrderReceiptId(result.orderRef || result.paymentId || '');
+    setIsPaid(true);
+    activatePrioritySubscription('pro', userCount, result.amountInr || payableNow);
+    if (onSuccess) onSuccess();
   };
 
   return (

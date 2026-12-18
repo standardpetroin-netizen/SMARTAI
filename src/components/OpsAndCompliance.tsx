@@ -1,3 +1,4 @@
+import { payWithRazorpay } from '../lib/razorpayCheckout';
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertTriangle,
@@ -218,10 +219,25 @@ export const OpsDesk: React.FC<{ societyId: string; showToast: Toast }> = ({ soc
       await load();
     });
 
+  /**
+   * A clubhouse slot is a real charge, so it goes through Razorpay like a bill. If the gateway is
+   * not reachable the desk can still take the money by hand, which is why the old desk call stays
+   * as the fallback rather than being deleted.
+   */
   const payBooking = (id: string) =>
     run(id, async () => {
-      const out = await sendJson(`/api/amenity-bookings/${id}/pay?${q(societyId)}`, { method: 'UPI' });
-      showToast('Slot confirmed', `Receipt ${out.booking.receipt_no}`, 'success');
+      const result = await payWithRazorpay({ purpose: 'amenity', refId: id, societyId, source: 'site_amenity' });
+      if (result.cancelled) {
+        showToast('Payment cancelled', 'Nothing was charged for this slot.', 'info');
+        return;
+      }
+      if (!result.ok) {
+        const out = await sendJson(`/api/amenity-bookings/${id}/pay?${q(societyId)}`, { method: 'UPI' });
+        showToast('Slot confirmed at the desk', `Receipt ${out.booking.receipt_no}`, 'success');
+        await load();
+        return;
+      }
+      showToast('Slot confirmed', `Receipt ${result.receiptNo || result.orderRef}`, 'success');
       await load();
     });
 

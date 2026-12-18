@@ -2088,7 +2088,9 @@ var PUBLIC_PREFIXES = [
   "colonies/lookup",
   "colonies/unlock",
   "colony/login",
-  "societies"
+  "societies",
+  // Razorpay calls this one itself; the signature is what proves it is Razorpay.
+  "payments/razorpay/webhook"
 ];
 var RESIDENT = {
   colony: { methods: ["GET"] },
@@ -2096,6 +2098,9 @@ var RESIDENT = {
   complaints: { methods: ["GET", "POST"] },
   invoices: { methods: ["GET", "POST"] },
   "facility-bookings": { methods: ["GET", "POST"] },
+  // A resident pays their own bills and clubhouse slots through Razorpay. The keys and the
+  // platform plan stay with the admin, so those two paths are denied inside the surface.
+  payments: { methods: ["GET", "POST"], deny: ["razorpay/settings"] },
   "visitor-invites": { methods: ["GET", "POST"] },
   visitors: { methods: ["GET"] },
   deliveries: { methods: ["GET"] },
@@ -3018,6 +3023,9 @@ async function invoicePdf(receipt) {
   return pdf.build();
 }
 
+// src/server/razorpay.ts
+var import_crypto7 = __toESM(require("crypto"));
+
 // src/server/facilities.ts
 var import_crypto6 = __toESM(require("crypto"));
 async function ensureFacilitiesLayer() {
@@ -3269,8 +3277,486 @@ async function tankerLog(societyId, limit = 60) {
   return { entries, litres_accepted: accepted, litres_rejected: rejected, billed_inr: billed };
 }
 
+// src/server/razorpay.ts
+var API = "https://api.razorpay.com/v1";
+var INSTALLATION_FEE = 1e5;
+var PER_USER_MONTHLY = 200;
+async function ensureRazorpayLayer() {
+  await executeSql(`
+    CREATE TABLE IF NOT EXISTS razorpay_config (
+      id TEXT PRIMARY KEY,
+      key_id TEXT DEFAULT '',
+      key_secret TEXT DEFAULT '',
+      webhook_secret TEXT DEFAULT '',
+      updated_at TEXT
+    )
+  `);
+  await executeSql(`
+    CREATE TABLE IF NOT EXISTS society_razorpay (
+      society_id TEXT PRIMARY KEY,
+      key_id TEXT DEFAULT '',
+      key_secret TEXT DEFAULT '',
+      enabled INTEGER DEFAULT 0,
+      updated_at TEXT
+    )
+  `);
+  await executeSql(`
+    CREATE TABLE IF NOT EXISTS razorpay_orders (
+      id TEXT PRIMARY KEY,
+      society_id TEXT NOT NULL,
+      purpose TEXT NOT NULL,
+      ref_id TEXT DEFAULT '',
+      unit TEXT DEFAULT '',
+      label TEXT DEFAULT '',
+      amount_paise INTEGER NOT NULL,
+      currency TEXT DEFAULT 'INR',
+      rzp_order_id TEXT DEFAULT '',
+      rzp_payment_id TEXT,
+      status TEXT DEFAULT 'created',
+      key_owner TEXT DEFAULT 'platform',
+      held_for_society INTEGER DEFAULT 0,
+      payer_name TEXT DEFAULT '',
+      payer_email TEXT DEFAULT '',
+      payer_phone TEXT DEFAULT '',
+      notes TEXT DEFAULT '',
+      settled_via TEXT,
+      receipt_no TEXT,
+      failure_reason TEXT,
+      created_at TEXT,
+      paid_at TEXT
+    )
+  `);
+  await executeSql(`
+    CREATE TABLE IF NOT EXISTS platform_subscriptions (
+      society_id TEXT PRIMARY KEY,
+      plan TEXT DEFAULT 'pro',
+      flats INTEGER DEFAULT 0,
+      amount_inr REAL DEFAULT 0,
+      status TEXT DEFAULT 'active',
+      started_at TEXT,
+      renews_on TEXT,
+      order_ref TEXT DEFAULT '',
+      created_at TEXT
+    )
+  `);
+}
+function modeOf(keyId) {
+  if (keyId.startsWith("rzp_live_")) return "live";
+  if (keyId.startsWith("rzp_test_")) return "test";
+  return "unknown";
+}
+async function platformKeys() {
+  const envId = String(process.env.RAZORPAY_KEY_ID || "").trim();
+  const envSecret = String(process.env.RAZORPAY_KEY_SECRET || "").trim();
+  const envHook = String(process.env.RAZORPAY_WEBHOOK_SECRET || "").trim();
+  if (envId && envSecret) return { keyId: envId, keySecret: envSecret, webhookSecret: envHook };
+  const rows = await querySql(`SELECT * FROM razorpay_config WHERE id = 'platform' LIMIT 1`);
+  const row = rows[0];
+  return {
+    keyId: String(row?.key_id || ""),
+    keySecret: String(row?.key_secret || ""),
+    webhookSecret: String(row?.webhook_secret || "")
+  };
+}
+async function savePlatformKeys(input) {
+  const current = await querySql(`SELECT * FROM razorpay_config WHERE id = 'platform' LIMIT 1`);
+  const keyId = String(input.keyId ?? current[0]?.key_id ?? "").trim();
+  const keySecret = String(input.keySecret ?? "").trim() || String(current[0]?.key_secret || "");
+  const webhookSecret = input.webhookSecret === void 0 ? String(current[0]?.webhook_secret || "") : String(input.webhookSecret).trim();
+  await executeSql(
+    `INSERT INTO razorpay_config (id, key_id, key_secret, webhook_secret, updated_at) VALUES ('platform', ?, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET key_id = excluded.key_id, key_secret = excluded.key_secret,
+       webhook_secret = excluded.webhook_secret, updated_at = excluded.updated_at`,
+    [keyId, keySecret, webhookSecret, (/* @__PURE__ */ new Date()).toISOString()]
+  );
+  return { key_id: keyId, webhook: Boolean(webhookSecret), configured: Boolean(keyId && keySecret) };
+}
+async function saveSocietyKeys(societyId, input) {
+  const current = await querySql(`SELECT * FROM society_razorpay WHERE society_id = ? LIMIT 1`, [societyId]);
+  const keyId = String(input.keyId ?? current[0]?.key_id ?? "").trim();
+  const keySecret = String(input.keySecret ?? "").trim() || String(current[0]?.key_secret || "");
+  const enabled = input.enabled === void 0 ? Boolean(current[0]?.enabled) : Boolean(input.enabled);
+  await executeSql(
+    `INSERT INTO society_razorpay (society_id, key_id, key_secret, enabled, updated_at) VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(society_id) DO UPDATE SET key_id = excluded.key_id, key_secret = excluded.key_secret,
+       enabled = excluded.enabled, updated_at = excluded.updated_at`,
+    [societyId, keyId, keySecret, enabled ? 1 : 0, (/* @__PURE__ */ new Date()).toISOString()]
+  );
+  return { key_id: keyId, enabled, configured: Boolean(keyId && keySecret) };
+}
+async function societyKeysConfigured(societyId) {
+  const rows = await querySql(`SELECT key_id, key_secret, enabled FROM society_razorpay WHERE society_id = ? LIMIT 1`, [
+    societyId
+  ]);
+  const row = rows[0];
+  return {
+    key_id: String(row?.key_id || ""),
+    enabled: Boolean(row?.enabled),
+    configured: Boolean(row?.key_id && row?.key_secret)
+  };
+}
+async function keysFor(societyId, purpose) {
+  if (purpose !== "platform_plan") {
+    const rows = await querySql(`SELECT key_id, key_secret, enabled FROM society_razorpay WHERE society_id = ? LIMIT 1`, [
+      societyId
+    ]);
+    const row = rows[0];
+    if (row && Number(row.enabled) === 1 && row.key_id && row.key_secret) {
+      return {
+        keyId: String(row.key_id),
+        keySecret: String(row.key_secret),
+        owner: "society",
+        mode: modeOf(String(row.key_id))
+      };
+    }
+  }
+  const platform = await platformKeys();
+  return { keyId: platform.keyId, keySecret: platform.keySecret, owner: "platform", mode: modeOf(platform.keyId) };
+}
+async function call(method, path4, keys, body) {
+  const auth = Buffer.from(`${keys.keyId}:${keys.keySecret}`).toString("base64");
+  const res = await fetch(`${API}${path4}`, {
+    method,
+    headers: {
+      Authorization: `Basic ${auth}`,
+      "Content-Type": "application/json"
+    },
+    body: body === void 0 ? void 0 : JSON.stringify(body)
+  });
+  const text = await res.text();
+  let parsed = null;
+  try {
+    parsed = text ? JSON.parse(text) : null;
+  } catch {
+    parsed = { raw: text };
+  }
+  if (!res.ok) {
+    const description = parsed?.error?.description || parsed?.error?.reason || `Razorpay ${res.status}`;
+    const err = new Error(String(description));
+    err.status = res.status;
+    err.payload = parsed;
+    throw err;
+  }
+  return parsed;
+}
+async function priceOf(input) {
+  if (input.purpose === "platform_plan") {
+    const flats = Math.max(1, Math.min(2e4, Number(input.flats || 0) || 1));
+    const amount2 = INSTALLATION_FEE + flats * PER_USER_MONTHLY;
+    return {
+      amountPaise: Math.round(amount2 * 100),
+      label: `SMARTAI installation + first month for ${flats} resident users`,
+      refId: `plan:${flats}`
+    };
+  }
+  if (input.purpose === "bill") {
+    const billId = String(input.refId || "").trim();
+    const unit = String(input.unit || "").trim().toUpperCase();
+    if (!billId) throw Object.assign(new Error("refId is the bill to be paid"), { status: 400 });
+    if (!unit) throw Object.assign(new Error("unit is required for a bill payment"), { status: 400 });
+    if (!billId.includes(":")) {
+      const rows2 = await querySql(
+        `SELECT * FROM utility_invoices WHERE society_id = ? AND id = ? AND UPPER(unit) = ? LIMIT 1`,
+        [input.societyId, billId, unit]
+      );
+      const inv = rows2[0];
+      if (!inv) throw Object.assign(new Error("That bill does not belong to this flat."), { status: 404 });
+      if (String(inv.status || "").toLowerCase() === "paid") {
+        throw Object.assign(new Error("This bill is already paid."), { status: 400 });
+      }
+      const amount3 = Number(inv.total_amount || 0);
+      if (!(amount3 > 0)) throw Object.assign(new Error("This bill has nothing left to pay."), { status: 400 });
+      return {
+        amountPaise: Math.round(amount3 * 100),
+        label: `Maintenance invoice \xB7 ${unit}${inv.billing_period ? ` \xB7 ${inv.billing_period}` : ""}`,
+        refId: billId
+      };
+    }
+    const bills = await billsForUnit(input.societyId, unit);
+    const bill = bills.find((b) => b.id === billId);
+    if (!bill) throw Object.assign(new Error("That bill does not belong to this flat."), { status: 404 });
+    if (String(bill.status || "").toLowerCase() === "paid") {
+      throw Object.assign(new Error("This bill is already paid."), { status: 400 });
+    }
+    const amount2 = Number(bill.amount || 0);
+    if (!(amount2 > 0)) throw Object.assign(new Error("This bill has nothing left to pay."), { status: 400 });
+    return {
+      amountPaise: Math.round(amount2 * 100),
+      label: `${bill.label} \xB7 ${unit}${bill.reference ? ` \xB7 ${bill.reference}` : ""}`,
+      refId: billId
+    };
+  }
+  const bookingId = String(input.refId || "").trim();
+  if (!bookingId) throw Object.assign(new Error("refId is the booking to be paid"), { status: 400 });
+  const rows = await querySql(`SELECT * FROM amenity_bookings WHERE society_id = ? AND id = ? LIMIT 1`, [
+    input.societyId,
+    bookingId
+  ]);
+  const booking = rows[0];
+  if (!booking) throw Object.assign(new Error("Booking not found."), { status: 404 });
+  if (String(booking.status) === "CANCELLED") throw Object.assign(new Error("This booking was cancelled."), { status: 400 });
+  const due = Math.max(0, Number(booking.fee_inr || 0) - Number(booking.paid_inr || 0));
+  if (!(due > 0)) throw Object.assign(new Error("This booking is already paid."), { status: 400 });
+  return {
+    amountPaise: Math.round(due * 100),
+    label: `${booking.amenity_name || "Amenity"} \xB7 ${booking.booked_for || ""}${booking.slot ? ` \xB7 ${booking.slot}` : ""}`,
+    refId: bookingId
+  };
+}
+async function createOrder(input) {
+  const keys = await keysFor(input.societyId, input.purpose);
+  if (!keys.keyId || !keys.keySecret) {
+    throw Object.assign(new Error("Razorpay is not configured yet. Add the keys in the panel first."), { status: 503 });
+  }
+  const priced = await priceOf(input);
+  const orderRef = `rzo_${import_crypto7.default.randomBytes(6).toString("hex")}`;
+  const receipt = orderRef.slice(0, 40);
+  const rzp = await call("POST", "/orders", keys, {
+    amount: priced.amountPaise,
+    currency: "INR",
+    receipt,
+    notes: {
+      order_ref: orderRef,
+      society_id: input.societyId,
+      purpose: input.purpose,
+      ref_id: priced.refId,
+      ...input.notes || {}
+    }
+  });
+  const heldForSociety2 = keys.owner === "platform" && input.purpose !== "platform_plan" ? 1 : 0;
+  const now4 = (/* @__PURE__ */ new Date()).toISOString();
+  await executeSql(
+    `INSERT INTO razorpay_orders (id, society_id, purpose, ref_id, unit, label, amount_paise, currency, rzp_order_id,
+       status, key_owner, held_for_society, payer_name, payer_email, payer_phone, notes, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 'INR', ?, 'created', ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      orderRef,
+      input.societyId,
+      input.purpose,
+      priced.refId,
+      String(input.unit || "").toUpperCase(),
+      priced.label,
+      priced.amountPaise,
+      String(rzp.id || ""),
+      keys.owner,
+      heldForSociety2,
+      String(input.payerName || "").slice(0, 120),
+      String(input.payerEmail || "").slice(0, 160),
+      String(input.payerPhone || "").slice(0, 20),
+      JSON.stringify(input.notes || {}),
+      now4
+    ]
+  );
+  return {
+    order_ref: orderRef,
+    rzp_order_id: String(rzp.id || ""),
+    key_id: keys.keyId,
+    amount_paise: priced.amountPaise,
+    amount_inr: priced.amountPaise / 100,
+    currency: "INR",
+    label: priced.label,
+    purpose: input.purpose,
+    // The hosted page is what the Flutter app opens; the site opens Razorpay's own checkout.
+    checkout_url: `/pay/${orderRef}`,
+    mode: keys.mode,
+    owner: keys.owner
+  };
+}
+async function orderByRef(orderRef) {
+  const rows = await querySql(`SELECT * FROM razorpay_orders WHERE id = ? LIMIT 1`, [String(orderRef || "").trim()]);
+  return rows[0] || null;
+}
+function signatureValid(orderId, paymentId, signature, secret) {
+  const expected = import_crypto7.default.createHmac("sha256", secret).update(`${orderId}|${paymentId}`).digest("hex");
+  const a = Buffer.from(expected, "utf8");
+  const b = Buffer.from(String(signature || ""), "utf8");
+  return a.length === b.length && import_crypto7.default.timingSafeEqual(a, b);
+}
+async function settle(order, paymentId, via, amountPaise) {
+  if (order.status === "paid") return { ok: true, order, receipt_no: order.receipt_no };
+  if (amountPaise !== void 0 && Math.abs(amountPaise - Number(order.amount_paise)) > 1) {
+    const reason = `Paid ${amountPaise / 100} but the order was for ${Number(order.amount_paise) / 100}.`;
+    await executeSql(`UPDATE razorpay_orders SET status = 'failed', failure_reason = ? WHERE id = ?`, [reason, order.id]);
+    return { ok: false, error: reason };
+  }
+  let receiptNo2 = null;
+  if (order.purpose === "bill") {
+    const parts = order.ref_id.includes(":") ? [order.ref_id] : ["maintenance", "electricity", "water"].map((type) => `${order.ref_id}:${type}`);
+    const bills = order.unit ? await billsForUnit(order.society_id, order.unit) : [];
+    let closedAny = false;
+    for (const partId of parts) {
+      const bill = bills.find((b) => b.id === partId);
+      if (!bill || String(bill.status || "").toLowerCase() === "paid") continue;
+      const out = await payBill(order.society_id, partId, "Razorpay");
+      if (!out.ok) continue;
+      closedAny = true;
+      const receipt = await mintReceipt({
+        societyId: order.society_id,
+        billId: partId,
+        billType: bill.bill_type,
+        unit: order.unit,
+        residentName: String(bill.resident_name || order.payer_name || ""),
+        provider: String(bill.provider || "Razorpay"),
+        reference: String(bill.reference || ""),
+        amount: Number(bill.amount || 0),
+        method: "Razorpay",
+        paymentRef: paymentId,
+        transactionId: String(out.transactionId || "")
+      });
+      receiptNo2 = receiptNo2 || String(receipt?.receipt_no || "") || null;
+    }
+    if (!closedAny) return { ok: false, error: "Nothing was left to pay on this bill." };
+  } else if (order.purpose === "amenity") {
+    const out = await payBooking(order.society_id, order.ref_id, { method: "Razorpay", reference: paymentId });
+    if (!out.ok) return { ok: false, error: out.error || "The booking could not be confirmed." };
+    receiptNo2 = String(out.booking?.receipt_no || "") || null;
+  } else {
+    const flats = Number(String(order.ref_id).replace("plan:", "")) || 0;
+    const now5 = /* @__PURE__ */ new Date();
+    const renews = new Date(now5.getTime() + 30 * 24 * 3600 * 1e3);
+    await executeSql(
+      `INSERT INTO platform_subscriptions (society_id, plan, flats, amount_inr, status, started_at, renews_on, order_ref, created_at)
+       VALUES (?, 'pro', ?, ?, 'active', ?, ?, ?, ?)
+       ON CONFLICT(society_id) DO UPDATE SET plan = 'pro', flats = excluded.flats, amount_inr = excluded.amount_inr,
+         status = 'active', started_at = excluded.started_at, renews_on = excluded.renews_on, order_ref = excluded.order_ref`,
+      [
+        order.society_id,
+        flats,
+        Number(order.amount_paise) / 100,
+        now5.toISOString(),
+        renews.toISOString().slice(0, 10),
+        order.id,
+        now5.toISOString()
+      ]
+    );
+    receiptNo2 = order.id;
+  }
+  const now4 = (/* @__PURE__ */ new Date()).toISOString();
+  await executeSql(
+    `UPDATE razorpay_orders SET status = 'paid', rzp_payment_id = ?, settled_via = ?, receipt_no = ?, paid_at = ? WHERE id = ?`,
+    [paymentId, via, receiptNo2, now4, order.id]
+  );
+  const fresh = await orderByRef(order.id);
+  return { ok: true, order: fresh || order, receipt_no: receiptNo2 };
+}
+async function verifyPayment(input) {
+  const order = await orderByRef(input.orderRef);
+  if (!order) return { ok: false, error: "Unknown order." };
+  const keys = await keysFor(order.society_id, order.purpose);
+  if (!keys.keyId || !keys.keySecret) return { ok: false, error: "Razorpay is not configured." };
+  const paymentId = String(input.razorpayPaymentId || "").trim();
+  if (!paymentId) return { ok: false, error: "A payment id is required." };
+  if (input.razorpaySignature) {
+    if (!signatureValid(order.rzp_order_id, paymentId, input.razorpaySignature, keys.keySecret)) {
+      return { ok: false, error: "The payment signature does not match." };
+    }
+  }
+  let payment;
+  try {
+    payment = await call("GET", `/payments/${paymentId}`, keys);
+  } catch (err) {
+    return { ok: false, error: `Could not confirm the payment with Razorpay: ${String(err.message)}` };
+  }
+  const captured = String(payment?.status || "") === "captured" || Boolean(payment?.captured);
+  if (!captured) return { ok: false, error: `The payment is ${payment?.status || "not captured"} yet.` };
+  if (payment?.order_id && String(payment.order_id) !== String(order.rzp_order_id)) {
+    return { ok: false, error: "This payment belongs to a different order." };
+  }
+  return settle(order, paymentId, "checkout", Number(payment?.amount || 0));
+}
+async function pollOrder(orderRef) {
+  const order = await orderByRef(orderRef);
+  if (!order) return { ok: false, error: "Unknown order." };
+  if (order.status === "paid") return { ok: true, order, receipt_no: order.receipt_no };
+  const keys = await keysFor(order.society_id, order.purpose);
+  if (!keys.keyId || !keys.keySecret) return { ok: false, error: "Razorpay is not configured." };
+  let payments;
+  try {
+    payments = await call("GET", `/orders/${order.rzp_order_id}/payments`, keys);
+  } catch (err) {
+    return { ok: false, error: String(err.message) };
+  }
+  const items = Array.isArray(payments?.items) ? payments.items : [];
+  const paid = items.find((p) => String(p.status) === "captured" || p.captured === true);
+  if (!paid) return { ok: false, error: "Not paid yet.", order };
+  return settle(order, String(paid.id), "poll", Number(paid.amount || 0));
+}
+async function handleWebhook(rawBody, signature) {
+  const platform = await platformKeys();
+  const secrets = [platform.webhookSecret].filter(Boolean);
+  if (!secrets.length) return { ok: false, error: "No webhook secret is configured." };
+  const valid = secrets.some((secret) => {
+    const expected = import_crypto7.default.createHmac("sha256", secret).update(rawBody).digest("hex");
+    const a = Buffer.from(expected, "utf8");
+    const b = Buffer.from(String(signature || ""), "utf8");
+    return a.length === b.length && import_crypto7.default.timingSafeEqual(a, b);
+  });
+  if (!valid) return { ok: false, error: "Bad webhook signature." };
+  let event;
+  try {
+    event = JSON.parse(rawBody);
+  } catch {
+    return { ok: false, error: "Webhook body is not JSON." };
+  }
+  const entity = event?.payload?.payment?.entity;
+  if (!entity) return { ok: true, handled: "ignored" };
+  const orderId = String(entity.order_id || "");
+  const rows = await querySql(`SELECT * FROM razorpay_orders WHERE rzp_order_id = ? LIMIT 1`, [orderId]);
+  const order = rows[0];
+  if (!order) return { ok: true, handled: "no matching order" };
+  if (String(event.event) === "payment.failed") {
+    await executeSql(`UPDATE razorpay_orders SET status = 'failed', failure_reason = ? WHERE id = ?`, [
+      String(entity.error_description || "Payment failed at Razorpay."),
+      order.id
+    ]);
+    return { ok: true, handled: "failed" };
+  }
+  if (!(String(entity.status) === "captured" || entity.captured === true)) {
+    return { ok: true, handled: `ignored ${entity.status}` };
+  }
+  const out = await settle(order, String(entity.id), "webhook", Number(entity.amount || 0));
+  return { ok: out.ok, error: out.error, handled: "settled" };
+}
+async function subscriptionOf(societyId) {
+  const rows = await querySql(`SELECT * FROM platform_subscriptions WHERE society_id = ? LIMIT 1`, [societyId]);
+  const row = rows[0];
+  if (!row) return null;
+  const renewsOn = String(row.renews_on || "");
+  const active = String(row.status) === "active" && (!renewsOn || renewsOn >= (/* @__PURE__ */ new Date()).toISOString().slice(0, 10));
+  return { ...row, active };
+}
+async function ordersFor(societyId, limit = 40) {
+  return await querySql(
+    `SELECT * FROM razorpay_orders WHERE society_id = ? ORDER BY created_at DESC LIMIT ?`,
+    [societyId, limit]
+  );
+}
+async function heldForSociety(societyId) {
+  const rows = await querySql(
+    `SELECT COUNT(*) AS orders, COALESCE(SUM(amount_paise), 0) AS paise FROM razorpay_orders
+     WHERE society_id = ? AND held_for_society = 1 AND status = 'paid'`,
+    [societyId]
+  );
+  const row = rows[0] || {};
+  return { orders: Number(row.orders || 0), amount_inr: Number(row.paise || 0) / 100 };
+}
+async function razorpayStatus(societyId) {
+  const platform = await platformKeys();
+  const colony = await societyKeysConfigured(societyId);
+  return {
+    platform: {
+      configured: Boolean(platform.keyId && platform.keySecret),
+      key_id: platform.keyId,
+      mode: modeOf(platform.keyId),
+      webhook: Boolean(platform.webhookSecret)
+    },
+    society: colony,
+    plan: { installation_fee: INSTALLATION_FEE, per_user_monthly: PER_USER_MONTHLY }
+  };
+}
+
 // src/server/ops.ts
-var import_crypto7 = __toESM(require("crypto"));
+var import_crypto8 = __toESM(require("crypto"));
 async function ensureOpsLayer() {
   await executeSql(`
     CREATE TABLE IF NOT EXISTS staff_passes (
@@ -3374,7 +3860,7 @@ async function ensureOpsLayer() {
     )
   `);
 }
-var id2 = (prefix) => `${prefix}_${import_crypto7.default.randomBytes(5).toString("hex")}`;
+var id2 = (prefix) => `${prefix}_${import_crypto8.default.randomBytes(5).toString("hex")}`;
 var now2 = () => (/* @__PURE__ */ new Date()).toISOString();
 var day = 864e5;
 function passState(pass, today = /* @__PURE__ */ new Date()) {
@@ -3397,7 +3883,7 @@ function passState(pass, today = /* @__PURE__ */ new Date()) {
 async function createStaffPass(societyId, input) {
   if (!String(input.name || "").trim()) return { ok: false, error: "A name is required for a staff pass." };
   const passId = id2("stf");
-  const token2 = import_crypto7.default.randomBytes(6).toString("hex").toUpperCase();
+  const token2 = import_crypto8.default.randomBytes(6).toString("hex").toUpperCase();
   await executeSql(
     `INSERT INTO staff_passes (id, society_id, name, staff_role, phone, works_for, photo_ref, id_proof_type, id_proof_number,
        police_verification_ref, pv_expires_on, valid_to, status, token, created_at)
@@ -3520,7 +4006,7 @@ async function listVehicles(societyId) {
 async function receiveParcel(societyId, input) {
   const unit = String(input.unit || "").toUpperCase().trim();
   if (!unit) return { ok: false, error: "Which flat is this parcel for?" };
-  const otp = String(import_crypto7.default.randomInt(1e3, 9999));
+  const otp = String(import_crypto8.default.randomInt(1e3, 9999));
   const parcelId = id2("pcl");
   await executeSql(
     `INSERT INTO parcels (id, society_id, unit, courier, awb, received_at, otp, collected_at, collected_by, guard_name)
@@ -3559,7 +4045,7 @@ async function listParcels(societyId, pendingOnly = true) {
 async function storeDocument(societyId, input) {
   if (!String(input.title || "").trim()) return { ok: false, error: "A title is required." };
   const docId = id2("doc");
-  const digest2 = input.content ? import_crypto7.default.createHash("sha256").update(String(input.content)).digest("hex") : "";
+  const digest2 = input.content ? import_crypto8.default.createHash("sha256").update(String(input.content)).digest("hex") : "";
   await executeSql(
     `INSERT INTO document_vault (id, society_id, unit, kind, title, file_ref, sha256, expires_on, uploaded_by, verified, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
@@ -3679,10 +4165,10 @@ async function camerasOffline(societyId, minutes = 5, nowMs = Date.now()) {
 }
 
 // src/server/compliance.ts
-var import_crypto9 = __toESM(require("crypto"));
+var import_crypto10 = __toESM(require("crypto"));
 
 // src/server/books.ts
-var import_crypto8 = __toESM(require("crypto"));
+var import_crypto9 = __toESM(require("crypto"));
 var import_fs2 = __toESM(require("fs"));
 var import_path2 = __toESM(require("path"));
 var DEFAULTS = {
@@ -4195,7 +4681,7 @@ async function recordOfflinePayment(input) {
   const unit = String(input.unit || "").toUpperCase();
   const method = String(input.method || "Cash");
   const reference = String(input.reference || "");
-  const id4 = `pay_${import_crypto8.default.randomBytes(6).toString("hex")}`;
+  const id4 = `pay_${import_crypto9.default.randomBytes(6).toString("hex")}`;
   let remaining = money(input.amount);
   const allocated = [];
   if (input.billId) {
@@ -4457,7 +4943,7 @@ async function importResidentsCsv(societyId, colonyCode, csv) {
       });
       continue;
     }
-    const residentId = `res_${import_crypto8.default.randomBytes(6).toString("hex")}`;
+    const residentId = `res_${import_crypto9.default.randomBytes(6).toString("hex")}`;
     await executeSql(
       `INSERT INTO residents (id, society_id, unit, block, owner_name, resident_type, phone, email, parking_slot, has_pets, status, area_sqft)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'active', ?)`,
@@ -4508,7 +4994,7 @@ async function logAdminAction(input) {
   await executeSql(
     `INSERT INTO admin_audit_log (id, society_id, actor, role, method, path, summary, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     [
-      `aud_${import_crypto8.default.randomBytes(6).toString("hex")}`,
+      `aud_${import_crypto9.default.randomBytes(6).toString("hex")}`,
       input.societyId,
       input.actor || "admin",
       input.role || "admin",
@@ -4638,7 +5124,7 @@ async function ensureComplianceLayer() {
     )
   `);
 }
-var id3 = (prefix) => `${prefix}_${import_crypto9.default.randomBytes(5).toString("hex")}`;
+var id3 = (prefix) => `${prefix}_${import_crypto10.default.randomBytes(5).toString("hex")}`;
 var now3 = () => (/* @__PURE__ */ new Date()).toISOString();
 function permissionArtifactLooksValid(value) {
   const clean = String(value || "").trim();
@@ -4708,7 +5194,7 @@ async function droneHours(societyId) {
   }));
 }
 function hashBytes(bytes) {
-  return import_crypto9.default.createHash("sha256").update(bytes).digest("hex");
+  return import_crypto10.default.createHash("sha256").update(bytes).digest("hex");
 }
 async function exportCctvClip(societyId, input) {
   const digest2 = input.content ? hashBytes(String(input.content)) : String(input.sha256 || "").toLowerCase();
@@ -4928,7 +5414,7 @@ async function listMeetings(societyId) {
 }
 
 // src/server/twofa.ts
-var import_crypto10 = __toESM(require("crypto"));
+var import_crypto11 = __toESM(require("crypto"));
 var DIGITS = 6;
 var PERIOD = 30;
 function base32Encode(buffer) {
@@ -4970,7 +5456,7 @@ function totpFor(secret, at = /* @__PURE__ */ new Date()) {
   const buf = Buffer.alloc(8);
   buf.writeUInt32BE(Math.floor(counter / 2 ** 32), 0);
   buf.writeUInt32BE(counter % 2 ** 32, 4);
-  const hmac = import_crypto10.default.createHmac("sha1", base32Decode(secret)).update(buf).digest();
+  const hmac = import_crypto11.default.createHmac("sha1", base32Decode(secret)).update(buf).digest();
   const offset = hmac[hmac.length - 1] & 15;
   const code = (hmac[offset] & 127) << 24 | (hmac[offset + 1] & 255) << 16 | (hmac[offset + 2] & 255) << 8 | hmac[offset + 3] & 255;
   return String(code % 10 ** DIGITS).padStart(DIGITS, "0");
@@ -5009,8 +5495,8 @@ async function twoFactorStatus(societyId) {
   };
 }
 async function beginTwoFactor(societyId, accountLabel) {
-  const secret = base32Encode(import_crypto10.default.randomBytes(20));
-  const recovery = `${import_crypto10.default.randomBytes(2).toString("hex").toUpperCase()}-${import_crypto10.default.randomBytes(2).toString("hex").toUpperCase()}`;
+  const secret = base32Encode(import_crypto11.default.randomBytes(20));
+  const recovery = `${import_crypto11.default.randomBytes(2).toString("hex").toUpperCase()}-${import_crypto11.default.randomBytes(2).toString("hex").toUpperCase()}`;
   const label = encodeURIComponent(`SMARTAI:${accountLabel || societyId}`);
   const url = `otpauth://totp/${label}?secret=${secret}&issuer=SMARTAI&algorithm=SHA1&digits=${DIGITS}&period=${PERIOD}`;
   const existing = await querySql(`SELECT society_id FROM colony_two_factor WHERE society_id = ? LIMIT 1`, [societyId]);
@@ -5504,7 +5990,7 @@ async function verifyGuardFace(societyId, guardId, capturedDataUrl) {
 }
 
 // src/server/devices.ts
-var import_crypto11 = __toESM(require("crypto"));
+var import_crypto12 = __toESM(require("crypto"));
 var import_net = __toESM(require("net"));
 var DEMO_SOCIETY_ID2 = "soc_nyc_indore";
 var F = (key, label, required = true, placeholder) => ({
@@ -6123,7 +6609,7 @@ function categoryLabel(category) {
   return CATEGORY_LABEL[category] || category;
 }
 function token() {
-  return import_crypto11.default.randomBytes(12).toString("hex");
+  return import_crypto12.default.randomBytes(12).toString("hex");
 }
 function nowIso() {
   return (/* @__PURE__ */ new Date()).toISOString().slice(0, 19).replace("T", " ");
@@ -6132,7 +6618,7 @@ async function logEvent(societyId, deviceId, kind, summary, payload) {
   await executeSql(
     `INSERT INTO iot_device_events (id, society_id, device_id, kind, summary, payload_json)
      VALUES (?, ?, ?, ?, ?, ?)`,
-    [`evt_${import_crypto11.default.randomBytes(8).toString("hex")}`, societyId, deviceId, kind, summary, JSON.stringify(payload ?? {})]
+    [`evt_${import_crypto12.default.randomBytes(8).toString("hex")}`, societyId, deviceId, kind, summary, JSON.stringify(payload ?? {})]
   );
 }
 async function listDevices(societyId) {
@@ -6272,7 +6758,7 @@ async function createDevice(societyId, input) {
   if (entry.transport !== "inbound" && !host && !input.endpoint_url) {
     throw new Error(`${entry.brand} ${entry.model} needs a host or endpoint to connect to`);
   }
-  const id4 = `dev_${import_crypto11.default.randomBytes(6).toString("hex")}`;
+  const id4 = `dev_${import_crypto12.default.randomBytes(6).toString("hex")}`;
   const ingest = token();
   const mode = String(input.mode || (societyId === DEMO_SOCIETY_ID2 ? "simulated" : "live"));
   const status = mode === "simulated" ? "ONLINE" : "PAIRING";
@@ -6626,7 +7112,7 @@ async function ingestDevicePayload(ingestToken, payload, sourceHint) {
          master_photo_url, match_score, status, verification_notes, verified_at, operator_type)
        VALUES (?, ?, ?, ?, ?, ?, ?, 'VERIFIED', ?, ?, 'BIOMETRIC_TERMINAL_PUSH')`,
       [
-        `bio_${import_crypto11.default.randomBytes(6).toString("hex")}`,
+        `bio_${import_crypto12.default.randomBytes(6).toString("hex")}`,
         societyId,
         String(body.user_id || body.employee_no || body.pin),
         String(body.name || body.guard_name || "Biometric punch"),
@@ -6690,7 +7176,7 @@ async function ensureDemoDevices() {
   for (const item of DEMO_DEVICES) {
     const entry = DEVICE_CATALOG.find((row) => row.catalogId === item.catalogId);
     if (!entry) continue;
-    const id4 = `dev_${import_crypto11.default.randomBytes(6).toString("hex")}`;
+    const id4 = `dev_${import_crypto12.default.randomBytes(6).toString("hex")}`;
     await executeSql(
       `INSERT INTO iot_devices (id, society_id, name, category, brand, model, catalog_id, protocol, transport,
         host, port, serial_number, location, zone, linked_entity, mode, status, ingest_token, firmware,
@@ -6755,7 +7241,7 @@ async function ensureColonyDevices() {
         latency_ms, last_seen)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'simulated', ?, ?, ?, ?, ?)`,
       [
-        `dev_${import_crypto11.default.randomBytes(6).toString("hex")}`,
+        `dev_${import_crypto12.default.randomBytes(6).toString("hex")}`,
         PALM_GREENS_SOCIETY_ID,
         item.name,
         entry.category,
@@ -6793,6 +7279,20 @@ var app = (0, import_express.default)();
 var PORT = process.env.PORT || 3e3;
 app.use("/api/colony/branding", import_express.default.json({ limit: "2mb" }));
 app.use("/api/society-panel/enroll", import_express.default.json({ limit: "6mb" }));
+app.post(
+  "/api/payments/razorpay/webhook",
+  import_express.default.raw({ type: "*/*", limit: "1mb" }),
+  async (req, res) => {
+    try {
+      const raw = Buffer.isBuffer(req.body) ? req.body.toString("utf8") : String(req.body || "");
+      const out = await handleWebhook(raw, String(req.headers["x-razorpay-signature"] || ""));
+      if (!out.ok) return res.status(400).json({ error: out.error });
+      res.json({ received: true, handled: out.handled });
+    } catch (err) {
+      res.status(500).json({ error: String(err) });
+    }
+  }
+);
 app.use(import_express.default.json());
 app.use("/api", (req, res, next) => {
   res.set("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0");
@@ -6862,6 +7362,7 @@ async function initDatabase() {
     await ensureComplianceLayer();
     await ensureOpsLayer();
     await ensureFacilitiesLayer();
+    await ensureRazorpayLayer();
     console.log("[smartaisociety] Database ready (colony + device fabric + issued IDs active)");
   } catch (err) {
     console.error("[smartaisociety] Database init failed, starting in degraded mode:", err);
@@ -7524,6 +8025,229 @@ app.put("/api/colony/payment", async (req, res) => {
   } catch (err) {
     res.status(500).json({ error: String(err) });
   }
+});
+app.get("/api/payments/razorpay/status", async (req, res) => {
+  try {
+    const status = await razorpayStatus(societyOf(req));
+    const subscription = await subscriptionOf(societyOf(req));
+    const held = await heldForSociety(societyOf(req));
+    res.json({ ...status, subscription, held_for_society: held });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+app.post("/api/payments/razorpay/settings", async (req, res) => {
+  try {
+    const role = await roleOf(req);
+    const token2 = String(req.headers["x-colony-token"] || "");
+    const ownerKey = String(req.headers["x-owner-key"] || "");
+    const ownerOk = Boolean(process.env.SMARTAI_OWNER_KEY) && ownerKey === String(process.env.SMARTAI_OWNER_KEY);
+    if (!ownerOk && (role !== "admin" || !token2)) {
+      return res.status(403).json({ error: "ADMIN_ONLY", message: "Sign in as the society admin to change payment keys." });
+    }
+    const out = await savePlatformKeys({
+      keyId: req.body.key_id,
+      keySecret: req.body.key_secret,
+      webhookSecret: req.body.webhook_secret
+    });
+    res.json({ success: true, ...out });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+app.post("/api/payments/razorpay/society-keys", async (req, res) => {
+  try {
+    const role = await roleOf(req);
+    const token2 = String(req.headers["x-colony-token"] || "");
+    if (role !== "admin" || !token2) {
+      return res.status(403).json({ error: "ADMIN_ONLY", message: "Sign in as the society admin to change payment keys." });
+    }
+    const out = await saveSocietyKeys(societyOf(req), {
+      keyId: req.body.key_id,
+      keySecret: req.body.key_secret,
+      enabled: req.body.enabled
+    });
+    res.json({ success: true, ...out });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+app.post("/api/payments/razorpay/order", async (req, res) => {
+  try {
+    const societyId = societyOf(req);
+    const role = await roleOf(req);
+    const purpose = String(req.body.purpose || "bill");
+    if (purpose === "platform_plan" && role !== "admin") {
+      return res.status(403).json({ error: "ADMIN_ONLY", message: "Only the society admin can buy the plan." });
+    }
+    const scope = await residentUnit(req);
+    let unit = String(req.body.unit || "").toUpperCase();
+    if (purpose === "bill") {
+      if (scope.bindNeeded) return res.status(403).json(BIND_REQUIRED);
+      if (scope.restricted) unit = scope.unit;
+    }
+    const order = await createOrder({
+      societyId,
+      purpose,
+      refId: req.body.ref_id || req.body.bill_id || req.body.booking_id,
+      unit,
+      flats: req.body.flats,
+      payerName: req.body.name,
+      payerEmail: req.body.email,
+      payerPhone: req.body.phone,
+      notes: { source: String(req.body.source || "api") }
+    });
+    res.json(order);
+  } catch (err) {
+    const status = Number(err?.status) || 500;
+    res.status(status).json({ error: String(err.message || err) });
+  }
+});
+app.post("/api/payments/razorpay/verify", async (req, res) => {
+  try {
+    const out = await verifyPayment({
+      orderRef: String(req.body.order_ref || ""),
+      razorpayPaymentId: String(req.body.razorpay_payment_id || req.body.payment_id || ""),
+      razorpaySignature: String(req.body.razorpay_signature || "") || void 0
+    });
+    if (!out.ok) return res.status(400).json({ error: out.error });
+    res.json({ success: true, order: out.order, receipt_no: out.receipt_no });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+app.get("/api/payments/razorpay/order/:ref", async (req, res) => {
+  try {
+    const order = await orderByRef(String(req.params.ref));
+    if (!order) return res.status(404).json({ error: "Unknown order." });
+    if (order.status === "paid") return res.json({ status: "paid", order, receipt_no: order.receipt_no });
+    const out = await pollOrder(order.id);
+    res.json({
+      status: out.order?.status || order.status,
+      order: out.order || order,
+      receipt_no: out.receipt_no || null,
+      note: out.ok ? void 0 : out.error
+    });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+app.get("/api/payments/razorpay/orders", async (req, res) => {
+  try {
+    const role = await roleOf(req);
+    if (role === "guard") return res.status(403).json({ error: "ROLE_FORBIDDEN" });
+    const orders = await ordersFor(societyOf(req), Number(req.query.limit || 40));
+    if (role === "resident") {
+      const scope = await residentUnit(req);
+      const mine = orders.filter((o) => !scope.restricted || String(o.unit).toUpperCase() === scope.unit);
+      return res.json({ orders: mine });
+    }
+    res.json({ orders, held_for_society: await heldForSociety(societyOf(req)) });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+app.get("/pay/:ref", async (req, res) => {
+  const order = await orderByRef(String(req.params.ref)).catch(() => null);
+  if (!order) {
+    res.status(404).type("html").send('<!doctype html><meta charset="utf-8"><title>Payment not found</title><body style="font-family:system-ui;padding:2rem">This payment link is not valid.</body>');
+    return;
+  }
+  if (order.status === "paid") {
+    res.type("html").send('<!doctype html><meta charset="utf-8"><title>Already paid</title><body style="font-family:system-ui;padding:2rem;text-align:center"><h2>This payment is already complete</h2><p>Receipt: ' + (order.receipt_no || order.id) + "</p></body>");
+    return;
+  }
+  const keys = await platformKeys();
+  const societyKeys = await orderByRef(order.id);
+  void societyKeys;
+  const status = await razorpayStatus(order.society_id);
+  const keyId = order.key_owner === "society" ? String(status.society?.key_id || "") : String(status.platform?.key_id || keys.keyId || "");
+  const amount2 = Number(order.amount_paise);
+  const rupees = (amount2 / 100).toLocaleString("en-IN");
+  const safeLabel = String(order.label || "Payment").replace(/[<>&]/g, "");
+  const body = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pay \u20B9${rupees} \xB7 SMARTAI</title>
+<style>
+  :root{color-scheme:dark}
+  body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#05070d;color:#e6edf7;
+       min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px}
+  .card{width:100%;max-width:420px;background:linear-gradient(160deg,#0b1220,#111a2b);border:1px solid #1e293b;
+        border-radius:20px;padding:22px;box-shadow:0 20px 60px rgba(0,0,0,.5)}
+  .brand{font-size:11px;letter-spacing:.18em;color:#64748b;text-transform:uppercase}
+  h1{font-size:30px;margin:6px 0 2px}
+  p{margin:0;color:#8fa3bf;font-size:13px;line-height:1.5}
+  .row{display:flex;justify-content:space-between;gap:10px;font-size:13px;padding:8px 0;border-bottom:1px solid #162033}
+  .row:last-of-type{border-bottom:0}
+  .k{color:#64748b}
+  button{width:100%;margin-top:16px;padding:14px;border:0;border-radius:14px;font-size:15px;font-weight:700;
+         background:linear-gradient(135deg,#06b6d4,#2563eb);color:#fff;cursor:pointer}
+  button:disabled{opacity:.6}
+  .ok{color:#10b981;font-weight:700}
+  .err{color:#ef4444;font-size:13px;margin-top:10px}
+  #done{display:none;text-align:center;padding:10px 0}
+</style></head>
+<body><div class="card">
+  <div id="pay">
+    <div class="brand">SMARTAI \xB7 secure payment</div>
+    <h1>\u20B9${rupees}</h1>
+    <p>${safeLabel}</p>
+    <div style="margin:14px 0">
+      <div class="row"><span class="k">Order</span><span>${order.id}</span></div>
+      <div class="row"><span class="k">Paying to</span><span>${order.key_owner === "society" ? "Society account" : "SMARTAI account"}</span></div>
+    </div>
+    <button id="go">Pay \u20B9${rupees}</button>
+    <div class="err" id="err"></div>
+  </div>
+  <div id="done">
+    <h1 class="ok">Payment received</h1>
+    <p id="msg">Your receipt is ready.</p>
+  </div>
+</div>
+<script src="https://checkout.razorpay.com/v1/checkout.js"></script>
+<script>
+  var ORDER_REF = ${JSON.stringify(order.id)};
+  var KEY = ${JSON.stringify(keyId)};
+  var AMOUNT = ${amount2};
+  var LABEL = ${JSON.stringify(safeLabel)};
+  function finish(paymentId, signature) {
+    fetch('/api/payments/razorpay/verify', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ order_ref: ORDER_REF, razorpay_payment_id: paymentId, razorpay_signature: signature })
+    }).then(function (r) { return r.json(); }).then(function (d) {
+      if (d.success) {
+        document.getElementById('pay').style.display = 'none';
+        document.getElementById('done').style.display = 'block';
+        document.getElementById('msg').textContent = 'Receipt ' + (d.receipt_no || d.order.id) + '. You can close this window.';
+      } else {
+        document.getElementById('err').textContent = d.error || 'We could not confirm the payment.';
+      }
+    }).catch(function () {
+      document.getElementById('err').textContent = 'Network problem while confirming the payment.';
+    });
+  }
+  document.getElementById('go').onclick = function () {
+    if (typeof Razorpay === 'undefined') {
+      document.getElementById('err').textContent = 'Could not load the payment window. Check your connection.';
+      return;
+    }
+    var rzp = new Razorpay({
+      key: KEY, order_id: ${JSON.stringify(order.rzp_order_id)}, amount: AMOUNT, currency: 'INR',
+      name: 'SMARTAI', description: LABEL,
+      prefill: { name: ${JSON.stringify(order.payer_name || "")}, email: ${JSON.stringify(order.payer_email || "")}, contact: ${JSON.stringify(order.payer_phone || "")} },
+      theme: { color: '#2563eb' },
+      handler: function (r) { finish(r.razorpay_payment_id, r.razorpay_signature); },
+      modal: { ondismiss: function () { document.getElementById('err').textContent = 'Payment window closed before paying.'; } }
+    });
+    rzp.on('payment.failed', function (r) {
+      document.getElementById('err').textContent = (r.error && r.error.description) || 'The payment failed.';
+    });
+    rzp.open();
+  };
+</script>
+</body></html>`;
+  res.type("html").send(body);
 });
 app.get("/api/bills/:id/upi", async (req, res) => {
   try {

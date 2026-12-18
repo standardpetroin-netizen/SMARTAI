@@ -27,6 +27,7 @@ import {
 import { useCivicOps } from '../context/CivicOpsContext';
 import { CarrierType } from '../types';
 import { SectionAuthScreen } from './SectionAuthScreen';
+import { payWithRazorpay } from '../lib/razorpayCheckout';
 
 export const ResidentDashboard: React.FC = () => {
   const {
@@ -115,11 +116,40 @@ export const ResidentDashboard: React.FC = () => {
     setIsPreApproveModalOpen(false);
   };
 
-  const handleExecutePayment = () => {
-    if (activeInvoice) {
-      payInvoice(activeInvoice.id, selectedPaymentMethod);
-      setIsPayModalOpen(false);
+  /**
+   * OWNER 18 Dec 2026: a resident pays the society for maintenance, housing tax, electricity, water
+   * and gas. This used to flip a local flag and print a made-up transaction id. Now Razorpay takes
+   * the money and the server marks the invoice paid only after it has confirmed the payment, so the
+   * receipt the resident downloads is a real one.
+   */
+  const [payError, setPayError] = useState<string>('');
+  const [isPaying, setIsPaying] = useState<boolean>(false);
+
+  const handleExecutePayment = async () => {
+    if (!activeInvoice) return;
+    setPayError('');
+    setIsPaying(true);
+    const result = await payWithRazorpay({
+      purpose: 'bill',
+      refId: activeInvoice.id,
+      unit: currentUnit,
+      societyId: societyConfig.id,
+      name: activeInvoice.residentName,
+      source: 'site_resident_portal',
+    });
+    setIsPaying(false);
+
+    if (result.cancelled) {
+      setPayError('Payment window closed before paying. Nothing was charged.');
+      return;
     }
+    if (!result.ok) {
+      setPayError(result.error || 'Razorpay did not confirm this payment.');
+      return;
+    }
+    // Razorpay confirmed it, so the local view may now show it as settled.
+    payInvoice(activeInvoice.id, selectedPaymentMethod);
+    setIsPayModalOpen(false);
   };
 
   const handleCreateComplaint = async (e: React.FormEvent) => {
@@ -1130,12 +1160,23 @@ export const ResidentDashboard: React.FC = () => {
               ))}
             </div>
 
+            {payError && (
+              <p className="mb-3 text-[11px] text-rose-600 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2">
+                {payError}
+              </p>
+            )}
+
             <button
               onClick={handleExecutePayment}
-              className="w-full py-3.5 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl shadow-md transition-all cursor-pointer flex items-center justify-center gap-2"
+              disabled={isPaying}
+              className="w-full py-3.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white font-bold text-xs rounded-xl shadow-md transition-all cursor-pointer flex items-center justify-center gap-2"
             >
-              <CheckCircle2 className="w-4 h-4" /> Authorize & Settle ₹{activeInvoice?.totalAmount.toLocaleString()}
+              <CheckCircle2 className="w-4 h-4" />
+              {isPaying ? 'Waiting for Razorpay...' : `Pay ₹${activeInvoice?.totalAmount.toLocaleString()} with Razorpay`}
             </button>
+            <p className="mt-2 text-[10px] text-slate-400 text-center">
+              UPI, cards, net banking and wallets. The receipt appears the moment the payment clears.
+            </p>
           </div>
         </div>
       )}
