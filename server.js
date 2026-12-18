@@ -3679,706 +3679,10 @@ async function camerasOffline(societyId, minutes = 5, nowMs = Date.now()) {
 }
 
 // src/server/compliance.ts
-var import_crypto8 = __toESM(require("crypto"));
-async function ensureComplianceLayer() {
-  await executeSql(`
-    CREATE TABLE IF NOT EXISTS drone_flights (
-      id TEXT PRIMARY KEY,
-      society_id TEXT NOT NULL,
-      drone_id TEXT,
-      pilot_name TEXT,
-      pilot_licence TEXT,
-      permission_id TEXT,
-      purpose TEXT,
-      takeoff_at TEXT,
-      landing_at TEXT,
-      max_altitude_ft REAL,
-      area_label TEXT,
-      status TEXT DEFAULT 'LOGGED',
-      notes TEXT,
-      created_at TEXT
-    )
-  `);
-  await executeSql(`
-    CREATE TABLE IF NOT EXISTS cctv_custody (
-      id TEXT PRIMARY KEY,
-      society_id TEXT NOT NULL,
-      camera_id TEXT,
-      incident_id TEXT,
-      captured_from TEXT,
-      captured_to TEXT,
-      sha256 TEXT NOT NULL,
-      bytes INTEGER,
-      exported_by TEXT,
-      handed_to TEXT,
-      purpose TEXT,
-      exported_at TEXT
-    )
-  `);
-  await executeSql(`
-    CREATE TABLE IF NOT EXISTS dpdp_consent (
-      id TEXT PRIMARY KEY,
-      society_id TEXT NOT NULL,
-      subject TEXT NOT NULL,
-      subject_type TEXT DEFAULT 'resident',
-      purpose TEXT NOT NULL,
-      notice_version TEXT,
-      channel TEXT,
-      granted_at TEXT,
-      withdrawn_at TEXT
-    )
-  `);
-  await executeSql(`
-    CREATE TABLE IF NOT EXISTS agm_meetings (
-      id TEXT PRIMARY KEY,
-      society_id TEXT NOT NULL,
-      title TEXT NOT NULL,
-      held_on TEXT,
-      quorum_percent REAL DEFAULT 50,
-      status TEXT DEFAULT 'OPEN',
-      closed_at TEXT,
-      created_at TEXT
-    )
-  `);
-  await executeSql(`
-    CREATE TABLE IF NOT EXISTS agm_resolutions (
-      id TEXT PRIMARY KEY,
-      meeting_id TEXT NOT NULL,
-      society_id TEXT NOT NULL,
-      text TEXT NOT NULL,
-      kind TEXT DEFAULT 'ORDINARY',
-      threshold_percent REAL DEFAULT 50
-    )
-  `);
-  await executeSql(`
-    CREATE TABLE IF NOT EXISTS agm_votes (
-      id TEXT PRIMARY KEY,
-      resolution_id TEXT NOT NULL,
-      society_id TEXT NOT NULL,
-      unit TEXT NOT NULL,
-      choice TEXT NOT NULL,
-      voted_at TEXT
-    )
-  `);
-}
-var id3 = (prefix) => `${prefix}_${import_crypto8.default.randomBytes(5).toString("hex")}`;
-var now3 = () => (/* @__PURE__ */ new Date()).toISOString();
-function permissionArtifactLooksValid(value) {
-  const clean = String(value || "").trim();
-  return /^[A-Za-z0-9-]{8,32}$/.test(clean);
-}
-async function logDroneTakeoff(societyId, input) {
-  if (!permissionArtifactLooksValid(String(input.permission_id || ""))) {
-    return {
-      ok: false,
-      error: "DigitalSky NPNT permission artifact is required before takeoff. Copy the permission id issued for this drone and area."
-    };
-  }
-  const altitude = Number(input.max_altitude_ft ?? 0);
-  if (altitude > 400) {
-    return { ok: false, error: "DGCA caps uncontrolled airspace at 400 ft AGL. Lower the altitude or file a permitted zone." };
-  }
-  const flightId = id3("drf");
-  await executeSql(
-    `INSERT INTO drone_flights (id, society_id, drone_id, pilot_name, pilot_licence, permission_id, purpose,
-       takeoff_at, landing_at, max_altitude_ft, area_label, status, notes, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, 'IN_FLIGHT', ?, ?)`,
-    [
-      flightId,
-      societyId,
-      String(input.drone_id || "SENTINEL-01"),
-      String(input.pilot_name || ""),
-      String(input.pilot_licence || ""),
-      String(input.permission_id || "").trim(),
-      String(input.purpose || "SECURITY_PATROL"),
-      now3(),
-      altitude || null,
-      String(input.area_label || ""),
-      String(input.notes || ""),
-      now3()
-    ]
-  );
-  const rows = await querySql(`SELECT * FROM drone_flights WHERE id = ? LIMIT 1`, [flightId]);
-  return { ok: true, flight: rows[0] };
-}
-async function logDroneLanding(societyId, flightId, notes) {
-  const rows = await querySql(`SELECT * FROM drone_flights WHERE society_id = ? AND id = ? LIMIT 1`, [societyId, flightId]);
-  if (!rows[0]) return { ok: false, error: "flight not found in this colony" };
-  await executeSql(`UPDATE drone_flights SET landing_at = ?, status = 'LANDED', notes = COALESCE(?, notes) WHERE id = ?`, [
-    now3(),
-    notes || null,
-    flightId
-  ]);
-  return { ok: true };
-}
-async function droneLogbook(societyId, limit = 40) {
-  const rows = await querySql(`SELECT * FROM drone_flights WHERE society_id = ? ORDER BY takeoff_at DESC LIMIT ?`, [
-    societyId,
-    limit
-  ]);
-  return rows;
-}
-async function droneHours(societyId) {
-  const rows = await querySql(
-    `SELECT drone_id, COUNT(*) AS flights, COALESCE(SUM((julianday(COALESCE(landing_at, ?)) - julianday(takeoff_at)) * 1440), 0) AS minutes
-       FROM drone_flights WHERE society_id = ? GROUP BY drone_id`,
-    [now3(), societyId]
-  );
-  return rows.map((r) => ({
-    drone_id: String(r.drone_id || ""),
-    flights: Number(r.flights || 0),
-    minutes: Math.round(Number(r.minutes || 0))
-  }));
-}
-function hashBytes(bytes) {
-  return import_crypto8.default.createHash("sha256").update(bytes).digest("hex");
-}
-async function exportCctvClip(societyId, input) {
-  const digest2 = input.content ? hashBytes(String(input.content)) : String(input.sha256 || "").toLowerCase();
-  if (!/^[a-f0-9]{64}$/.test(digest2)) {
-    return { ok: false, error: "A clip needs its bytes (or a SHA-256 of them) so the chain of custody can be proven later." };
-  }
-  const custodyId = id3("coc");
-  await executeSql(
-    `INSERT INTO cctv_custody (id, society_id, camera_id, incident_id, captured_from, captured_to, sha256, bytes,
-       exported_by, handed_to, purpose, exported_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [
-      custodyId,
-      societyId,
-      String(input.camera_id || ""),
-      String(input.incident_id || ""),
-      String(input.captured_from || ""),
-      String(input.captured_to || ""),
-      digest2,
-      Number(input.bytes || 0),
-      String(input.exported_by || ""),
-      String(input.handed_to || ""),
-      String(input.purpose || ""),
-      now3()
-    ]
-  );
-  const rows = await querySql(`SELECT * FROM cctv_custody WHERE id = ? LIMIT 1`, [custodyId]);
-  return { ok: true, custody: rows[0] };
-}
-async function verifyCctvClip(societyId, custodyId, content) {
-  const rows = await querySql(`SELECT * FROM cctv_custody WHERE society_id = ? AND id = ? LIMIT 1`, [societyId, custodyId]);
-  if (!rows[0]) return { ok: false, error: "no such custody record" };
-  const expected = String(rows[0].sha256);
-  const actual = hashBytes(String(content || ""));
-  return { ok: true, match: expected === actual, expected, actual };
-}
-async function custodyLog(societyId, limit = 40) {
-  return await querySql(`SELECT * FROM cctv_custody WHERE society_id = ? ORDER BY exported_at DESC LIMIT ?`, [societyId, limit]);
-}
-async function recordConsent(societyId, input) {
-  const consentId = id3("cns");
-  await executeSql(
-    `INSERT INTO dpdp_consent (id, society_id, subject, subject_type, purpose, notice_version, channel, granted_at, withdrawn_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
-    [
-      consentId,
-      societyId,
-      String(input.subject || ""),
-      String(input.subject_type || "resident"),
-      String(input.purpose || ""),
-      String(input.notice_version || "v1"),
-      String(input.channel || "app"),
-      now3()
-    ]
-  );
-  const rows = await querySql(`SELECT * FROM dpdp_consent WHERE id = ? LIMIT 1`, [consentId]);
-  return rows[0];
-}
-async function withdrawConsent(societyId, consentId) {
-  const rows = await querySql(`SELECT * FROM dpdp_consent WHERE society_id = ? AND id = ? LIMIT 1`, [societyId, consentId]);
-  if (!rows[0]) return { ok: false, error: "consent record not found" };
-  await executeSql(`UPDATE dpdp_consent SET withdrawn_at = ? WHERE id = ?`, [now3(), consentId]);
-  return { ok: true };
-}
-async function consentRegister(societyId, limit = 100) {
-  return await querySql(`SELECT * FROM dpdp_consent WHERE society_id = ? ORDER BY granted_at DESC LIMIT ?`, [societyId, limit]);
-}
-async function createMeeting(societyId, input) {
-  const meetingId = id3("agm");
-  await executeSql(
-    `INSERT INTO agm_meetings (id, society_id, title, held_on, quorum_percent, status, closed_at, created_at)
-     VALUES (?, ?, ?, ?, ?, 'OPEN', NULL, ?)`,
-    [meetingId, societyId, String(input.title || "General Body Meeting"), String(input.held_on || now3()), Number(input.quorum_percent ?? 50), now3()]
-  );
-  const rows = await querySql(`SELECT * FROM agm_meetings WHERE id = ? LIMIT 1`, [meetingId]);
-  return rows[0];
-}
-async function addResolution(societyId, meetingId, input) {
-  const meetings = await querySql(`SELECT * FROM agm_meetings WHERE society_id = ? AND id = ? LIMIT 1`, [societyId, meetingId]);
-  if (!meetings[0]) return { ok: false, error: "meeting not found" };
-  if (String(meetings[0].status) !== "OPEN") return { ok: false, error: "meeting is closed, resolutions cannot be added" };
-  const kind = String(input.kind || "ORDINARY").toUpperCase();
-  const resolutionId = id3("res");
-  await executeSql(
-    `INSERT INTO agm_resolutions (id, meeting_id, society_id, text, kind, threshold_percent) VALUES (?, ?, ?, ?, ?, ?)`,
-    [
-      resolutionId,
-      meetingId,
-      societyId,
-      String(input.text || ""),
-      kind,
-      Number(input.threshold_percent ?? (kind === "SPECIAL" ? 75 : 50))
-    ]
-  );
-  const rows = await querySql(`SELECT * FROM agm_resolutions WHERE id = ? LIMIT 1`, [resolutionId]);
-  return { ok: true, resolution: rows[0] };
-}
-async function votingFlats(societyId) {
-  const fromRegister = await querySql(
-    `SELECT DISTINCT UPPER(unit) AS u FROM residents WHERE society_id = ? AND unit IS NOT NULL AND unit != ''`,
-    [societyId]
-  );
-  const units = fromRegister.map((r) => String(r.u)).filter(Boolean);
-  if (units.length > 0) return units;
-  const fromLogins = await querySql(
-    `SELECT DISTINCT UPPER(unit) AS u FROM portal_users WHERE society_id = ? AND role = 'resident' AND unit IS NOT NULL AND unit != ''`,
-    [societyId]
-  );
-  return fromLogins.map((r) => String(r.u)).filter(Boolean);
-}
-async function castVote(societyId, resolutionId, unit, choice) {
-  const verdict = String(choice || "").toUpperCase();
-  if (!["FOR", "AGAINST", "ABSTAIN"].includes(verdict)) return { ok: false, error: "choice must be FOR, AGAINST or ABSTAIN" };
-  const resolutions = await querySql(`SELECT * FROM agm_resolutions WHERE society_id = ? AND id = ? LIMIT 1`, [societyId, resolutionId]);
-  if (!resolutions[0]) return { ok: false, error: "resolution not found" };
-  const meetings = await querySql(`SELECT * FROM agm_meetings WHERE id = ? LIMIT 1`, [String(resolutions[0].meeting_id)]);
-  if (!meetings[0] || String(meetings[0].status) !== "OPEN") return { ok: false, error: "voting is closed for this meeting" };
-  const cleanUnit = String(unit || "").trim().toUpperCase();
-  if (!cleanUnit) return { ok: false, error: "a flat number is required to vote" };
-  const flats = await votingFlats(societyId);
-  if (flats.length > 0 && !flats.includes(cleanUnit)) {
-    return { ok: false, error: `${cleanUnit} is not a flat on this society register, so it cannot vote.` };
-  }
-  const existing = await querySql(`SELECT * FROM agm_votes WHERE resolution_id = ? AND UPPER(unit) = ? LIMIT 1`, [
-    resolutionId,
-    cleanUnit
-  ]);
-  if (existing[0]) {
-    await executeSql(`UPDATE agm_votes SET choice = ?, voted_at = ? WHERE id = ?`, [verdict, now3(), String(existing[0].id)]);
-    const rows2 = await querySql(`SELECT * FROM agm_votes WHERE id = ? LIMIT 1`, [String(existing[0].id)]);
-    return { ok: true, vote: rows2[0] };
-  }
-  const voteId = id3("vote");
-  await executeSql(`INSERT INTO agm_votes (id, resolution_id, society_id, unit, choice, voted_at) VALUES (?, ?, ?, ?, ?, ?)`, [
-    voteId,
-    resolutionId,
-    societyId,
-    cleanUnit,
-    verdict,
-    now3()
-  ]);
-  const rows = await querySql(`SELECT * FROM agm_votes WHERE id = ? LIMIT 1`, [voteId]);
-  return { ok: true, vote: rows[0] };
-}
-async function meetingResult(societyId, meetingId) {
-  const meetings = await querySql(`SELECT * FROM agm_meetings WHERE society_id = ? AND id = ? LIMIT 1`, [societyId, meetingId]);
-  if (!meetings[0]) return { meeting: null, eligible_flats: 0, quorum_met: false, resolutions: [] };
-  const eligible = (await votingFlats(societyId)).length || 1;
-  const resolutions = await querySql(`SELECT * FROM agm_resolutions WHERE society_id = ? AND meeting_id = ? ORDER BY rowid`, [
-    societyId,
-    meetingId
-  ]);
-  const out = [];
-  let distinctVoters = 0;
-  const voters = /* @__PURE__ */ new Set();
-  for (const r of resolutions) {
-    const votes = await querySql(`SELECT UPPER(unit) AS unit, choice FROM agm_votes WHERE resolution_id = ?`, [String(r.id)]);
-    let forCount = 0;
-    let againstCount = 0;
-    let abstain = 0;
-    for (const v of votes) {
-      voters.add(String(v.unit));
-      const choice = String(v.choice);
-      if (choice === "FOR") forCount += 1;
-      else if (choice === "AGAINST") againstCount += 1;
-      else abstain += 1;
-    }
-    const cast = forCount + againstCount + abstain;
-    const percentFor = cast > 0 ? Math.round(forCount / cast * 1e3) / 10 : 0;
-    out.push({
-      resolution_id: String(r.id),
-      text: String(r.text || ""),
-      kind: String(r.kind || "ORDINARY"),
-      threshold_percent: Number(r.threshold_percent || 50),
-      for: forCount,
-      against: againstCount,
-      abstain,
-      cast,
-      eligible,
-      quorum_met: cast >= Math.ceil(Number(meetings[0].quorum_percent || 50) / 100 * eligible),
-      percent_for: percentFor,
-      passed: cast > 0 && percentFor >= Number(r.threshold_percent || 50)
-    });
-  }
-  distinctVoters = voters.size;
-  const quorumMet = distinctVoters >= Math.ceil(Number(meetings[0].quorum_percent || 50) / 100 * eligible);
-  return { meeting: meetings[0], eligible_flats: eligible, quorum_met: quorumMet, resolutions: out };
-}
-async function closeMeeting(societyId, meetingId) {
-  const meetings = await querySql(`SELECT * FROM agm_meetings WHERE society_id = ? AND id = ? LIMIT 1`, [societyId, meetingId]);
-  if (!meetings[0]) return { ok: false, error: "meeting not found" };
-  if (String(meetings[0].status) === "CLOSED") return { ok: true };
-  await executeSql(`UPDATE agm_meetings SET status = 'CLOSED', closed_at = ? WHERE id = ?`, [now3(), meetingId]);
-  return { ok: true };
-}
-async function listMeetings(societyId) {
-  return await querySql(`SELECT * FROM agm_meetings WHERE society_id = ? ORDER BY created_at DESC LIMIT 20`, [societyId]);
-}
-
-// src/server/twofa.ts
 var import_crypto9 = __toESM(require("crypto"));
-var DIGITS = 6;
-var PERIOD = 30;
-function base32Encode(buffer) {
-  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
-  let bits = 0;
-  let value = 0;
-  let out = "";
-  for (const byte of buffer) {
-    value = value << 8 | byte;
-    bits += 8;
-    while (bits >= 5) {
-      out += alphabet[value >>> bits - 5 & 31];
-      bits -= 5;
-    }
-  }
-  if (bits > 0) out += alphabet[value << 5 - bits & 31];
-  return out;
-}
-function base32Decode(input) {
-  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
-  const clean = String(input || "").toUpperCase().replace(/[^A-Z2-7]/g, "");
-  let bits = 0;
-  let value = 0;
-  const bytes = [];
-  for (const ch of clean) {
-    const idx = alphabet.indexOf(ch);
-    if (idx < 0) continue;
-    value = value << 5 | idx;
-    bits += 5;
-    if (bits >= 8) {
-      bytes.push(value >>> bits - 8 & 255);
-      bits -= 8;
-    }
-  }
-  return Buffer.from(bytes);
-}
-function totpFor(secret, at = /* @__PURE__ */ new Date()) {
-  const counter = Math.floor(at.getTime() / 1e3 / PERIOD);
-  const buf = Buffer.alloc(8);
-  buf.writeUInt32BE(Math.floor(counter / 2 ** 32), 0);
-  buf.writeUInt32BE(counter % 2 ** 32, 4);
-  const hmac = import_crypto9.default.createHmac("sha1", base32Decode(secret)).update(buf).digest();
-  const offset = hmac[hmac.length - 1] & 15;
-  const code = (hmac[offset] & 127) << 24 | (hmac[offset + 1] & 255) << 16 | (hmac[offset + 2] & 255) << 8 | hmac[offset + 3] & 255;
-  return String(code % 10 ** DIGITS).padStart(DIGITS, "0");
-}
-function verifyTotp(secret, code, at = /* @__PURE__ */ new Date()) {
-  const given = String(code || "").replace(/\D/g, "");
-  if (given.length !== DIGITS) return false;
-  for (const drift of [-1, 0, 1]) {
-    const moment = new Date(at.getTime() + drift * PERIOD * 1e3);
-    if (totpFor(secret, moment) === given) return true;
-  }
-  return false;
-}
-async function ensureTwoFactorLayer() {
-  await executeSql(`
-    CREATE TABLE IF NOT EXISTS colony_two_factor (
-      society_id TEXT PRIMARY KEY,
-      secret TEXT NOT NULL,
-      enabled INTEGER DEFAULT 0,
-      confirmed_at TEXT,
-      last_used_counter INTEGER DEFAULT 0,
-      recovery_code TEXT,
-      updated_at TEXT
-    )
-  `);
-}
-async function twoFactorStatus(societyId) {
-  const rows = await querySql(`SELECT * FROM colony_two_factor WHERE society_id = ? LIMIT 1`, [societyId]);
-  const row = rows[0];
-  if (!row) return { enabled: false, pending: false, confirmed_at: null, recovery_code: null };
-  return {
-    enabled: Number(row.enabled) === 1,
-    pending: Number(row.enabled) !== 1,
-    confirmed_at: row.confirmed_at ? String(row.confirmed_at) : null,
-    recovery_code: row.recovery_code ? String(row.recovery_code) : null
-  };
-}
-async function beginTwoFactor(societyId, accountLabel) {
-  const secret = base32Encode(import_crypto9.default.randomBytes(20));
-  const recovery = `${import_crypto9.default.randomBytes(2).toString("hex").toUpperCase()}-${import_crypto9.default.randomBytes(2).toString("hex").toUpperCase()}`;
-  const label = encodeURIComponent(`SMARTAI:${accountLabel || societyId}`);
-  const url = `otpauth://totp/${label}?secret=${secret}&issuer=SMARTAI&algorithm=SHA1&digits=${DIGITS}&period=${PERIOD}`;
-  const existing = await querySql(`SELECT society_id FROM colony_two_factor WHERE society_id = ? LIMIT 1`, [societyId]);
-  if (existing[0]) {
-    await executeSql(
-      `UPDATE colony_two_factor SET secret = ?, enabled = 0, confirmed_at = NULL, recovery_code = ?, updated_at = ? WHERE society_id = ?`,
-      [secret, recovery, (/* @__PURE__ */ new Date()).toISOString(), societyId]
-    );
-  } else {
-    await executeSql(
-      `INSERT INTO colony_two_factor (society_id, secret, enabled, recovery_code, updated_at) VALUES (?, ?, 0, ?, ?)`,
-      [societyId, secret, recovery, (/* @__PURE__ */ new Date()).toISOString()]
-    );
-  }
-  return { secret, otpauth_url: url, recovery_code: recovery };
-}
-async function confirmTwoFactor(societyId, code) {
-  const rows = await querySql(`SELECT * FROM colony_two_factor WHERE society_id = ? LIMIT 1`, [societyId]);
-  const row = rows[0];
-  if (!row) return { ok: false, error: "start the setup first" };
-  if (!verifyTotp(String(row.secret), code)) return { ok: false, error: "that code does not match the authenticator" };
-  await executeSql(`UPDATE colony_two_factor SET enabled = 1, confirmed_at = ?, updated_at = ? WHERE society_id = ?`, [
-    (/* @__PURE__ */ new Date()).toISOString(),
-    (/* @__PURE__ */ new Date()).toISOString(),
-    societyId
-  ]);
-  return { ok: true };
-}
-async function disableTwoFactor(societyId, code) {
-  const rows = await querySql(`SELECT * FROM colony_two_factor WHERE society_id = ? LIMIT 1`, [societyId]);
-  const row = rows[0];
-  if (!row) return { ok: false, error: "two factor is not set up" };
-  const valid = verifyTotp(String(row.secret), code) || String(code || "").toUpperCase() === String(row.recovery_code || "");
-  if (!valid) return { ok: false, error: "a current code or the recovery code is required" };
-  await executeSql(`UPDATE colony_two_factor SET enabled = 0, updated_at = ? WHERE society_id = ?`, [
-    (/* @__PURE__ */ new Date()).toISOString(),
-    societyId
-  ]);
-  return { ok: true };
-}
-async function checkTwoFactor(societyId, code) {
-  const rows = await querySql(`SELECT * FROM colony_two_factor WHERE society_id = ? LIMIT 1`, [societyId]);
-  const row = rows[0];
-  if (!row || Number(row.enabled) !== 1) return { required: false, ok: true };
-  if (!code) return { required: true, ok: false, error: "TWO_FACTOR_REQUIRED" };
-  const secret = String(row.secret);
-  const now4 = /* @__PURE__ */ new Date();
-  const counter = Math.floor(now4.getTime() / 1e3 / PERIOD);
-  if (verifyTotp(secret, code, now4)) {
-    if (Number(row.last_used_counter || 0) === counter) {
-      return { required: true, ok: false, error: "TWO_FACTOR_REPLAYED" };
-    }
-    await executeSql(`UPDATE colony_two_factor SET last_used_counter = ? WHERE society_id = ?`, [counter, societyId]);
-    return { required: true, ok: true };
-  }
-  if (String(code || "").toUpperCase() === String(row.recovery_code || "")) {
-    await executeSql(`UPDATE colony_two_factor SET enabled = 0, updated_at = ? WHERE society_id = ?`, [
-      now4.toISOString(),
-      societyId
-    ]);
-    return { required: true, ok: true };
-  }
-  return { required: true, ok: false, error: "TWO_FACTOR_WRONG" };
-}
-
-// src/server/alarms.ts
-async function ensureAlarmLayer() {
-  await executeSql(`
-    CREATE TABLE IF NOT EXISTS alarm_state (
-      alarm_id TEXT PRIMARY KEY,
-      society_id TEXT NOT NULL,
-      raised_at TEXT NOT NULL,
-      deadline_at TEXT NOT NULL,
-      acked_at TEXT,
-      acked_by TEXT,
-      escalated_at TEXT,
-      escalations INTEGER DEFAULT 0
-    )
-  `);
-  await executeSql(`
-    CREATE TABLE IF NOT EXISTS alarm_settings (
-      society_id TEXT PRIMARY KEY,
-      ack_seconds INTEGER DEFAULT 60,
-      escalate_to TEXT DEFAULT 'committee',
-      updated_at TEXT
-    )
-  `);
-}
-async function alarmSettings(societyId) {
-  const rows = await querySql(`SELECT * FROM alarm_settings WHERE society_id = ? LIMIT 1`, [societyId]);
-  const row = rows[0];
-  return {
-    ack_seconds: Number(row?.ack_seconds ?? 60),
-    escalate_to: String(row?.escalate_to || "committee")
-  };
-}
-async function saveAlarmSettings(societyId, patch) {
-  const current = await alarmSettings(societyId);
-  const next = {
-    ack_seconds: patch.ack_seconds !== void 0 ? Math.min(Math.max(Number(patch.ack_seconds), 15), 600) : current.ack_seconds,
-    escalate_to: patch.escalate_to !== void 0 ? String(patch.escalate_to) : current.escalate_to
-  };
-  const exists = await querySql(`SELECT society_id FROM alarm_settings WHERE society_id = ? LIMIT 1`, [societyId]);
-  if (exists[0]) {
-    await executeSql(`UPDATE alarm_settings SET ack_seconds = ?, escalate_to = ?, updated_at = ? WHERE society_id = ?`, [
-      next.ack_seconds,
-      next.escalate_to,
-      (/* @__PURE__ */ new Date()).toISOString(),
-      societyId
-    ]);
-  } else {
-    await executeSql(
-      `INSERT INTO alarm_settings (society_id, ack_seconds, escalate_to, updated_at) VALUES (?, ?, ?, ?)`,
-      [societyId, next.ack_seconds, next.escalate_to, (/* @__PURE__ */ new Date()).toISOString()]
-    );
-  }
-  return next;
-}
-async function trackAlarm(societyId, alarmId) {
-  const settings = await alarmSettings(societyId);
-  const now4 = /* @__PURE__ */ new Date();
-  const deadline = new Date(now4.getTime() + settings.ack_seconds * 1e3);
-  const existing = await querySql(`SELECT * FROM alarm_state WHERE alarm_id = ? LIMIT 1`, [alarmId]);
-  if (!existing[0]) {
-    await executeSql(
-      `INSERT INTO alarm_state (alarm_id, society_id, raised_at, deadline_at, acked_at, acked_by, escalated_at, escalations)
-       VALUES (?, ?, ?, ?, NULL, NULL, NULL, 0)`,
-      [alarmId, societyId, now4.toISOString(), deadline.toISOString()]
-    );
-  }
-  const row = (await querySql(`SELECT * FROM alarm_state WHERE alarm_id = ? LIMIT 1`, [alarmId]))[0] || {};
-  return row;
-}
-async function alarmBoard(societyId, now4 = /* @__PURE__ */ new Date()) {
-  const alerts = await querySql(
-    `SELECT * FROM security_alerts WHERE society_id = ? AND UPPER(COALESCE(status, 'ACTIVE')) = 'ACTIVE'
-      ORDER BY created_at DESC LIMIT 12`,
-    [societyId]
-  );
-  const out = [];
-  for (const alert of alerts) {
-    const id4 = String(alert.id);
-    let state = (await querySql(`SELECT * FROM alarm_state WHERE alarm_id = ? LIMIT 1`, [id4]))[0];
-    if (!state) state = await trackAlarm(societyId, id4);
-    const deadline = state?.deadline_at ? String(state.deadline_at) : "";
-    const ackedAt = state?.acked_at ? String(state.acked_at) : null;
-    const secondsLeft = deadline ? Math.max(0, Math.round((new Date(deadline).getTime() - now4.getTime()) / 1e3)) : 0;
-    out.push({
-      id: id4,
-      alert_type: String(alert.alert_type || ""),
-      severity: String(alert.severity || "CRITICAL"),
-      location: String(alert.location || ""),
-      description: String(alert.description || ""),
-      guard_name: String(alert.guard_name || ""),
-      created_at: String(alert.created_at || ""),
-      status: String(alert.status || ""),
-      deadline_at: deadline || null,
-      seconds_left: secondsLeft,
-      acked_at: ackedAt,
-      acked_by: state?.acked_by ? String(state.acked_by) : null,
-      escalations: Number(state?.escalations || 0),
-      escalated_at: state?.escalated_at ? String(state.escalated_at) : null,
-      needs_ack: !ackedAt
-    });
-  }
-  return out;
-}
-async function acknowledgeAlarm(societyId, alarmId, by) {
-  const rows = await querySql(`SELECT * FROM security_alerts WHERE society_id = ? AND id = ? LIMIT 1`, [
-    societyId,
-    alarmId
-  ]);
-  if (!rows[0]) return { ok: false, error: "alarm not found in this colony" };
-  let state = (await querySql(`SELECT * FROM alarm_state WHERE alarm_id = ? LIMIT 1`, [alarmId]))[0];
-  if (!state) {
-    await trackAlarm(societyId, alarmId);
-    state = (await querySql(`SELECT * FROM alarm_state WHERE alarm_id = ? LIMIT 1`, [alarmId]))[0];
-  }
-  if (state?.acked_at) {
-    return { ok: true, state };
-  }
-  const now4 = (/* @__PURE__ */ new Date()).toISOString();
-  await executeSql(`UPDATE alarm_state SET acked_at = ?, acked_by = ? WHERE alarm_id = ?`, [now4, by, alarmId]);
-  const notification = await notifyColony(societyId, {
-    kind: "ALARM_ACK",
-    severity: "INFO",
-    title: `Alarm acknowledged by ${by}`,
-    body: `${String(rows[0].alert_type || "Alarm")} at ${String(rows[0].location || "")} is with ${by}.`,
-    source: "alarm-chain",
-    alertId: alarmId,
-    audience: "committee"
-  });
-  const updated = (await querySql(`SELECT * FROM alarm_state WHERE alarm_id = ? LIMIT 1`, [alarmId]))[0];
-  return { ok: true, state: updated, notification: notification.title };
-}
-async function escalateDueAlarms(now4 = /* @__PURE__ */ new Date()) {
-  const open = await querySql(`SELECT * FROM alarm_state WHERE acked_at IS NULL`);
-  const steps = [];
-  for (const state of open) {
-    const alarmId = String(state.alarm_id);
-    const societyId = String(state.society_id);
-    const deadline = new Date(String(state.deadline_at));
-    const overdue = Math.round((now4.getTime() - deadline.getTime()) / 1e3);
-    if (overdue < 0) continue;
-    const escalations = Number(state.escalations || 0);
-    const alertRows = await querySql(`SELECT * FROM security_alerts WHERE id = ? LIMIT 1`, [alarmId]);
-    const alert = alertRows[0];
-    if (!alert || String(alert.status || "").toUpperCase() !== "ACTIVE") continue;
-    const settings = await alarmSettings(societyId);
-    if (escalations < 1) {
-      await notifyColony(societyId, {
-        kind: "ALARM_ESCALATION",
-        severity: "CRITICAL",
-        title: `No acknowledgement in ${Math.round(Number(settings.ack_seconds))}s - escalating`,
-        body: `${String(alert.alert_type || "Alarm")} at ${String(alert.location || "")} was not acknowledged. Committee and guard cabin alerted.`,
-        source: "alarm-chain",
-        alertId: alarmId,
-        audience: settings.escalate_to || "committee"
-      });
-      await executeSql(`UPDATE alarm_state SET escalations = 1, escalated_at = ? WHERE alarm_id = ?`, [
-        now4.toISOString(),
-        alarmId
-      ]);
-      steps.push({ alarm_id: alarmId, step: 1, audience: settings.escalate_to || "committee", seconds_over: overdue });
-      continue;
-    }
-    if (escalations < 2 && overdue >= Number(settings.ack_seconds)) {
-      await notifyColony(societyId, {
-        kind: "ALARM_ESCALATION",
-        severity: "CRITICAL",
-        title: "Still unacknowledged - whole colony alerted",
-        body: `${String(alert.alert_type || "Alarm")} at ${String(alert.location || "")} is still unacknowledged. Every resident has been told.`,
-        source: "alarm-chain",
-        alertId: alarmId,
-        audience: "all"
-      });
-      await executeSql(`UPDATE alarm_state SET escalations = 2, escalated_at = ? WHERE alarm_id = ?`, [
-        now4.toISOString(),
-        alarmId
-      ]);
-      steps.push({ alarm_id: alarmId, step: 2, audience: "all", seconds_over: overdue });
-    }
-  }
-  return { escalated: steps.length, steps };
-}
-async function closeAlarm(alarmId, by) {
-  const now4 = (/* @__PURE__ */ new Date()).toISOString();
-  await executeSql(
-    `UPDATE alarm_state SET acked_at = COALESCE(acked_at, ?), acked_by = COALESCE(acked_by, ?), escalations = 3
-      WHERE alarm_id = ?`,
-    [now4, by, alarmId]
-  );
-}
-async function sirenFor(societyId) {
-  const board = await alarmBoard(societyId);
-  const open = board.filter((a) => a.needs_ack);
-  if (open.length === 0) return null;
-  const rank = { CRITICAL: 3, HIGH: 2, MEDIUM: 1, LOW: 0 };
-  open.sort((a, b) => (rank[b.severity] || 0) - (rank[a.severity] || 0));
-  return open[0];
-}
 
 // src/server/books.ts
-var import_crypto10 = __toESM(require("crypto"));
+var import_crypto8 = __toESM(require("crypto"));
 var import_fs2 = __toESM(require("fs"));
 var import_path2 = __toESM(require("path"));
 var DEFAULTS = {
@@ -4891,7 +4195,7 @@ async function recordOfflinePayment(input) {
   const unit = String(input.unit || "").toUpperCase();
   const method = String(input.method || "Cash");
   const reference = String(input.reference || "");
-  const id4 = `pay_${import_crypto10.default.randomBytes(6).toString("hex")}`;
+  const id4 = `pay_${import_crypto8.default.randomBytes(6).toString("hex")}`;
   let remaining = money(input.amount);
   const allocated = [];
   if (input.billId) {
@@ -5153,7 +4457,7 @@ async function importResidentsCsv(societyId, colonyCode, csv) {
       });
       continue;
     }
-    const residentId = `res_${import_crypto10.default.randomBytes(6).toString("hex")}`;
+    const residentId = `res_${import_crypto8.default.randomBytes(6).toString("hex")}`;
     await executeSql(
       `INSERT INTO residents (id, society_id, unit, block, owner_name, resident_type, phone, email, parking_slot, has_pets, status, area_sqft)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'active', ?)`,
@@ -5204,7 +4508,7 @@ async function logAdminAction(input) {
   await executeSql(
     `INSERT INTO admin_audit_log (id, society_id, actor, role, method, path, summary, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     [
-      `aud_${import_crypto10.default.randomBytes(6).toString("hex")}`,
+      `aud_${import_crypto8.default.randomBytes(6).toString("hex")}`,
       input.societyId,
       input.actor || "admin",
       input.role || "admin",
@@ -5250,6 +4554,723 @@ async function verifyLatestBackup() {
     societies,
     ok: tables > 0 && inserts > 0
   };
+}
+
+// src/server/compliance.ts
+async function ensureComplianceLayer() {
+  await executeSql(`
+    CREATE TABLE IF NOT EXISTS drone_flights (
+      id TEXT PRIMARY KEY,
+      society_id TEXT NOT NULL,
+      drone_id TEXT,
+      pilot_name TEXT,
+      pilot_licence TEXT,
+      permission_id TEXT,
+      purpose TEXT,
+      takeoff_at TEXT,
+      landing_at TEXT,
+      max_altitude_ft REAL,
+      area_label TEXT,
+      status TEXT DEFAULT 'LOGGED',
+      notes TEXT,
+      created_at TEXT
+    )
+  `);
+  await executeSql(`
+    CREATE TABLE IF NOT EXISTS cctv_custody (
+      id TEXT PRIMARY KEY,
+      society_id TEXT NOT NULL,
+      camera_id TEXT,
+      incident_id TEXT,
+      captured_from TEXT,
+      captured_to TEXT,
+      sha256 TEXT NOT NULL,
+      bytes INTEGER,
+      exported_by TEXT,
+      handed_to TEXT,
+      purpose TEXT,
+      exported_at TEXT
+    )
+  `);
+  await executeSql(`
+    CREATE TABLE IF NOT EXISTS dpdp_consent (
+      id TEXT PRIMARY KEY,
+      society_id TEXT NOT NULL,
+      subject TEXT NOT NULL,
+      subject_type TEXT DEFAULT 'resident',
+      purpose TEXT NOT NULL,
+      notice_version TEXT,
+      channel TEXT,
+      granted_at TEXT,
+      withdrawn_at TEXT
+    )
+  `);
+  await executeSql(`
+    CREATE TABLE IF NOT EXISTS agm_meetings (
+      id TEXT PRIMARY KEY,
+      society_id TEXT NOT NULL,
+      title TEXT NOT NULL,
+      held_on TEXT,
+      quorum_percent REAL DEFAULT 50,
+      status TEXT DEFAULT 'OPEN',
+      closed_at TEXT,
+      created_at TEXT
+    )
+  `);
+  await executeSql(`
+    CREATE TABLE IF NOT EXISTS agm_resolutions (
+      id TEXT PRIMARY KEY,
+      meeting_id TEXT NOT NULL,
+      society_id TEXT NOT NULL,
+      text TEXT NOT NULL,
+      kind TEXT DEFAULT 'ORDINARY',
+      threshold_percent REAL DEFAULT 50
+    )
+  `);
+  await executeSql(`
+    CREATE TABLE IF NOT EXISTS agm_votes (
+      id TEXT PRIMARY KEY,
+      resolution_id TEXT NOT NULL,
+      society_id TEXT NOT NULL,
+      unit TEXT NOT NULL,
+      choice TEXT NOT NULL,
+      voted_at TEXT
+    )
+  `);
+}
+var id3 = (prefix) => `${prefix}_${import_crypto9.default.randomBytes(5).toString("hex")}`;
+var now3 = () => (/* @__PURE__ */ new Date()).toISOString();
+function permissionArtifactLooksValid(value) {
+  const clean = String(value || "").trim();
+  return /^[A-Za-z0-9-]{8,32}$/.test(clean);
+}
+async function logDroneTakeoff(societyId, input) {
+  if (!permissionArtifactLooksValid(String(input.permission_id || ""))) {
+    return {
+      ok: false,
+      error: "DigitalSky NPNT permission artifact is required before takeoff. Copy the permission id issued for this drone and area."
+    };
+  }
+  const altitude = Number(input.max_altitude_ft ?? 0);
+  if (altitude > 400) {
+    return { ok: false, error: "DGCA caps uncontrolled airspace at 400 ft AGL. Lower the altitude or file a permitted zone." };
+  }
+  const flightId = id3("drf");
+  await executeSql(
+    `INSERT INTO drone_flights (id, society_id, drone_id, pilot_name, pilot_licence, permission_id, purpose,
+       takeoff_at, landing_at, max_altitude_ft, area_label, status, notes, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, 'IN_FLIGHT', ?, ?)`,
+    [
+      flightId,
+      societyId,
+      String(input.drone_id || "SENTINEL-01"),
+      String(input.pilot_name || ""),
+      String(input.pilot_licence || ""),
+      String(input.permission_id || "").trim(),
+      String(input.purpose || "SECURITY_PATROL"),
+      now3(),
+      altitude || null,
+      String(input.area_label || ""),
+      String(input.notes || ""),
+      now3()
+    ]
+  );
+  const rows = await querySql(`SELECT * FROM drone_flights WHERE id = ? LIMIT 1`, [flightId]);
+  return { ok: true, flight: rows[0] };
+}
+async function logDroneLanding(societyId, flightId, notes) {
+  const rows = await querySql(`SELECT * FROM drone_flights WHERE society_id = ? AND id = ? LIMIT 1`, [societyId, flightId]);
+  if (!rows[0]) return { ok: false, error: "flight not found in this colony" };
+  await executeSql(`UPDATE drone_flights SET landing_at = ?, status = 'LANDED', notes = COALESCE(?, notes) WHERE id = ?`, [
+    now3(),
+    notes || null,
+    flightId
+  ]);
+  return { ok: true };
+}
+async function droneLogbook(societyId, limit = 40) {
+  const rows = await querySql(`SELECT * FROM drone_flights WHERE society_id = ? ORDER BY takeoff_at DESC LIMIT ?`, [
+    societyId,
+    limit
+  ]);
+  return rows;
+}
+async function droneHours(societyId) {
+  const rows = await querySql(
+    `SELECT drone_id, COUNT(*) AS flights, COALESCE(SUM((julianday(COALESCE(landing_at, ?)) - julianday(takeoff_at)) * 1440), 0) AS minutes
+       FROM drone_flights WHERE society_id = ? GROUP BY drone_id`,
+    [now3(), societyId]
+  );
+  return rows.map((r) => ({
+    drone_id: String(r.drone_id || ""),
+    flights: Number(r.flights || 0),
+    minutes: Math.round(Number(r.minutes || 0))
+  }));
+}
+function hashBytes(bytes) {
+  return import_crypto9.default.createHash("sha256").update(bytes).digest("hex");
+}
+async function exportCctvClip(societyId, input) {
+  const digest2 = input.content ? hashBytes(String(input.content)) : String(input.sha256 || "").toLowerCase();
+  if (!/^[a-f0-9]{64}$/.test(digest2)) {
+    return { ok: false, error: "A clip needs its bytes (or a SHA-256 of them) so the chain of custody can be proven later." };
+  }
+  const custodyId = id3("coc");
+  await executeSql(
+    `INSERT INTO cctv_custody (id, society_id, camera_id, incident_id, captured_from, captured_to, sha256, bytes,
+       exported_by, handed_to, purpose, exported_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      custodyId,
+      societyId,
+      String(input.camera_id || ""),
+      String(input.incident_id || ""),
+      String(input.captured_from || ""),
+      String(input.captured_to || ""),
+      digest2,
+      Number(input.bytes || 0),
+      String(input.exported_by || ""),
+      String(input.handed_to || ""),
+      String(input.purpose || ""),
+      now3()
+    ]
+  );
+  const rows = await querySql(`SELECT * FROM cctv_custody WHERE id = ? LIMIT 1`, [custodyId]);
+  return { ok: true, custody: rows[0] };
+}
+async function verifyCctvClip(societyId, custodyId, content) {
+  const rows = await querySql(`SELECT * FROM cctv_custody WHERE society_id = ? AND id = ? LIMIT 1`, [societyId, custodyId]);
+  if (!rows[0]) return { ok: false, error: "no such custody record" };
+  const expected = String(rows[0].sha256);
+  const actual = hashBytes(String(content || ""));
+  return { ok: true, match: expected === actual, expected, actual };
+}
+async function custodyLog(societyId, limit = 40) {
+  return await querySql(`SELECT * FROM cctv_custody WHERE society_id = ? ORDER BY exported_at DESC LIMIT ?`, [societyId, limit]);
+}
+async function recordConsent(societyId, input) {
+  const consentId = id3("cns");
+  await executeSql(
+    `INSERT INTO dpdp_consent (id, society_id, subject, subject_type, purpose, notice_version, channel, granted_at, withdrawn_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+    [
+      consentId,
+      societyId,
+      String(input.subject || ""),
+      String(input.subject_type || "resident"),
+      String(input.purpose || ""),
+      String(input.notice_version || "v1"),
+      String(input.channel || "app"),
+      now3()
+    ]
+  );
+  const rows = await querySql(`SELECT * FROM dpdp_consent WHERE id = ? LIMIT 1`, [consentId]);
+  return rows[0];
+}
+async function withdrawConsent(societyId, consentId) {
+  const rows = await querySql(`SELECT * FROM dpdp_consent WHERE society_id = ? AND id = ? LIMIT 1`, [societyId, consentId]);
+  if (!rows[0]) return { ok: false, error: "consent record not found" };
+  await executeSql(`UPDATE dpdp_consent SET withdrawn_at = ? WHERE id = ?`, [now3(), consentId]);
+  return { ok: true };
+}
+async function consentRegister(societyId, limit = 100) {
+  return await querySql(`SELECT * FROM dpdp_consent WHERE society_id = ? ORDER BY granted_at DESC LIMIT ?`, [societyId, limit]);
+}
+async function createMeeting(societyId, input) {
+  const meetingId = id3("agm");
+  await executeSql(
+    `INSERT INTO agm_meetings (id, society_id, title, held_on, quorum_percent, status, closed_at, created_at)
+     VALUES (?, ?, ?, ?, ?, 'OPEN', NULL, ?)`,
+    [meetingId, societyId, String(input.title || "General Body Meeting"), String(input.held_on || now3()), Number(input.quorum_percent ?? 50), now3()]
+  );
+  const rows = await querySql(`SELECT * FROM agm_meetings WHERE id = ? LIMIT 1`, [meetingId]);
+  return rows[0];
+}
+async function addResolution(societyId, meetingId, input) {
+  const meetings = await querySql(`SELECT * FROM agm_meetings WHERE society_id = ? AND id = ? LIMIT 1`, [societyId, meetingId]);
+  if (!meetings[0]) return { ok: false, error: "meeting not found" };
+  if (String(meetings[0].status) !== "OPEN") return { ok: false, error: "meeting is closed, resolutions cannot be added" };
+  const kind = String(input.kind || "ORDINARY").toUpperCase();
+  const resolutionId = id3("res");
+  await executeSql(
+    `INSERT INTO agm_resolutions (id, meeting_id, society_id, text, kind, threshold_percent) VALUES (?, ?, ?, ?, ?, ?)`,
+    [
+      resolutionId,
+      meetingId,
+      societyId,
+      String(input.text || ""),
+      kind,
+      Number(input.threshold_percent ?? (kind === "SPECIAL" ? 75 : 50))
+    ]
+  );
+  const rows = await querySql(`SELECT * FROM agm_resolutions WHERE id = ? LIMIT 1`, [resolutionId]);
+  return { ok: true, resolution: rows[0] };
+}
+async function votingFlats(societyId) {
+  const fromRegister = await querySql(
+    `SELECT DISTINCT UPPER(unit) AS u FROM residents WHERE society_id = ? AND unit IS NOT NULL AND unit != ''`,
+    [societyId]
+  );
+  const units = fromRegister.map((r) => String(r.u)).filter(Boolean);
+  if (units.length > 0) return units;
+  const fromLogins = await querySql(
+    `SELECT DISTINCT UPPER(unit) AS u FROM portal_users WHERE society_id = ? AND role = 'resident' AND unit IS NOT NULL AND unit != ''`,
+    [societyId]
+  );
+  return fromLogins.map((r) => String(r.u)).filter(Boolean);
+}
+async function castVote(societyId, resolutionId, unit, choice) {
+  const verdict = String(choice || "").toUpperCase();
+  if (!["FOR", "AGAINST", "ABSTAIN"].includes(verdict)) return { ok: false, error: "choice must be FOR, AGAINST or ABSTAIN" };
+  const resolutions = await querySql(`SELECT * FROM agm_resolutions WHERE society_id = ? AND id = ? LIMIT 1`, [societyId, resolutionId]);
+  if (!resolutions[0]) return { ok: false, error: "resolution not found" };
+  const meetings = await querySql(`SELECT * FROM agm_meetings WHERE id = ? LIMIT 1`, [String(resolutions[0].meeting_id)]);
+  if (!meetings[0] || String(meetings[0].status) !== "OPEN") return { ok: false, error: "voting is closed for this meeting" };
+  const cleanUnit = String(unit || "").trim().toUpperCase();
+  if (!cleanUnit) return { ok: false, error: "a flat number is required to vote" };
+  const flats = await votingFlats(societyId);
+  if (flats.length > 0 && !flats.includes(cleanUnit)) {
+    return { ok: false, error: `${cleanUnit} is not a flat on this society register, so it cannot vote.` };
+  }
+  const existing = await querySql(`SELECT * FROM agm_votes WHERE resolution_id = ? AND UPPER(unit) = ? LIMIT 1`, [
+    resolutionId,
+    cleanUnit
+  ]);
+  if (existing[0]) {
+    await executeSql(`UPDATE agm_votes SET choice = ?, voted_at = ? WHERE id = ?`, [verdict, now3(), String(existing[0].id)]);
+    const rows2 = await querySql(`SELECT * FROM agm_votes WHERE id = ? LIMIT 1`, [String(existing[0].id)]);
+    return { ok: true, vote: rows2[0] };
+  }
+  const voteId = id3("vote");
+  await executeSql(`INSERT INTO agm_votes (id, resolution_id, society_id, unit, choice, voted_at) VALUES (?, ?, ?, ?, ?, ?)`, [
+    voteId,
+    resolutionId,
+    societyId,
+    cleanUnit,
+    verdict,
+    now3()
+  ]);
+  const rows = await querySql(`SELECT * FROM agm_votes WHERE id = ? LIMIT 1`, [voteId]);
+  return { ok: true, vote: rows[0] };
+}
+async function voidVote(societyId, voteId, actor) {
+  const rows = await querySql(`SELECT * FROM agm_votes WHERE society_id = ? AND id = ? LIMIT 1`, [societyId, voteId]);
+  if (!rows[0]) return { ok: false, error: "vote not found" };
+  const vote = rows[0];
+  const resolutions = await querySql(`SELECT * FROM agm_resolutions WHERE id = ? LIMIT 1`, [String(vote.resolution_id)]);
+  const meetings = resolutions[0] ? await querySql(`SELECT * FROM agm_meetings WHERE id = ? LIMIT 1`, [String(resolutions[0].meeting_id)]) : [];
+  if (meetings[0] && String(meetings[0].status) === "CLOSED") {
+    return { ok: false, error: "the meeting is closed, so its votes are part of the record" };
+  }
+  await executeSql(`DELETE FROM agm_votes WHERE id = ?`, [voteId]);
+  await logAdminAction({
+    societyId,
+    actor: actor || "admin",
+    method: "DELETE",
+    path: `/api/compliance/agm/vote/${voteId}`,
+    summary: `Voided a ${String(vote.choice)} vote from ${String(vote.unit)}`
+  });
+  return { ok: true, vote };
+}
+async function meetingResult(societyId, meetingId) {
+  const meetings = await querySql(`SELECT * FROM agm_meetings WHERE society_id = ? AND id = ? LIMIT 1`, [societyId, meetingId]);
+  if (!meetings[0]) return { meeting: null, eligible_flats: 0, quorum_met: false, resolutions: [] };
+  const eligible = (await votingFlats(societyId)).length || 1;
+  const resolutions = await querySql(`SELECT * FROM agm_resolutions WHERE society_id = ? AND meeting_id = ? ORDER BY rowid`, [
+    societyId,
+    meetingId
+  ]);
+  const out = [];
+  let distinctVoters = 0;
+  const voters = /* @__PURE__ */ new Set();
+  for (const r of resolutions) {
+    const votes = await querySql(`SELECT UPPER(unit) AS unit, choice FROM agm_votes WHERE resolution_id = ?`, [String(r.id)]);
+    let forCount = 0;
+    let againstCount = 0;
+    let abstain = 0;
+    for (const v of votes) {
+      voters.add(String(v.unit));
+      const choice = String(v.choice);
+      if (choice === "FOR") forCount += 1;
+      else if (choice === "AGAINST") againstCount += 1;
+      else abstain += 1;
+    }
+    const cast = forCount + againstCount + abstain;
+    const percentFor = cast > 0 ? Math.round(forCount / cast * 1e3) / 10 : 0;
+    out.push({
+      resolution_id: String(r.id),
+      text: String(r.text || ""),
+      kind: String(r.kind || "ORDINARY"),
+      threshold_percent: Number(r.threshold_percent || 50),
+      for: forCount,
+      against: againstCount,
+      abstain,
+      cast,
+      eligible,
+      quorum_met: cast >= Math.ceil(Number(meetings[0].quorum_percent || 50) / 100 * eligible),
+      percent_for: percentFor,
+      passed: cast > 0 && percentFor >= Number(r.threshold_percent || 50)
+    });
+  }
+  distinctVoters = voters.size;
+  const quorumMet = distinctVoters >= Math.ceil(Number(meetings[0].quorum_percent || 50) / 100 * eligible);
+  return { meeting: meetings[0], eligible_flats: eligible, quorum_met: quorumMet, resolutions: out };
+}
+async function closeMeeting(societyId, meetingId) {
+  const meetings = await querySql(`SELECT * FROM agm_meetings WHERE society_id = ? AND id = ? LIMIT 1`, [societyId, meetingId]);
+  if (!meetings[0]) return { ok: false, error: "meeting not found" };
+  if (String(meetings[0].status) === "CLOSED") return { ok: true };
+  await executeSql(`UPDATE agm_meetings SET status = 'CLOSED', closed_at = ? WHERE id = ?`, [now3(), meetingId]);
+  return { ok: true };
+}
+async function listMeetings(societyId) {
+  return await querySql(`SELECT * FROM agm_meetings WHERE society_id = ? ORDER BY created_at DESC LIMIT 20`, [societyId]);
+}
+
+// src/server/twofa.ts
+var import_crypto10 = __toESM(require("crypto"));
+var DIGITS = 6;
+var PERIOD = 30;
+function base32Encode(buffer) {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  let bits = 0;
+  let value = 0;
+  let out = "";
+  for (const byte of buffer) {
+    value = value << 8 | byte;
+    bits += 8;
+    while (bits >= 5) {
+      out += alphabet[value >>> bits - 5 & 31];
+      bits -= 5;
+    }
+  }
+  if (bits > 0) out += alphabet[value << 5 - bits & 31];
+  return out;
+}
+function base32Decode(input) {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  const clean = String(input || "").toUpperCase().replace(/[^A-Z2-7]/g, "");
+  let bits = 0;
+  let value = 0;
+  const bytes = [];
+  for (const ch of clean) {
+    const idx = alphabet.indexOf(ch);
+    if (idx < 0) continue;
+    value = value << 5 | idx;
+    bits += 5;
+    if (bits >= 8) {
+      bytes.push(value >>> bits - 8 & 255);
+      bits -= 8;
+    }
+  }
+  return Buffer.from(bytes);
+}
+function totpFor(secret, at = /* @__PURE__ */ new Date()) {
+  const counter = Math.floor(at.getTime() / 1e3 / PERIOD);
+  const buf = Buffer.alloc(8);
+  buf.writeUInt32BE(Math.floor(counter / 2 ** 32), 0);
+  buf.writeUInt32BE(counter % 2 ** 32, 4);
+  const hmac = import_crypto10.default.createHmac("sha1", base32Decode(secret)).update(buf).digest();
+  const offset = hmac[hmac.length - 1] & 15;
+  const code = (hmac[offset] & 127) << 24 | (hmac[offset + 1] & 255) << 16 | (hmac[offset + 2] & 255) << 8 | hmac[offset + 3] & 255;
+  return String(code % 10 ** DIGITS).padStart(DIGITS, "0");
+}
+function verifyTotp(secret, code, at = /* @__PURE__ */ new Date()) {
+  const given = String(code || "").replace(/\D/g, "");
+  if (given.length !== DIGITS) return false;
+  for (const drift of [-1, 0, 1]) {
+    const moment = new Date(at.getTime() + drift * PERIOD * 1e3);
+    if (totpFor(secret, moment) === given) return true;
+  }
+  return false;
+}
+async function ensureTwoFactorLayer() {
+  await executeSql(`
+    CREATE TABLE IF NOT EXISTS colony_two_factor (
+      society_id TEXT PRIMARY KEY,
+      secret TEXT NOT NULL,
+      enabled INTEGER DEFAULT 0,
+      confirmed_at TEXT,
+      last_used_counter INTEGER DEFAULT 0,
+      recovery_code TEXT,
+      updated_at TEXT
+    )
+  `);
+}
+async function twoFactorStatus(societyId) {
+  const rows = await querySql(`SELECT * FROM colony_two_factor WHERE society_id = ? LIMIT 1`, [societyId]);
+  const row = rows[0];
+  if (!row) return { enabled: false, pending: false, confirmed_at: null, recovery_code: null };
+  return {
+    enabled: Number(row.enabled) === 1,
+    pending: Number(row.enabled) !== 1,
+    confirmed_at: row.confirmed_at ? String(row.confirmed_at) : null,
+    recovery_code: row.recovery_code ? String(row.recovery_code) : null
+  };
+}
+async function beginTwoFactor(societyId, accountLabel) {
+  const secret = base32Encode(import_crypto10.default.randomBytes(20));
+  const recovery = `${import_crypto10.default.randomBytes(2).toString("hex").toUpperCase()}-${import_crypto10.default.randomBytes(2).toString("hex").toUpperCase()}`;
+  const label = encodeURIComponent(`SMARTAI:${accountLabel || societyId}`);
+  const url = `otpauth://totp/${label}?secret=${secret}&issuer=SMARTAI&algorithm=SHA1&digits=${DIGITS}&period=${PERIOD}`;
+  const existing = await querySql(`SELECT society_id FROM colony_two_factor WHERE society_id = ? LIMIT 1`, [societyId]);
+  if (existing[0]) {
+    await executeSql(
+      `UPDATE colony_two_factor SET secret = ?, enabled = 0, confirmed_at = NULL, recovery_code = ?, updated_at = ? WHERE society_id = ?`,
+      [secret, recovery, (/* @__PURE__ */ new Date()).toISOString(), societyId]
+    );
+  } else {
+    await executeSql(
+      `INSERT INTO colony_two_factor (society_id, secret, enabled, recovery_code, updated_at) VALUES (?, ?, 0, ?, ?)`,
+      [societyId, secret, recovery, (/* @__PURE__ */ new Date()).toISOString()]
+    );
+  }
+  return { secret, otpauth_url: url, recovery_code: recovery };
+}
+async function confirmTwoFactor(societyId, code) {
+  const rows = await querySql(`SELECT * FROM colony_two_factor WHERE society_id = ? LIMIT 1`, [societyId]);
+  const row = rows[0];
+  if (!row) return { ok: false, error: "start the setup first" };
+  if (!verifyTotp(String(row.secret), code)) return { ok: false, error: "that code does not match the authenticator" };
+  await executeSql(`UPDATE colony_two_factor SET enabled = 1, confirmed_at = ?, updated_at = ? WHERE society_id = ?`, [
+    (/* @__PURE__ */ new Date()).toISOString(),
+    (/* @__PURE__ */ new Date()).toISOString(),
+    societyId
+  ]);
+  return { ok: true };
+}
+async function disableTwoFactor(societyId, code) {
+  const rows = await querySql(`SELECT * FROM colony_two_factor WHERE society_id = ? LIMIT 1`, [societyId]);
+  const row = rows[0];
+  if (!row) return { ok: false, error: "two factor is not set up" };
+  const valid = verifyTotp(String(row.secret), code) || String(code || "").toUpperCase() === String(row.recovery_code || "");
+  if (!valid) return { ok: false, error: "a current code or the recovery code is required" };
+  await executeSql(`UPDATE colony_two_factor SET enabled = 0, updated_at = ? WHERE society_id = ?`, [
+    (/* @__PURE__ */ new Date()).toISOString(),
+    societyId
+  ]);
+  return { ok: true };
+}
+async function checkTwoFactor(societyId, code) {
+  const rows = await querySql(`SELECT * FROM colony_two_factor WHERE society_id = ? LIMIT 1`, [societyId]);
+  const row = rows[0];
+  if (!row || Number(row.enabled) !== 1) return { required: false, ok: true };
+  if (!code) return { required: true, ok: false, error: "TWO_FACTOR_REQUIRED" };
+  const secret = String(row.secret);
+  const now4 = /* @__PURE__ */ new Date();
+  const counter = Math.floor(now4.getTime() / 1e3 / PERIOD);
+  if (verifyTotp(secret, code, now4)) {
+    if (Number(row.last_used_counter || 0) === counter) {
+      return { required: true, ok: false, error: "TWO_FACTOR_REPLAYED" };
+    }
+    await executeSql(`UPDATE colony_two_factor SET last_used_counter = ? WHERE society_id = ?`, [counter, societyId]);
+    return { required: true, ok: true };
+  }
+  if (String(code || "").toUpperCase() === String(row.recovery_code || "")) {
+    await executeSql(`UPDATE colony_two_factor SET enabled = 0, updated_at = ? WHERE society_id = ?`, [
+      now4.toISOString(),
+      societyId
+    ]);
+    return { required: true, ok: true };
+  }
+  return { required: true, ok: false, error: "TWO_FACTOR_WRONG" };
+}
+
+// src/server/alarms.ts
+async function ensureAlarmLayer() {
+  await executeSql(`
+    CREATE TABLE IF NOT EXISTS alarm_state (
+      alarm_id TEXT PRIMARY KEY,
+      society_id TEXT NOT NULL,
+      raised_at TEXT NOT NULL,
+      deadline_at TEXT NOT NULL,
+      acked_at TEXT,
+      acked_by TEXT,
+      escalated_at TEXT,
+      escalations INTEGER DEFAULT 0
+    )
+  `);
+  await executeSql(`
+    CREATE TABLE IF NOT EXISTS alarm_settings (
+      society_id TEXT PRIMARY KEY,
+      ack_seconds INTEGER DEFAULT 60,
+      escalate_to TEXT DEFAULT 'committee',
+      updated_at TEXT
+    )
+  `);
+}
+async function alarmSettings(societyId) {
+  const rows = await querySql(`SELECT * FROM alarm_settings WHERE society_id = ? LIMIT 1`, [societyId]);
+  const row = rows[0];
+  return {
+    ack_seconds: Number(row?.ack_seconds ?? 60),
+    escalate_to: String(row?.escalate_to || "committee")
+  };
+}
+async function saveAlarmSettings(societyId, patch) {
+  const current = await alarmSettings(societyId);
+  const next = {
+    ack_seconds: patch.ack_seconds !== void 0 ? Math.min(Math.max(Number(patch.ack_seconds), 15), 600) : current.ack_seconds,
+    escalate_to: patch.escalate_to !== void 0 ? String(patch.escalate_to) : current.escalate_to
+  };
+  const exists = await querySql(`SELECT society_id FROM alarm_settings WHERE society_id = ? LIMIT 1`, [societyId]);
+  if (exists[0]) {
+    await executeSql(`UPDATE alarm_settings SET ack_seconds = ?, escalate_to = ?, updated_at = ? WHERE society_id = ?`, [
+      next.ack_seconds,
+      next.escalate_to,
+      (/* @__PURE__ */ new Date()).toISOString(),
+      societyId
+    ]);
+  } else {
+    await executeSql(
+      `INSERT INTO alarm_settings (society_id, ack_seconds, escalate_to, updated_at) VALUES (?, ?, ?, ?)`,
+      [societyId, next.ack_seconds, next.escalate_to, (/* @__PURE__ */ new Date()).toISOString()]
+    );
+  }
+  return next;
+}
+async function trackAlarm(societyId, alarmId) {
+  const settings = await alarmSettings(societyId);
+  const now4 = /* @__PURE__ */ new Date();
+  const deadline = new Date(now4.getTime() + settings.ack_seconds * 1e3);
+  const existing = await querySql(`SELECT * FROM alarm_state WHERE alarm_id = ? LIMIT 1`, [alarmId]);
+  if (!existing[0]) {
+    await executeSql(
+      `INSERT INTO alarm_state (alarm_id, society_id, raised_at, deadline_at, acked_at, acked_by, escalated_at, escalations)
+       VALUES (?, ?, ?, ?, NULL, NULL, NULL, 0)`,
+      [alarmId, societyId, now4.toISOString(), deadline.toISOString()]
+    );
+  }
+  const row = (await querySql(`SELECT * FROM alarm_state WHERE alarm_id = ? LIMIT 1`, [alarmId]))[0] || {};
+  return row;
+}
+async function alarmBoard(societyId, now4 = /* @__PURE__ */ new Date()) {
+  const alerts = await querySql(
+    `SELECT * FROM security_alerts WHERE society_id = ? AND UPPER(COALESCE(status, 'ACTIVE')) = 'ACTIVE'
+      ORDER BY created_at DESC LIMIT 12`,
+    [societyId]
+  );
+  const out = [];
+  for (const alert of alerts) {
+    const id4 = String(alert.id);
+    let state = (await querySql(`SELECT * FROM alarm_state WHERE alarm_id = ? LIMIT 1`, [id4]))[0];
+    if (!state) state = await trackAlarm(societyId, id4);
+    const deadline = state?.deadline_at ? String(state.deadline_at) : "";
+    const ackedAt = state?.acked_at ? String(state.acked_at) : null;
+    const secondsLeft = deadline ? Math.max(0, Math.round((new Date(deadline).getTime() - now4.getTime()) / 1e3)) : 0;
+    out.push({
+      id: id4,
+      alert_type: String(alert.alert_type || ""),
+      severity: String(alert.severity || "CRITICAL"),
+      location: String(alert.location || ""),
+      description: String(alert.description || ""),
+      guard_name: String(alert.guard_name || ""),
+      created_at: String(alert.created_at || ""),
+      status: String(alert.status || ""),
+      deadline_at: deadline || null,
+      seconds_left: secondsLeft,
+      acked_at: ackedAt,
+      acked_by: state?.acked_by ? String(state.acked_by) : null,
+      escalations: Number(state?.escalations || 0),
+      escalated_at: state?.escalated_at ? String(state.escalated_at) : null,
+      needs_ack: !ackedAt
+    });
+  }
+  return out;
+}
+async function acknowledgeAlarm(societyId, alarmId, by) {
+  const rows = await querySql(`SELECT * FROM security_alerts WHERE society_id = ? AND id = ? LIMIT 1`, [
+    societyId,
+    alarmId
+  ]);
+  if (!rows[0]) return { ok: false, error: "alarm not found in this colony" };
+  let state = (await querySql(`SELECT * FROM alarm_state WHERE alarm_id = ? LIMIT 1`, [alarmId]))[0];
+  if (!state) {
+    await trackAlarm(societyId, alarmId);
+    state = (await querySql(`SELECT * FROM alarm_state WHERE alarm_id = ? LIMIT 1`, [alarmId]))[0];
+  }
+  if (state?.acked_at) {
+    return { ok: true, state };
+  }
+  const now4 = (/* @__PURE__ */ new Date()).toISOString();
+  await executeSql(`UPDATE alarm_state SET acked_at = ?, acked_by = ? WHERE alarm_id = ?`, [now4, by, alarmId]);
+  const notification = await notifyColony(societyId, {
+    kind: "ALARM_ACK",
+    severity: "INFO",
+    title: `Alarm acknowledged by ${by}`,
+    body: `${String(rows[0].alert_type || "Alarm")} at ${String(rows[0].location || "")} is with ${by}.`,
+    source: "alarm-chain",
+    alertId: alarmId,
+    audience: "committee"
+  });
+  const updated = (await querySql(`SELECT * FROM alarm_state WHERE alarm_id = ? LIMIT 1`, [alarmId]))[0];
+  return { ok: true, state: updated, notification: notification.title };
+}
+async function escalateDueAlarms(now4 = /* @__PURE__ */ new Date()) {
+  const open = await querySql(`SELECT * FROM alarm_state WHERE acked_at IS NULL`);
+  const steps = [];
+  for (const state of open) {
+    const alarmId = String(state.alarm_id);
+    const societyId = String(state.society_id);
+    const deadline = new Date(String(state.deadline_at));
+    const overdue = Math.round((now4.getTime() - deadline.getTime()) / 1e3);
+    if (overdue < 0) continue;
+    const escalations = Number(state.escalations || 0);
+    const alertRows = await querySql(`SELECT * FROM security_alerts WHERE id = ? LIMIT 1`, [alarmId]);
+    const alert = alertRows[0];
+    if (!alert || String(alert.status || "").toUpperCase() !== "ACTIVE") continue;
+    const settings = await alarmSettings(societyId);
+    if (escalations < 1) {
+      await notifyColony(societyId, {
+        kind: "ALARM_ESCALATION",
+        severity: "CRITICAL",
+        title: `No acknowledgement in ${Math.round(Number(settings.ack_seconds))}s - escalating`,
+        body: `${String(alert.alert_type || "Alarm")} at ${String(alert.location || "")} was not acknowledged. Committee and guard cabin alerted.`,
+        source: "alarm-chain",
+        alertId: alarmId,
+        audience: settings.escalate_to || "committee"
+      });
+      await executeSql(`UPDATE alarm_state SET escalations = 1, escalated_at = ? WHERE alarm_id = ?`, [
+        now4.toISOString(),
+        alarmId
+      ]);
+      steps.push({ alarm_id: alarmId, step: 1, audience: settings.escalate_to || "committee", seconds_over: overdue });
+      continue;
+    }
+    if (escalations < 2 && overdue >= Number(settings.ack_seconds)) {
+      await notifyColony(societyId, {
+        kind: "ALARM_ESCALATION",
+        severity: "CRITICAL",
+        title: "Still unacknowledged - whole colony alerted",
+        body: `${String(alert.alert_type || "Alarm")} at ${String(alert.location || "")} is still unacknowledged. Every resident has been told.`,
+        source: "alarm-chain",
+        alertId: alarmId,
+        audience: "all"
+      });
+      await executeSql(`UPDATE alarm_state SET escalations = 2, escalated_at = ? WHERE alarm_id = ?`, [
+        now4.toISOString(),
+        alarmId
+      ]);
+      steps.push({ alarm_id: alarmId, step: 2, audience: "all", seconds_over: overdue });
+    }
+  }
+  return { escalated: steps.length, steps };
+}
+async function closeAlarm(alarmId, by) {
+  const now4 = (/* @__PURE__ */ new Date()).toISOString();
+  await executeSql(
+    `UPDATE alarm_state SET acked_at = COALESCE(acked_at, ?), acked_by = COALESCE(acked_by, ?), escalations = 3
+      WHERE alarm_id = ?`,
+    [now4, by, alarmId]
+  );
+}
+async function sirenFor(societyId) {
+  const board = await alarmBoard(societyId);
+  const open = board.filter((a) => a.needs_ack);
+  if (open.length === 0) return null;
+  const rank = { CRITICAL: 3, HIGH: 2, MEDIUM: 1, LOW: 0 };
+  open.sort((a, b) => (rank[b.severity] || 0) - (rank[a.severity] || 0));
+  return open[0];
 }
 
 // src/server/guard.ts
@@ -7866,6 +7887,15 @@ app.get("/api/ops/cameras/offline", async (req, res) => {
   try {
     const minutes = Number(req.query.minutes ?? 5);
     res.json({ offline: await camerasOffline(societyOf(req), Number.isFinite(minutes) ? minutes : 5) });
+  } catch (err) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+app.delete("/api/compliance/agm/vote/:id", async (req, res) => {
+  try {
+    const out = await voidVote(societyOf(req), String(req.params.id), String(req.body?.actor || "admin"));
+    if (!out.ok) return res.status(400).json({ error: out.error });
+    res.json({ success: true, voided: out.vote });
   } catch (err) {
     res.status(500).json({ error: String(err) });
   }

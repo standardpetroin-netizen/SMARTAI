@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 
 import { executeSql, querySql } from './db.js';
+import { logAdminAction } from './books.js';
 
 /**
  * India compliance, written the way an Indian society actually has to file it.
@@ -444,6 +445,37 @@ export interface ResolutionResult {
   quorum_met: boolean;
   percent_for: number;
   passed: boolean;
+}
+
+/**
+ * A vote entered by mistake, or from a flat that had no right to cast it, has to be removable -
+ * otherwise a secretary's typo stands in the minutes for ever. The removal is written to the
+ * admin audit trail, so a voided vote leaves a trace instead of quietly disappearing.
+ */
+export async function voidVote(
+  societyId: string,
+  voteId: string,
+  actor: string
+): Promise<{ ok: boolean; error?: string; vote?: Record<string, unknown> }> {
+  const rows = await querySql(`SELECT * FROM agm_votes WHERE society_id = ? AND id = ? LIMIT 1`, [societyId, voteId]);
+  if (!rows[0]) return { ok: false, error: 'vote not found' };
+  const vote = rows[0];
+  const resolutions = await querySql(`SELECT * FROM agm_resolutions WHERE id = ? LIMIT 1`, [String(vote.resolution_id)]);
+  const meetings = resolutions[0]
+    ? await querySql(`SELECT * FROM agm_meetings WHERE id = ? LIMIT 1`, [String(resolutions[0].meeting_id)])
+    : [];
+  if (meetings[0] && String(meetings[0].status) === 'CLOSED') {
+    return { ok: false, error: 'the meeting is closed, so its votes are part of the record' };
+  }
+  await executeSql(`DELETE FROM agm_votes WHERE id = ?`, [voteId]);
+  await logAdminAction({
+    societyId,
+    actor: actor || 'admin',
+    method: 'DELETE',
+    path: `/api/compliance/agm/vote/${voteId}`,
+    summary: `Voided a ${String(vote.choice)} vote from ${String(vote.unit)}`,
+  });
+  return { ok: true, vote };
 }
 
 /** The result a secretary has to read out, computed from the votes rather than typed in. */

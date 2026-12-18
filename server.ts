@@ -93,6 +93,7 @@ import {
   createMeeting,
   addResolution,
   castVote,
+  voidVote,
   meetingResult,
   closeMeeting,
   listMeetings,
@@ -1527,6 +1528,16 @@ app.get('/api/ops/cameras/offline', async (req: Request, res: Response) => {
   try {
     const minutes = Number(req.query.minutes ?? 5);
     res.json({ offline: await camerasOffline(societyOf(req), Number.isFinite(minutes) ? minutes : 5) });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.delete('/api/compliance/agm/vote/:id', async (req: Request, res: Response) => {
+  try {
+    const out = await voidVote(societyOf(req), String(req.params.id), String(req.body?.actor || 'admin'));
+    if (!out.ok) return res.status(400).json({ error: out.error });
+    res.json({ success: true, voided: out.vote });
   } catch (err: unknown) {
     res.status(500).json({ error: String(err) });
   }
