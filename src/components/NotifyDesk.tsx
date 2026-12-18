@@ -51,10 +51,31 @@ export default function NotifyDesk({ societyId, token }: { societyId: string; to
     quiet_to: '07:00',
   });
   const [testNumber, setTestNumber] = useState('');
+  const [bot, setBot] = useState<{ ready: boolean; messages: number; last: Record<string, unknown> | null } | null>(null);
+  const [botPhone, setBotPhone] = useState('');
+  const [botText, setBotText] = useState('mera kitna baaki hai');
+  const [botReply, setBotReply] = useState('');
+
+  const simulateBot = async () => {
+    setBotReply('…');
+    try {
+      const res = await fetch('/api/whatsapp/simulate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-colony-id': societyId },
+        body: JSON.stringify({ phone: botPhone, text: botText }),
+      });
+      const body = (await res.json()) as { replies?: { body: string; intent: string }[]; error?: string };
+      const first = body.replies?.[0];
+      setBotReply(first ? `${first.intent.toUpperCase()}\n${first.body}` : body.error || 'Koi reply nahi bana.');
+    } catch (err) {
+      setBotReply(String((err as Error).message));
+    }
+  };
 
   const load = useCallback(async () => {
-    if (!societyId || !token) return;
+    if (!societyId) return;
     try {
+      const botRes = fetch(`/api/whatsapp/bot?society_id=${encodeURIComponent(societyId)}`).catch(() => null);
       const [statusRes, logRes] = await Promise.all([
         fetch(`/api/notify/status?society_id=${encodeURIComponent(societyId)}`, { headers: HEADERS(societyId, token) }),
         fetch(`/api/notify/log?society_id=${encodeURIComponent(societyId)}`, { headers: HEADERS(societyId, token) }),
@@ -64,6 +85,8 @@ export default function NotifyDesk({ societyId, token }: { societyId: string; to
       if (statusJson?.quiet) setForm((prev) => ({ ...prev, quiet_from: statusJson.quiet.from, quiet_to: statusJson.quiet.to }));
       const logJson = await logRes.json();
       setLog(Array.isArray(logJson?.deliveries) ? logJson.deliveries : []);
+      const botJson = botRes ? await (await botRes)!.json().catch(() => null) : null;
+      if (botJson) setBot(botJson);
     } catch {
       /* the panel keeps the last good view */
     }
@@ -144,6 +167,59 @@ export default function NotifyDesk({ societyId, token }: { societyId: string; to
 
   return (
     <div className="space-y-4">
+      {/* The resident WhatsApp bot: the same ledger, answered on the app the society already uses */}
+      <div className="rounded-xl border border-slate-200 bg-white p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <p className="text-[10px] font-black uppercase tracking-widest text-slate-400">Resident WhatsApp bot</p>
+            <p className="mt-0.5 text-[11px] text-slate-500">
+              A resident messages the society number and gets their own bill, receipts or complaint list. An unknown
+              number is told to contact the committee, never shown anyone&apos;s data.
+            </p>
+          </div>
+          <span
+            className={`rounded-full px-2 py-0.5 text-[10px] font-black uppercase ${
+              bot?.ready ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'
+            }`}
+          >
+            {bot?.ready ? 'live' : 'needs the WhatsApp channel'}
+          </span>
+        </div>
+        <p className="mt-2 rounded-lg bg-slate-50 px-2.5 py-1.5 font-mono text-[10px] text-slate-600">
+          Webhook URL: https://smartaisociety.com/api/whatsapp/webhook · verify token: smartai-society-verify
+        </p>
+        {bot?.last ? (
+          <p className="mt-2 text-[11px] text-slate-500">
+            {bot.messages} message(s) so far. Last: <span className="font-semibold text-slate-700">{String(bot.last.intent)}</span> from{' '}
+            {String(bot.last.unit || bot.last.wa_from)}
+          </p>
+        ) : null}
+        <div className="mt-3 flex flex-col gap-2 sm:flex-row">
+          <input
+            value={botPhone}
+            onChange={(e) => setBotPhone(e.target.value)}
+            placeholder="Resident ka WhatsApp number"
+            className="flex-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-[11px] outline-none focus:border-cyan-400"
+          />
+          <input
+            value={botText}
+            onChange={(e) => setBotText(e.target.value)}
+            placeholder="mera kitna baaki hai"
+            className="flex-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-[11px] outline-none focus:border-cyan-400"
+          />
+          <button
+            onClick={simulateBot}
+            className="rounded-lg bg-slate-900 px-3 py-1.5 text-[11px] font-bold text-white"
+          >
+            Test reply
+          </button>
+        </div>
+        {botReply ? (
+          <p className="mt-2 whitespace-pre-line rounded-lg border border-cyan-100 bg-cyan-50/60 px-2.5 py-2 text-[11px] text-slate-700">
+            {botReply}
+          </p>
+        ) : null}
+      </div>
       <div className="grid gap-3 sm:grid-cols-3">
         {channels.map((channel) => {
           const Icon = channel.icon;

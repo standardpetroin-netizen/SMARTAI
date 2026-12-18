@@ -35,6 +35,8 @@ const PUBLIC_PREFIXES = [
   'payments/razorpay/webhook',
   // The website's enquiry form has no colony token; it stores a lead and nothing else.
   'public/leads',
+  // Meta calls the WhatsApp bot itself; the hub verify token and the HMAC are what prove it is Meta.
+  'whatsapp/webhook',
 ];
 
 interface Rule {

@@ -13,6 +13,7 @@ import '../l10n/l10n.dart';
 import '../theme.dart';
 import '../widgets/alarm_siren.dart';
 import '../widgets/kit.dart';
+import '../widgets/voice_input_button.dart';
 import 'cctv_screen.dart';
 
 class GateTerminalScreen extends StatefulWidget {
@@ -677,6 +678,17 @@ class _GateTerminalScreenState extends State<GateTerminalScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             AppField(label: 'Visitor name', controller: name, hint: 'Manoj Singh'),
+            const SizedBox(height: 6),
+            // The guard speaks the name and the unit instead of typing it at the barrier.
+            VoiceInputButton(
+              compact: true,
+              label: 'Naam bolkar likhein',
+              onWords: (words) {
+                setSheet(() {
+                  name.text = words;
+                });
+              },
+            ),
             const SizedBox(height: 12),
             AppField(label: 'Phone', controller: phone, hint: '+91 98111 22334', keyboard: TextInputType.phone),
             const SizedBox(height: 12),

@@ -60,7 +60,7 @@ export default function TenancyDesk({ societyId, token }: { societyId: string; t
   const [move, setMove] = useState({ unit: '', kind: 'out', person_name: '', meter_electric: '', meter_water: '' });
 
   const load = useCallback(async () => {
-    if (!societyId || !token) return;
+    if (!societyId) return;
     try {
       const headers = HEADERS(societyId, token);
       const query = `?society_id=${encodeURIComponent(societyId)}`;

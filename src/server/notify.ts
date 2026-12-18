@@ -104,6 +104,25 @@ const CHANNEL_FIELDS = [
   'quiet_to',
 ] as const;
 
+/** The raw channel row, for modules that need to send (the bot, the test button). */
+export async function channelSettings(
+  societyId: string
+): Promise<{ whatsapp: { token: string; phoneId: string; template: string }; sms: { authkey: string; sender: string; enabled: boolean } }> {
+  const row = await channelRow(societyId);
+  return {
+    whatsapp: {
+      token: String(row?.whatsapp_token || ''),
+      phoneId: String(row?.whatsapp_phone_id || ''),
+      template: String(row?.whatsapp_template || ''),
+    },
+    sms: {
+      authkey: String(row?.sms_authkey || ''),
+      sender: String(row?.sms_sender || ''),
+      enabled: Number(row?.sms_enabled || 0) === 1,
+    },
+  };
+}
+
 async function channelRow(societyId: string): Promise<ChannelRow | null> {
   const rows = await querySql(`SELECT * FROM notify_channels WHERE society_id = ? LIMIT 1`, [societyId]);
   return (rows[0] as unknown as ChannelRow) || null;

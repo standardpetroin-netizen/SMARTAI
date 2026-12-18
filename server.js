@@ -2647,7 +2647,7 @@ async function logWebhookEvent(input) {
 async function handleWebhook(rawBody, signature) {
   const platform = await platformKeys();
   const secrets = [platform.webhookSecret].filter(Boolean);
-  const signatureOk = Boolean(signature) && secrets.length > 0 && secrets.some((secret) => {
+  const signatureOk2 = Boolean(signature) && secrets.length > 0 && secrets.some((secret) => {
     const expected = import_crypto7.default.createHmac("sha256", secret).update(rawBody).digest("hex");
     const a = Buffer.from(expected, "utf8");
     const b = Buffer.from(String(signature || ""), "utf8");
@@ -2662,12 +2662,12 @@ async function handleWebhook(rawBody, signature) {
   const eventName = String(event?.event || "");
   if (eventName.startsWith("subscription.") && event?.payload?.subscription?.entity) {
     const { handleSubscriptionEvent: handleSubscriptionEvent2 } = await Promise.resolve().then(() => (init_recurring(), recurring_exports));
-    const out2 = await handleSubscriptionEvent2(eventName, event.payload.subscription.entity, signatureOk);
+    const out2 = await handleSubscriptionEvent2(eventName, event.payload.subscription.entity, signatureOk2);
     await logWebhookEvent({
       event: eventName,
       orderId: String(event.payload.subscription.entity.id || ""),
       paymentId: String(event?.payload?.payment?.entity?.id || ""),
-      signatureOk,
+      signatureOk: signatureOk2,
       handled: out2.handled,
       note: out2.note || ""
     });
@@ -2675,7 +2675,7 @@ async function handleWebhook(rawBody, signature) {
   }
   const entity = event?.payload?.payment?.entity;
   if (!entity) {
-    await logWebhookEvent({ event: eventName, orderId: "", paymentId: "", signatureOk, handled: "ignored" });
+    await logWebhookEvent({ event: eventName, orderId: "", paymentId: "", signatureOk: signatureOk2, handled: "ignored" });
     return { ok: true, handled: "ignored" };
   }
   const orderId = String(entity.order_id || "");
@@ -2683,11 +2683,11 @@ async function handleWebhook(rawBody, signature) {
   const rows = await querySql(`SELECT * FROM razorpay_orders WHERE rzp_order_id = ? LIMIT 1`, [orderId]);
   const order = rows[0];
   if (!order) {
-    await logWebhookEvent({ event: eventName, orderId, paymentId, signatureOk, handled: "no matching order" });
+    await logWebhookEvent({ event: eventName, orderId, paymentId, signatureOk: signatureOk2, handled: "no matching order" });
     return { ok: true, handled: "no matching order" };
   }
   if (order.status === "paid") {
-    await logWebhookEvent({ event: eventName, orderId, paymentId, signatureOk, handled: "already paid" });
+    await logWebhookEvent({ event: eventName, orderId, paymentId, signatureOk: signatureOk2, handled: "already paid" });
     return { ok: true, handled: "already paid" };
   }
   const provider = await fetchPaymentForOrder(order, paymentId);
@@ -2696,7 +2696,7 @@ async function handleWebhook(rawBody, signature) {
       event: eventName,
       orderId,
       paymentId,
-      signatureOk,
+      signatureOk: signatureOk2,
       handled: "unconfirmed",
       note: "Razorpay could not be asked about this payment."
     });
@@ -2708,7 +2708,7 @@ async function handleWebhook(rawBody, signature) {
       String(provider.error_description || entity.error_description || "Payment failed at Razorpay."),
       order.id
     ]);
-    await logWebhookEvent({ event: eventName, orderId, paymentId, signatureOk, handled: "failed" });
+    await logWebhookEvent({ event: eventName, orderId, paymentId, signatureOk: signatureOk2, handled: "failed" });
     return { ok: true, handled: "failed" };
   }
   if (!(providerStatus === "captured" || provider.captured === true)) {
@@ -2716,7 +2716,7 @@ async function handleWebhook(rawBody, signature) {
       event: eventName,
       orderId,
       paymentId,
-      signatureOk,
+      signatureOk: signatureOk2,
       handled: `ignored ${providerStatus || "unknown"}`
     });
     return { ok: true, handled: `ignored ${providerStatus || "unknown"}` };
@@ -2726,7 +2726,7 @@ async function handleWebhook(rawBody, signature) {
     event: eventName,
     orderId,
     paymentId,
-    signatureOk,
+    signatureOk: signatureOk2,
     handled: out.ok ? "settled" : "not settled",
     note: out.error || ""
   });
@@ -2995,7 +2995,7 @@ function monthAfter(iso) {
   date.setMonth(date.getMonth() + 1);
   return date.toISOString().slice(0, 10);
 }
-async function handleSubscriptionEvent(eventName, subscription, signatureOk) {
+async function handleSubscriptionEvent(eventName, subscription, signatureOk2) {
   const societyId = String(subscription?.notes?.society_id || "");
   const subscriptionId = String(subscription?.id || "");
   const rows = await querySql(
@@ -3053,7 +3053,7 @@ async function handleSubscriptionEvent(eventName, subscription, signatureOk) {
         (/* @__PURE__ */ new Date()).toISOString()
       ]
     );
-    return { ok: true, handled: `charged, renews ${renewsOn}`, note: signatureOk ? "" : "unsigned event, state moved on Razorpay data" };
+    return { ok: true, handled: `charged, renews ${renewsOn}`, note: signatureOk2 ? "" : "unsigned event, state moved on Razorpay data" };
   }
   if (eventName === "subscription.halted") {
     await executeSql(`UPDATE platform_subscriptions SET status = 'halted' WHERE society_id = ?`, [String(mandate.society_id)]);
@@ -3861,6 +3861,21 @@ async function ensureNotifyLayer() {
     `CREATE INDEX IF NOT EXISTS idx_notify_deliveries_society ON notify_deliveries(society_id, created_at)`
   );
 }
+async function channelSettings(societyId) {
+  const row = await channelRow(societyId);
+  return {
+    whatsapp: {
+      token: String(row?.whatsapp_token || ""),
+      phoneId: String(row?.whatsapp_phone_id || ""),
+      template: String(row?.whatsapp_template || "")
+    },
+    sms: {
+      authkey: String(row?.sms_authkey || ""),
+      sender: String(row?.sms_sender || ""),
+      enabled: Number(row?.sms_enabled || 0) === 1
+    }
+  };
+}
 async function channelRow(societyId) {
   const rows = await querySql(`SELECT * FROM notify_channels WHERE society_id = ? LIMIT 1`, [societyId]);
   return rows[0] || null;
@@ -4423,7 +4438,9 @@ var PUBLIC_PREFIXES = [
   // Razorpay calls this one itself; the signature is what proves it is Razorpay.
   "payments/razorpay/webhook",
   // The website's enquiry form has no colony token; it stores a lead and nothing else.
-  "public/leads"
+  "public/leads",
+  // Meta calls the WhatsApp bot itself; the hub verify token and the HMAC are what prove it is Meta.
+  "whatsapp/webhook"
 ];
 var RESIDENT = {
   colony: { methods: ["GET"] },
@@ -6230,6 +6247,203 @@ async function leadSummary() {
   };
 }
 
+// src/server/whatsappbot.ts
+var import_crypto8 = __toESM(require("crypto"));
+init_db();
+async function ensureBotLayer() {
+  await executeSql(
+    `CREATE TABLE IF NOT EXISTS whatsapp_bot_log (
+      id TEXT PRIMARY KEY,
+      society_id TEXT DEFAULT '',
+      wa_from TEXT NOT NULL,
+      unit TEXT DEFAULT '',
+      intent TEXT DEFAULT '',
+      question TEXT DEFAULT '',
+      answer TEXT DEFAULT '',
+      status TEXT DEFAULT 'answered',
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    )`
+  );
+}
+function normalisePhone(raw) {
+  const digits = String(raw || "").replace(/[^0-9]/g, "");
+  return digits.length > 10 ? digits.slice(-10) : digits;
+}
+async function residentByPhone(phone) {
+  const tail = normalisePhone(phone);
+  if (tail.length < 10) return null;
+  const rows = await querySql(
+    `SELECT society_id, unit, owner_name, phone FROM residents
+     WHERE REPLACE(REPLACE(REPLACE(phone, ' ', ''), '-', ''), '+91', '') LIKE ?
+     ORDER BY id LIMIT 1`,
+    [`%${tail}`]
+  );
+  if (!rows.length) return null;
+  return { societyId: String(rows[0].society_id), unit: String(rows[0].unit), name: String(rows[0].owner_name || "") };
+}
+function inr(value) {
+  return `\u20B9${Math.round(value).toLocaleString("en-IN")}`;
+}
+async function answerFor(societyId, unit, name, text) {
+  const t = text.toLowerCase();
+  const bills = await querySql(
+    `SELECT id, billing_period, due_date, total_amount, status, society_maintenance_amount, electricity_dg_amount, water_utility_amount
+     FROM utility_invoices WHERE society_id = ? AND unit = ? ORDER BY id DESC LIMIT 3`,
+    [societyId, unit]
+  );
+  const pending = bills.filter((b) => String(b.status) !== "Paid");
+  const pendingTotal = pending.reduce((sum, b) => sum + Number(b.total_amount || 0), 0);
+  if (/receipt|rasid|रसीद|paid|bhara|भरा/.test(t)) {
+    const receipts = await querySql(
+      `SELECT receipt_no, amount, paid_at, bill_type FROM payment_receipts
+       WHERE society_id = ? AND unit = ? ORDER BY paid_at DESC LIMIT 3`,
+      [societyId, unit]
+    );
+    if (!receipts.length) {
+      return { intent: "receipt", body: `Aapke flat ${unit} ka koi paid receipt abhi ledger me nahi hai.` };
+    }
+    const lines = receipts.map((r) => `\u2022 ${r.receipt_no} \xB7 ${inr(Number(r.amount || 0))} \xB7 ${String(r.bill_type || "bill")} \xB7 ${String(r.paid_at || "").slice(0, 10)}`).join("\n");
+    return {
+      intent: "receipt",
+      body: `Aapke flat ${unit} ke aakhri receipts:
+${lines}
+
+PDF chahiye to app me "Download invoice" dabaiye, ya committee se maang lijiye.`
+    };
+  }
+  if (/complaint|shikayat|शिकायत|problem|issue|pani|paani|पानी|light|bijli/.test(t)) {
+    const open = await querySql(
+      `SELECT id, title, status, priority FROM complaints WHERE society_id = ? AND unit = ? AND status != 'Resolved' ORDER BY id DESC LIMIT 3`,
+      [societyId, unit]
+    );
+    const listing = open.length ? open.map((c) => `\u2022 ${c.title} (${c.status}, ${c.priority})`).join("\n") : "Koi open complaint nahi hai.";
+    return {
+      intent: "complaint",
+      body: `Flat ${unit} ki complaints:
+${listing}
+
+Nayi complaint darj karne ke liye app me Helpdesk kholiye, ya is message ke aage apni problem likh kar bhejiye: committee ko dikh jayegi.`
+    };
+  }
+  if (/bill|dues|maintenance|kitna|baki|बाकी|amount|paisa/.test(t) || t.trim().length < 12) {
+    const detail = bills[0] ? `
+Aakhri bill (${bills[0].billing_period}): maintenance ${inr(Number(bills[0].society_maintenance_amount || 0))}, electricity ${inr(Number(bills[0].electricity_dg_amount || 0))}, water ${inr(Number(bills[0].water_utility_amount || 0))}, total ${inr(Number(bills[0].total_amount || 0))}.` : "";
+    return {
+      intent: "bill",
+      body: `Namaste ${name || ""} ji. Flat ${unit}: ${pending.length} bill pending, kul ${inr(pendingTotal)} baaki hai.` + detail + `
+
+Payment app se turant ho jayega, receipt aur PDF invoice wahi milega. Kuch aur poochhna hai to likh dijiye: bill, receipt, ya complaint.`
+    };
+  }
+  return {
+    intent: "unknown",
+    body: `Main bill, receipt aur complaint ke sawaal samajh sakta hoon. Jaise: "mera kitna baaki hai", "receipt bhejo", "pani ki complaint hai". Baaki kisi cheez ke liye committee se baat kijiye.`
+  };
+}
+async function sendText(societyId, to, body) {
+  const settings = await channelSettings(societyId);
+  if (!settings.whatsapp.token || !settings.whatsapp.phoneId) {
+    return { ok: false, error: "No WhatsApp channel is configured for this society." };
+  }
+  try {
+    const res = await fetch(`https://graph.facebook.com/v20.0/${settings.whatsapp.phoneId}/messages`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${settings.whatsapp.token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ messaging_product: "whatsapp", to, type: "text", text: { body } })
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const error = json.error?.message;
+      return { ok: false, error: String(error || `WhatsApp refused the reply (${res.status}).`) };
+    }
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: String(err.message) };
+  }
+}
+function signatureOk(rawBody, header, appSecret) {
+  if (!appSecret) return true;
+  if (!header) return false;
+  const expected = "sha256=" + import_crypto8.default.createHmac("sha256", appSecret).update(rawBody, "utf8").digest("hex");
+  try {
+    return import_crypto8.default.timingSafeEqual(Buffer.from(expected), Buffer.from(String(header)));
+  } catch {
+    return false;
+  }
+}
+async function handleInbound(payload, options = {}) {
+  const replies = [];
+  const entries = Array.isArray(payload.entry) ? payload.entry : [];
+  for (const entry of entries) {
+    const changes = Array.isArray(entry.changes) ? entry.changes : [];
+    for (const change of changes) {
+      const value = change.value || {};
+      const messages = Array.isArray(value.messages) ? value.messages : [];
+      const metadata = value.metadata || {};
+      const ourNumber = String(metadata.display_phone_number || "");
+      for (const message of messages) {
+        const from = String(message.from || "");
+        const text = message.text?.body || message.button?.text || "";
+        if (!from) continue;
+        const resident = await residentByPhone(from);
+        let societyId = resident?.societyId || "";
+        let unit = resident?.unit || "";
+        let name = resident?.name || "";
+        let intent = "unknown";
+        let body;
+        if (!resident) {
+          const byNumber = ourNumber ? await querySql(`SELECT society_id FROM notify_channels WHERE whatsapp_phone_id != '' AND society_id != '' LIMIT 1`, []) : [];
+          societyId = byNumber.length ? String(byNumber[0].society_id) : "";
+          body = "Ye number kisi enrolled flat se linked nahi hai. Committee se kahiye ki wo aapka number flat ke saath register kare, phir main bill aur receipt bata sakta hoon.";
+          intent = "unregistered";
+        } else {
+          const answered = await answerFor(societyId, unit, name, text);
+          intent = answered.intent;
+          body = answered.body;
+        }
+        if (options.send !== false) await sendText(societyId, from, body);
+        replies.push({ to: from, body, intent, unit });
+        await executeSql(
+          `INSERT INTO whatsapp_bot_log (id, society_id, wa_from, unit, intent, question, answer, status, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            `wbl_${import_crypto8.default.randomBytes(8).toString("hex")}`,
+            societyId,
+            from,
+            unit,
+            intent,
+            text.slice(0, 500),
+            body.slice(0, 900),
+            options.send === false ? "dry_run" : "answered",
+            (/* @__PURE__ */ new Date()).toISOString()
+          ]
+        );
+      }
+    }
+  }
+  return replies;
+}
+async function botLog(societyId, limit = 25) {
+  return querySql(
+    `SELECT * FROM whatsapp_bot_log WHERE society_id = ? ORDER BY created_at DESC LIMIT ?`,
+    [societyId, Math.min(100, Math.max(1, limit))]
+  );
+}
+async function botStatus(societyId) {
+  const settings = await channelSettings(societyId);
+  const rows = await querySql(`SELECT COUNT(*) AS n FROM whatsapp_bot_log WHERE society_id = ?`, [societyId]);
+  const last = await querySql(`SELECT * FROM whatsapp_bot_log WHERE society_id = ? ORDER BY created_at DESC LIMIT 1`, [
+    societyId
+  ]);
+  return {
+    ready: Boolean(settings.whatsapp.token && settings.whatsapp.phoneId),
+    number: settings.whatsapp.phoneId || "",
+    verify_note: settings.whatsapp.token ? "Webhook URL: https://smartaisociety.com/api/whatsapp/webhook, verify token jo panel me set kiya hai." : "Pehle WhatsApp Cloud API token aur phone number id Alarm Delivery me daaliye.",
+    messages: Number(rows[0]?.n || 0),
+    last: last[0] || null
+  };
+}
+
 // src/server/invoice.ts
 init_db();
 init_access();
@@ -6385,7 +6599,7 @@ init_payments();
 init_facilities();
 
 // src/server/ops.ts
-var import_crypto8 = __toESM(require("crypto"));
+var import_crypto9 = __toESM(require("crypto"));
 init_db();
 async function ensureOpsLayer() {
   await executeSql(`
@@ -6490,7 +6704,7 @@ async function ensureOpsLayer() {
     )
   `);
 }
-var id2 = (prefix) => `${prefix}_${import_crypto8.default.randomBytes(5).toString("hex")}`;
+var id2 = (prefix) => `${prefix}_${import_crypto9.default.randomBytes(5).toString("hex")}`;
 var now2 = () => (/* @__PURE__ */ new Date()).toISOString();
 var day = 864e5;
 function passState(pass, today = /* @__PURE__ */ new Date()) {
@@ -6513,7 +6727,7 @@ function passState(pass, today = /* @__PURE__ */ new Date()) {
 async function createStaffPass(societyId, input) {
   if (!String(input.name || "").trim()) return { ok: false, error: "A name is required for a staff pass." };
   const passId = id2("stf");
-  const token2 = import_crypto8.default.randomBytes(6).toString("hex").toUpperCase();
+  const token2 = import_crypto9.default.randomBytes(6).toString("hex").toUpperCase();
   await executeSql(
     `INSERT INTO staff_passes (id, society_id, name, staff_role, phone, works_for, photo_ref, id_proof_type, id_proof_number,
        police_verification_ref, pv_expires_on, valid_to, status, token, created_at)
@@ -6636,7 +6850,7 @@ async function listVehicles(societyId) {
 async function receiveParcel(societyId, input) {
   const unit = String(input.unit || "").toUpperCase().trim();
   if (!unit) return { ok: false, error: "Which flat is this parcel for?" };
-  const otp = String(import_crypto8.default.randomInt(1e3, 9999));
+  const otp = String(import_crypto9.default.randomInt(1e3, 9999));
   const parcelId = id2("pcl");
   await executeSql(
     `INSERT INTO parcels (id, society_id, unit, courier, awb, received_at, otp, collected_at, collected_by, guard_name)
@@ -6675,7 +6889,7 @@ async function listParcels(societyId, pendingOnly = true) {
 async function storeDocument(societyId, input) {
   if (!String(input.title || "").trim()) return { ok: false, error: "A title is required." };
   const docId = id2("doc");
-  const digest2 = input.content ? import_crypto8.default.createHash("sha256").update(String(input.content)).digest("hex") : "";
+  const digest2 = input.content ? import_crypto9.default.createHash("sha256").update(String(input.content)).digest("hex") : "";
   await executeSql(
     `INSERT INTO document_vault (id, society_id, unit, kind, title, file_ref, sha256, expires_on, uploaded_by, verified, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
@@ -6795,11 +7009,11 @@ async function camerasOffline(societyId, minutes = 5, nowMs = Date.now()) {
 }
 
 // src/server/compliance.ts
-var import_crypto10 = __toESM(require("crypto"));
+var import_crypto11 = __toESM(require("crypto"));
 init_db();
 
 // src/server/books.ts
-var import_crypto9 = __toESM(require("crypto"));
+var import_crypto10 = __toESM(require("crypto"));
 var import_fs2 = __toESM(require("fs"));
 var import_path2 = __toESM(require("path"));
 init_db();
@@ -7315,7 +7529,7 @@ async function recordOfflinePayment(input) {
   const unit = String(input.unit || "").toUpperCase();
   const method = String(input.method || "Cash");
   const reference = String(input.reference || "");
-  const id4 = `pay_${import_crypto9.default.randomBytes(6).toString("hex")}`;
+  const id4 = `pay_${import_crypto10.default.randomBytes(6).toString("hex")}`;
   let remaining = money2(input.amount);
   const allocated = [];
   if (input.billId) {
@@ -7577,7 +7791,7 @@ async function importResidentsCsv(societyId, colonyCode, csv) {
       });
       continue;
     }
-    const residentId = `res_${import_crypto9.default.randomBytes(6).toString("hex")}`;
+    const residentId = `res_${import_crypto10.default.randomBytes(6).toString("hex")}`;
     await executeSql(
       `INSERT INTO residents (id, society_id, unit, block, owner_name, resident_type, phone, email, parking_slot, has_pets, status, area_sqft)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'active', ?)`,
@@ -7628,7 +7842,7 @@ async function logAdminAction(input) {
   await executeSql(
     `INSERT INTO admin_audit_log (id, society_id, actor, role, method, path, summary, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     [
-      `aud_${import_crypto9.default.randomBytes(6).toString("hex")}`,
+      `aud_${import_crypto10.default.randomBytes(6).toString("hex")}`,
       input.societyId,
       input.actor || "admin",
       input.role || "admin",
@@ -7758,7 +7972,7 @@ async function ensureComplianceLayer() {
     )
   `);
 }
-var id3 = (prefix) => `${prefix}_${import_crypto10.default.randomBytes(5).toString("hex")}`;
+var id3 = (prefix) => `${prefix}_${import_crypto11.default.randomBytes(5).toString("hex")}`;
 var now3 = () => (/* @__PURE__ */ new Date()).toISOString();
 function permissionArtifactLooksValid(value) {
   const clean = String(value || "").trim();
@@ -7828,7 +8042,7 @@ async function droneHours(societyId) {
   }));
 }
 function hashBytes(bytes) {
-  return import_crypto10.default.createHash("sha256").update(bytes).digest("hex");
+  return import_crypto11.default.createHash("sha256").update(bytes).digest("hex");
 }
 async function exportCctvClip(societyId, input) {
   const digest2 = input.content ? hashBytes(String(input.content)) : String(input.sha256 || "").toLowerCase();
@@ -8048,7 +8262,7 @@ async function listMeetings(societyId) {
 }
 
 // src/server/twofa.ts
-var import_crypto11 = __toESM(require("crypto"));
+var import_crypto12 = __toESM(require("crypto"));
 init_db();
 var DIGITS = 6;
 var PERIOD = 30;
@@ -8091,7 +8305,7 @@ function totpFor(secret, at = /* @__PURE__ */ new Date()) {
   const buf = Buffer.alloc(8);
   buf.writeUInt32BE(Math.floor(counter / 2 ** 32), 0);
   buf.writeUInt32BE(counter % 2 ** 32, 4);
-  const hmac = import_crypto11.default.createHmac("sha1", base32Decode(secret)).update(buf).digest();
+  const hmac = import_crypto12.default.createHmac("sha1", base32Decode(secret)).update(buf).digest();
   const offset = hmac[hmac.length - 1] & 15;
   const code = (hmac[offset] & 127) << 24 | (hmac[offset + 1] & 255) << 16 | (hmac[offset + 2] & 255) << 8 | hmac[offset + 3] & 255;
   return String(code % 10 ** DIGITS).padStart(DIGITS, "0");
@@ -8130,8 +8344,8 @@ async function twoFactorStatus(societyId) {
   };
 }
 async function beginTwoFactor(societyId, accountLabel) {
-  const secret = base32Encode(import_crypto11.default.randomBytes(20));
-  const recovery = `${import_crypto11.default.randomBytes(2).toString("hex").toUpperCase()}-${import_crypto11.default.randomBytes(2).toString("hex").toUpperCase()}`;
+  const secret = base32Encode(import_crypto12.default.randomBytes(20));
+  const recovery = `${import_crypto12.default.randomBytes(2).toString("hex").toUpperCase()}-${import_crypto12.default.randomBytes(2).toString("hex").toUpperCase()}`;
   const label = encodeURIComponent(`SMARTAI:${accountLabel || societyId}`);
   const url = `otpauth://totp/${label}?secret=${secret}&issuer=SMARTAI&algorithm=SHA1&digits=${DIGITS}&period=${PERIOD}`;
   const existing = await querySql(`SELECT society_id FROM colony_two_factor WHERE society_id = ? LIMIT 1`, [societyId]);
@@ -8631,7 +8845,7 @@ async function verifyGuardFace(societyId, guardId, capturedDataUrl) {
 init_access();
 
 // src/server/devices.ts
-var import_crypto12 = __toESM(require("crypto"));
+var import_crypto13 = __toESM(require("crypto"));
 var import_net = __toESM(require("net"));
 init_db();
 var DEMO_SOCIETY_ID2 = "soc_nyc_indore";
@@ -9251,7 +9465,7 @@ function categoryLabel(category) {
   return CATEGORY_LABEL[category] || category;
 }
 function token() {
-  return import_crypto12.default.randomBytes(12).toString("hex");
+  return import_crypto13.default.randomBytes(12).toString("hex");
 }
 function nowIso() {
   return (/* @__PURE__ */ new Date()).toISOString().slice(0, 19).replace("T", " ");
@@ -9260,7 +9474,7 @@ async function logEvent(societyId, deviceId, kind, summary, payload) {
   await executeSql(
     `INSERT INTO iot_device_events (id, society_id, device_id, kind, summary, payload_json)
      VALUES (?, ?, ?, ?, ?, ?)`,
-    [`evt_${import_crypto12.default.randomBytes(8).toString("hex")}`, societyId, deviceId, kind, summary, JSON.stringify(payload ?? {})]
+    [`evt_${import_crypto13.default.randomBytes(8).toString("hex")}`, societyId, deviceId, kind, summary, JSON.stringify(payload ?? {})]
   );
 }
 async function listDevices(societyId) {
@@ -9400,7 +9614,7 @@ async function createDevice(societyId, input) {
   if (entry.transport !== "inbound" && !host && !input.endpoint_url) {
     throw new Error(`${entry.brand} ${entry.model} needs a host or endpoint to connect to`);
   }
-  const id4 = `dev_${import_crypto12.default.randomBytes(6).toString("hex")}`;
+  const id4 = `dev_${import_crypto13.default.randomBytes(6).toString("hex")}`;
   const ingest = token();
   const mode = String(input.mode || (societyId === DEMO_SOCIETY_ID2 ? "simulated" : "live"));
   const status = mode === "simulated" ? "ONLINE" : "PAIRING";
@@ -9758,7 +9972,7 @@ async function ingestDevicePayload(ingestToken, payload, sourceHint) {
          master_photo_url, match_score, status, verification_notes, verified_at, operator_type)
        VALUES (?, ?, ?, ?, ?, ?, ?, 'VERIFIED', ?, ?, 'BIOMETRIC_TERMINAL_PUSH')`,
       [
-        `bio_${import_crypto12.default.randomBytes(6).toString("hex")}`,
+        `bio_${import_crypto13.default.randomBytes(6).toString("hex")}`,
         societyId,
         String(body.user_id || body.employee_no || body.pin),
         String(body.name || body.guard_name || "Biometric punch"),
@@ -9822,7 +10036,7 @@ async function ensureDemoDevices() {
   for (const item of DEMO_DEVICES) {
     const entry = DEVICE_CATALOG.find((row) => row.catalogId === item.catalogId);
     if (!entry) continue;
-    const id4 = `dev_${import_crypto12.default.randomBytes(6).toString("hex")}`;
+    const id4 = `dev_${import_crypto13.default.randomBytes(6).toString("hex")}`;
     await executeSql(
       `INSERT INTO iot_devices (id, society_id, name, category, brand, model, catalog_id, protocol, transport,
         host, port, serial_number, location, zone, linked_entity, mode, status, ingest_token, firmware,
@@ -9887,7 +10101,7 @@ async function ensureColonyDevices() {
         latency_ms, last_seen)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'simulated', ?, ?, ?, ?, ?)`,
       [
-        `dev_${import_crypto12.default.randomBytes(6).toString("hex")}`,
+        `dev_${import_crypto13.default.randomBytes(6).toString("hex")}`,
         PALM_GREENS_SOCIETY_ID,
         item.name,
         entry.category,
@@ -10698,6 +10912,7 @@ var ownerOnly = (req) => {
 app.get("/api/notify/status", async (req, res) => {
   try {
     await ensureNotifyLayer();
+    await ensureBotLayer();
     res.json(await channelStatus(societyOf(req)));
   } catch (err) {
     res.status(500).json({ error: String(err) });
@@ -10759,6 +10974,61 @@ app.post("/api/notify/test", async (req, res) => {
     res.json(await sendTest(societyOf(req), to || void 0));
   } catch (err) {
     res.status(500).json({ error: String(err) });
+  }
+});
+app.get("/api/whatsapp/webhook", async (req, res) => {
+  const mode = String(req.query["hub.mode"] || "");
+  const token2 = String(req.query["hub.verify_token"] || "");
+  const challenge = String(req.query["hub.challenge"] || "");
+  const expected = String(process.env.WHATSAPP_VERIFY_TOKEN || "smartai-society-verify");
+  if (mode === "subscribe" && token2 && token2 === expected) {
+    return res.status(200).type("text/plain").send(challenge);
+  }
+  return res.status(403).json({ error: "Verify token mismatch." });
+});
+app.post("/api/whatsapp/webhook", async (req, res) => {
+  try {
+    await ensureBotLayer();
+    const raw = typeof req.body === "string" ? req.body : JSON.stringify(req.body || {});
+    const secret = String(process.env.WHATSAPP_APP_SECRET || "");
+    if (secret && !signatureOk(raw, String(req.headers["x-hub-signature-256"] || ""), secret)) {
+      return res.status(401).json({ error: "Bad signature." });
+    }
+    const payload = typeof req.body === "string" ? JSON.parse(raw || "{}") : req.body;
+    const replies = await handleInbound(payload);
+    return res.json({ ok: true, replies: replies.map((r) => ({ to: r.to, intent: r.intent, unit: r.unit })) });
+  } catch (err) {
+    return res.status(400).json({ error: String(err.message) });
+  }
+});
+app.get("/api/whatsapp/bot", async (req, res) => {
+  try {
+    await ensureBotLayer();
+    return res.json(await botStatus(societyOf(req)));
+  } catch (err) {
+    return res.status(400).json({ error: String(err.message) });
+  }
+});
+app.get("/api/whatsapp/log", async (req, res) => {
+  try {
+    await ensureBotLayer();
+    return res.json({ messages: await botLog(societyOf(req), Number(req.query.limit || 25)) });
+  } catch (err) {
+    return res.status(400).json({ error: String(err.message) });
+  }
+});
+app.post("/api/whatsapp/simulate", async (req, res) => {
+  try {
+    await ensureBotLayer();
+    const phone = String((req.body || {}).phone || "");
+    const text = String((req.body || {}).text || "mera kitna baaki hai");
+    const replies = await handleInbound(
+      { entry: [{ changes: [{ value: { metadata: { display_phone_number: "" }, messages: [{ from: phone, text: { body: text } }] } }] }] },
+      { send: false }
+    );
+    return res.json({ replies });
+  } catch (err) {
+    return res.status(400).json({ error: String(err.message) });
   }
 });
 app.get("/api/notify/log", async (req, res) => {

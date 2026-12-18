@@ -94,6 +94,7 @@ import { askAndLog as copilotAsk, history as copilotHistory } from './src/server
 import { ensurePredictLayer, predictBoard, waterForecast, recordLevel } from './src/server/predict.js';
 import { benchmark, benchmarkFor } from './src/server/benchmark.js';
 import { ensureLeadsLayer, captureLead, listLeads, updateLead, leadSummary } from './src/server/leads.js';
+import { ensureBotLayer, handleInbound, signatureOk, botLog, botStatus } from './src/server/whatsappbot.js';
 
 import { invoicePdfForBill, invoicePdf } from './src/server/invoice.js';
 import {
@@ -1237,6 +1238,7 @@ const ownerOnly = (req: Request): boolean => {
 app.get('/api/notify/status', async (req: Request, res: Response) => {
   try {
     await ensureNotifyLayer();
+  await ensureBotLayer();
     res.json(await channelStatus(societyOf(req)));
   } catch (err: unknown) {
     res.status(500).json({ error: String(err) });
@@ -1303,6 +1305,71 @@ app.post('/api/notify/test', async (req: Request, res: Response) => {
     res.json(await sendTest(societyOf(req), to || undefined));
   } catch (err: unknown) {
     res.status(500).json({ error: String(err) });
+  }
+});
+
+/* ---------------------------- the resident WhatsApp bot ---------------------------- */
+
+// Meta's one-time verification handshake. The token is the one the panel shows the owner.
+app.get('/api/whatsapp/webhook', async (req: Request, res: Response) => {
+  const mode = String(req.query['hub.mode'] || '');
+  const token = String(req.query['hub.verify_token'] || '');
+  const challenge = String(req.query['hub.challenge'] || '');
+  const expected = String(process.env.WHATSAPP_VERIFY_TOKEN || 'smartai-society-verify');
+  if (mode === 'subscribe' && token && token === expected) {
+    return res.status(200).type('text/plain').send(challenge);
+  }
+  return res.status(403).json({ error: 'Verify token mismatch.' });
+});
+
+// Every inbound resident message. The reply is built from the flat's own ledger, nothing else.
+app.post('/api/whatsapp/webhook', async (req: Request, res: Response) => {
+  try {
+    await ensureBotLayer();
+    const raw = typeof req.body === 'string' ? req.body : JSON.stringify(req.body || {});
+    const secret = String(process.env.WHATSAPP_APP_SECRET || '');
+    if (secret && !signatureOk(raw, String(req.headers['x-hub-signature-256'] || ''), secret)) {
+      return res.status(401).json({ error: 'Bad signature.' });
+    }
+    const payload = (typeof req.body === 'string' ? JSON.parse(raw || '{}') : req.body) as Record<string, unknown>;
+    const replies = await handleInbound(payload);
+    return res.json({ ok: true, replies: replies.map((r) => ({ to: r.to, intent: r.intent, unit: r.unit })) });
+  } catch (err) {
+    return res.status(400).json({ error: String((err as Error).message) });
+  }
+});
+
+app.get('/api/whatsapp/bot', async (req: Request, res: Response) => {
+  try {
+    await ensureBotLayer();
+    return res.json(await botStatus(societyOf(req)));
+  } catch (err) {
+    return res.status(400).json({ error: String((err as Error).message) });
+  }
+});
+
+app.get('/api/whatsapp/log', async (req: Request, res: Response) => {
+  try {
+    await ensureBotLayer();
+    return res.json({ messages: await botLog(societyOf(req), Number(req.query.limit || 25)) });
+  } catch (err) {
+    return res.status(400).json({ error: String((err as Error).message) });
+  }
+});
+
+// A dry run: builds the exact reply a number would get, without sending anything to Meta.
+app.post('/api/whatsapp/simulate', async (req: Request, res: Response) => {
+  try {
+    await ensureBotLayer();
+    const phone = String((req.body || {}).phone || '');
+    const text = String((req.body || {}).text || 'mera kitna baaki hai');
+    const replies = await handleInbound(
+      { entry: [{ changes: [{ value: { metadata: { display_phone_number: '' }, messages: [{ from: phone, text: { body: text } }] } }] }] },
+      { send: false }
+    );
+    return res.json({ replies });
+  } catch (err) {
+    return res.status(400).json({ error: String((err as Error).message) });
   }
 });
 

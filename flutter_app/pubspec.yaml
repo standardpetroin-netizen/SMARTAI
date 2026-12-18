@@ -1,7 +1,7 @@
 name: smartaisociety_app
 description: "smartaisociety - one app for every society terminal: residents, gate security, drone command, IoT water, committee panel and master console."
 publish_to: "none"
-version: 2.6.0+17
+version: 2.7.0+18
 
 environment:
   sdk: ">=3.0.0 <4.0.0"
@@ -17,6 +17,7 @@ dependencies:
   url_launcher: ^6.2.5
   video_player: ^2.9.2
   shared_preferences: ^2.3.2
+  speech_to_text: ^7.5.0
   image_picker: ^1.1.2
   geolocator: ^13.0.1
   cupertino_icons: ^1.0.6
