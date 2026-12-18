@@ -33,6 +33,8 @@ const PUBLIC_PREFIXES = [
   'societies',
   // Razorpay calls this one itself; the signature is what proves it is Razorpay.
   'payments/razorpay/webhook',
+  // The website's enquiry form has no colony token; it stores a lead and nothing else.
+  'public/leads',
 ];
 
 interface Rule {
@@ -55,7 +57,23 @@ const RESIDENT: Record<string, Rule> = {
   'facility-bookings': { methods: ['GET', 'POST'] },
   // A resident pays their own bills and clubhouse slots through Razorpay. The keys and the
   // platform plan stay with the admin, so those two paths are denied inside the surface.
-  payments: { methods: ['GET', 'POST'], deny: ['razorpay/settings'] },
+  payments: {
+    methods: ['GET', 'POST'],
+    // A resident pays their own bill. Moving a society's money, refunding it or starting a mandate
+    // is the committee's act, so every one of those paths is closed to a resident token.
+    deny: [
+      'razorpay/settings',
+      'razorpay/society-keys',
+      'razorpay/orders',
+      'settlement',
+      'payouts/account',
+      'payouts/transfer',
+      'refunds',
+      'recurring',
+      'recurring/mandate',
+      'recurring/cancel',
+    ],
+  },
   'visitor-invites': { methods: ['GET', 'POST'] },
   visitors: { methods: ['GET'] },
   deliveries: { methods: ['GET'] },
@@ -87,6 +105,11 @@ const RESIDENT: Record<string, Rule> = {
   bills: { methods: ['GET', 'POST'] },
   receipts: { methods: ['GET'] },
   'bill-types': { methods: ['GET'] },
+  // Their own phone registers for push, and their own flat's paperwork is theirs to see.
+  notify: { methods: ['GET', 'POST', 'DELETE'] },
+  my: { methods: ['GET', 'POST'] },
+  // Requesting an NOC is a resident act; approving one is not, and that route is admin only.
+  tenancy: { methods: ['POST'], deny: ['agreements', 'verifications', 'moves'] },
 };
 
 /**
@@ -114,6 +137,8 @@ const GUARD: Record<string, Rule> = {
   guards: { methods: ['GET'] },
   'facility-bookings': { methods: ['GET'] },
   'bill-types': { methods: ['GET'] },
+  // The gate registers its own device for push, so an alarm reaches the cabin too.
+  notify: { methods: ['GET', 'POST', 'DELETE'] },
 };
 
 const ROLE_TABLE: Record<Exclude<ColonyRole, 'admin'>, Record<string, Rule>> = {

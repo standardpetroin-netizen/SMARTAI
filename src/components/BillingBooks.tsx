@@ -120,6 +120,74 @@ const thisMonth = (): string => {
 };
 
 export const BillingBooks: React.FC<Props> = ({ societyId, showToast }) => {
+  const [gst, setGst] = useState<{ gstin: string; rate: number; sac: string; place_of_supply: string; registered: boolean } | null>(null);
+  const [gstForm, setGstForm] = useState({ gstin: '', rate: '18', sac: '999722', place_of_supply: '' });
+  const [gstPeriod, setGstPeriod] = useState('');
+
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      try {
+        const res = await fetch(`/api/gst/settings?society_id=${encodeURIComponent(societyId)}`);
+        if (!res.ok) return;
+        const body = await res.json();
+        if (!alive || !body?.settings) return;
+        setGst(body.settings);
+        setGstForm({
+          gstin: body.settings.gstin || '',
+          rate: String(body.settings.rate ?? 18),
+          sac: body.settings.sac || '999722',
+          place_of_supply: body.settings.place_of_supply || '',
+        });
+      } catch {
+        /* the card simply stays in its empty state */
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [societyId]);
+
+  const saveGst = async () => {
+    try {
+      const res = await fetch('/api/gst/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-colony-id': societyId },
+        body: JSON.stringify({ ...gstForm, rate: Number(gstForm.rate) }),
+      });
+      const body = await res.json();
+      if (!res.ok) throw new Error(body?.error || 'Could not save');
+      setGst(body.settings);
+      showToast?.(body.settings.registered ? 'GST is on: invoices now carry the tax split.' : 'Saved. Without a GSTIN no tax is charged.', 'success');
+    } catch (err) {
+      showToast?.(String((err as Error).message), 'error');
+    }
+  };
+
+  const stampGst = async () => {
+    if (!gstPeriod.trim()) {
+      showToast?.('Billing period likhiye, jaise 2026-12', 'info');
+      return;
+    }
+    try {
+      const res = await fetch('/api/gst/stamp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-colony-id': societyId },
+        body: JSON.stringify({ period: gstPeriod.trim() }),
+      });
+      const body = await res.json();
+      if (!res.ok) throw new Error(body?.error || 'Could not stamp');
+      showToast?.(
+        body.registered
+          ? `${body.stamped} invoice(s) stamped with ${body.rate}% GST.`
+          : `${body.stamped} invoice(s) checked, but the society has no GSTIN so no tax was added.`,
+        'success'
+      );
+    } catch (err) {
+      showToast?.(String((err as Error).message), 'error');
+    }
+  };
+
   const [settings, setSettings] = useState<Settings | null>(null);
   const [report, setReport] = useState<Report | null>(null);
   const [period, setPeriod] = useState<string>(thisMonth());
@@ -352,6 +420,77 @@ export const BillingBooks: React.FC<Props> = ({ societyId, showToast }) => {
 
   return (
     <div className="space-y-5">
+      {/* GST and the accountant's exports */}
+      <div className={`${card} !p-4`}>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <p className="text-sm font-black text-slate-900">GST and accountant exports</p>
+            <p className="text-[11px] text-slate-500">
+              {gst?.registered
+                ? `Registered: ${gst.gstin} · ${gst.rate}% · SAC ${gst.sac}`
+                : 'Not registered. Add the society GSTIN to charge GST on maintenance, otherwise bills stay untaxed.'}
+            </p>
+          </div>
+          <div className="flex gap-1.5">
+            <a
+              href={`/api/gst/gstr1.csv?period=${encodeURIComponent(gstPeriod)}&society_id=${encodeURIComponent(societyId)}`}
+              className="rounded-lg bg-slate-900 px-2.5 py-1.5 text-[10px] font-bold text-white"
+            >
+              GSTR-1 CSV
+            </a>
+            <a
+              href={`/api/gst/tally.csv?society_id=${encodeURIComponent(societyId)}`}
+              className="rounded-lg bg-emerald-600 px-2.5 py-1.5 text-[10px] font-bold text-white"
+            >
+              Tally daybook
+            </a>
+          </div>
+        </div>
+        <div className="mt-2 grid gap-1.5 sm:grid-cols-2 lg:grid-cols-5">
+          <input
+            value={gstForm.gstin}
+            onChange={(event) => setGstForm({ ...gstForm, gstin: event.target.value.toUpperCase() })}
+            placeholder="GSTIN"
+            className="rounded-lg border border-slate-200 px-2 py-1.5 text-[11px]"
+          />
+          <input
+            value={gstForm.rate}
+            onChange={(event) => setGstForm({ ...gstForm, rate: event.target.value })}
+            placeholder="Rate %"
+            className="rounded-lg border border-slate-200 px-2 py-1.5 text-[11px]"
+          />
+          <input
+            value={gstForm.sac}
+            onChange={(event) => setGstForm({ ...gstForm, sac: event.target.value })}
+            placeholder="SAC"
+            className="rounded-lg border border-slate-200 px-2 py-1.5 text-[11px]"
+          />
+          <input
+            value={gstForm.place_of_supply}
+            onChange={(event) => setGstForm({ ...gstForm, place_of_supply: event.target.value })}
+            placeholder="Place of supply"
+            className="rounded-lg border border-slate-200 px-2 py-1.5 text-[11px]"
+          />
+          <button onClick={saveGst} className="rounded-lg bg-slate-900 px-2 py-1.5 text-[11px] font-bold text-white">
+            Save GST
+          </button>
+        </div>
+        <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+          <input
+            value={gstPeriod}
+            onChange={(event) => setGstPeriod(event.target.value)}
+            placeholder="Period for stamping, e.g. 2026-12"
+            className="w-56 rounded-lg border border-slate-200 px-2 py-1.5 text-[11px]"
+          />
+          <button onClick={stampGst} className="rounded-lg bg-cyan-600 px-2.5 py-1.5 text-[10px] font-bold text-white">
+            Stamp tax on that month
+          </button>
+          <span className="text-[10px] text-slate-400">
+            Tax is split out of the total, so a bill never changes amount, it only shows its CGST and SGST.
+          </span>
+        </div>
+      </div>
+
       {/* KPI strip */}
       <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
         {[

@@ -12,6 +12,7 @@
 import crypto from 'crypto';
 import net from 'net';
 import { querySql, executeSql } from './db.js';
+import { recordLevel } from './predict.js';
 
 export const DEMO_SOCIETY_ID = 'soc_nyc_indore';
 
@@ -1271,6 +1272,12 @@ export async function ingestDevicePayload(
 
   if (category === 'water' && levelPct !== undefined) {
     const pct = Math.max(0, Math.min(100, Number(levelPct)));
+    // Keep the reading as a sample so the refill forecast has a real series to work from. The tank
+    // the ingest route updates is the first tank of the society, so the sample is attributed to it.
+    const tankRow = await querySql(`SELECT id FROM water_tanks WHERE society_id = ? ORDER BY id LIMIT 1`, [societyId]);
+    recordLevel({ societyId, tankId: String(tankRow[0]?.id || ''), levelPct: pct, pumpRunning: false }).catch(
+      () => undefined
+    );
     await executeSql(
       `UPDATE water_tanks SET level_percentage = ?, current_litres = CAST(capacity_litres * ? / 100 AS INTEGER),
          last_sensor_ping = ?, sensor_health = 'Optimal'

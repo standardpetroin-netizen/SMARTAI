@@ -57,13 +57,21 @@ export const RazorpayDesk: React.FC<Props> = ({ societyId, showToast }) => {
   const [busy, setBusy] = useState(false);
   const [platformForm, setPlatformForm] = useState({ key_id: '', key_secret: '', webhook_secret: '' });
   const [societyForm, setSocietyForm] = useState({ key_id: '', key_secret: '', enabled: false });
+  const [recurring, setRecurring] = useState<any>(null);
+  const [settlement, setSettlement] = useState<any>(null);
+  const [refundFor, setRefundFor] = useState('');
+  const [refundReason, setRefundReason] = useState('');
 
   const load = useCallback(async () => {
     try {
-      const [statusRes, ordersRes] = await Promise.all([
+      const [statusRes, ordersRes, recurringRes, settlementRes] = await Promise.all([
         fetch(`/api/payments/razorpay/status?society_id=${encodeURIComponent(societyId)}`),
         fetch(`/api/payments/razorpay/orders?society_id=${encodeURIComponent(societyId)}`),
+        fetch(`/api/payments/recurring?society_id=${encodeURIComponent(societyId)}`),
+        fetch(`/api/payments/settlement?society_id=${encodeURIComponent(societyId)}`),
       ]);
+      if (recurringRes.ok) setRecurring(await recurringRes.json());
+      if (settlementRes.ok) setSettlement(await settlementRes.json());
       if (statusRes.ok) {
         const body: Status = await statusRes.json();
         setStatus(body);
@@ -136,6 +144,94 @@ export const RazorpayDesk: React.FC<Props> = ({ societyId, showToast }) => {
 
   const platform = status?.platform;
   const society = status?.society;
+
+  const startMandate = async () => {
+    setBusy(true);
+    try {
+      const res = await fetch('/api/payments/recurring/mandate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-colony-id': societyId },
+        body: JSON.stringify({}),
+      });
+      const body = await res.json();
+      if (!res.ok) showToast(body?.error || 'Could not start the mandate.', 'error');
+      else showToast(body.note || 'Mandate created. Open the link to authorise it.', 'success');
+      await load();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const cancelMandate = async () => {
+    setBusy(true);
+    try {
+      const res = await fetch('/api/payments/recurring/cancel', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-colony-id': societyId },
+        body: JSON.stringify({}),
+      });
+      const body = await res.json();
+      if (!res.ok) showToast(body?.error || 'Could not cancel the mandate.', 'error');
+      else showToast('Mandate cancelled. The monthly fee stops charging.', 'success');
+      await load();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const linkAccount = async (accountId: string) => {
+    setBusy(true);
+    try {
+      const res = await fetch('/api/payments/payouts/account', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-colony-id': societyId },
+        body: JSON.stringify({ rzp_account_id: accountId }),
+      });
+      const body = await res.json();
+      if (!res.ok) showToast(body?.error || 'Could not save the account.', 'error');
+      else showToast('Route account linked. Transfers can run now.', 'success');
+      await load();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const transfer = async (orderRef: string) => {
+    setBusy(true);
+    try {
+      const res = await fetch('/api/payments/payouts/transfer', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-colony-id': societyId },
+        body: JSON.stringify({ order_ref: orderRef }),
+      });
+      const body = await res.json();
+      if (!res.ok) showToast(body?.error || 'The transfer did not go through.', 'error');
+      else showToast(body.already ? 'That payment was already transferred.' : 'Money moved to the society account.', 'success');
+      await load();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const refund = async () => {
+    if (!refundFor) return showToast('Pick a paid order to refund.', 'warning');
+    setBusy(true);
+    try {
+      const res = await fetch('/api/payments/refunds', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-colony-id': societyId },
+        body: JSON.stringify({ order_ref: refundFor, reason: refundReason }),
+      });
+      const body = await res.json();
+      if (!res.ok) showToast(body?.error || 'Razorpay refused the refund.', 'error');
+      else showToast(body.note || 'Refunded.', 'success');
+      setRefundFor('');
+      setRefundReason('');
+      await load();
+    } finally {
+      setBusy(false);
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -248,6 +344,151 @@ export const RazorpayDesk: React.FC<Props> = ({ societyId, showToast }) => {
             <KeyRound className="w-3.5 h-3.5" /> Save SMARTAI keys
           </button>
         </form>
+
+        {/* Recurring mandate and settlement */}
+        <div className="grid gap-4 lg:grid-cols-2">
+          <div className="rounded-2xl border border-slate-200 bg-white p-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-black text-slate-900">Monthly mandate</h3>
+              <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold uppercase text-slate-600">
+                {recurring?.mandate?.status || 'none'}
+              </span>
+            </div>
+            <p className="mt-1 text-[11px] text-slate-500">
+              ₹{recurring?.quote?.monthly_inr ?? 0} per month for {recurring?.quote?.flats ?? 0} resident users. A UPI
+              Autopay mandate charges it by itself, so nobody has to raise an order every month.
+            </p>
+            <div className="mt-2 grid grid-cols-3 gap-2 text-center">
+              <div className="rounded-lg bg-slate-50 p-1.5">
+                <p className="text-[9px] uppercase text-slate-500">Collected</p>
+                <p className="text-xs font-black text-slate-900">₹{recurring?.collected_inr ?? 0}</p>
+              </div>
+              <div className="rounded-lg bg-slate-50 p-1.5">
+                <p className="text-[9px] uppercase text-slate-500">Cycles</p>
+                <p className="text-xs font-black text-slate-900">{recurring?.cycles ?? 0}</p>
+              </div>
+              <div className="rounded-lg bg-slate-50 p-1.5">
+                <p className="text-[9px] uppercase text-slate-500">Next</p>
+                <p className="text-xs font-black text-slate-900">{recurring?.next_charge_on || '—'}</p>
+              </div>
+            </div>
+            {recurring?.mandate?.short_url ? (
+              <a
+                href={recurring.mandate.short_url}
+                target="_blank"
+                rel="noreferrer"
+                className="mt-2 block truncate rounded-lg bg-cyan-50 px-2 py-1.5 text-[10px] font-semibold text-cyan-700 underline"
+              >
+                Authorise link: {recurring.mandate.short_url}
+              </a>
+            ) : null}
+            {recurring?.attention ? <p className="mt-2 text-[10px] text-amber-700">{recurring.attention}</p> : null}
+            <div className="mt-2 flex gap-2">
+              <button
+                onClick={startMandate}
+                disabled={busy}
+                className="rounded-lg bg-slate-900 px-3 py-1.5 text-[11px] font-bold text-white disabled:opacity-50"
+              >
+                Create mandate
+              </button>
+              <button
+                onClick={cancelMandate}
+                disabled={busy || !recurring?.mandate?.exists}
+                className="rounded-lg bg-slate-100 px-3 py-1.5 text-[11px] font-bold text-slate-700 disabled:opacity-40"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+
+          <div className="rounded-2xl border border-slate-200 bg-white p-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-black text-slate-900">Society money</h3>
+              <span className="text-[10px] text-slate-400">
+                {settlement?.account?.linked ? `linked ${settlement.account.rzp_account_id}` : 'no Route account'}
+              </span>
+            </div>
+            <div className="mt-2 grid grid-cols-3 gap-2 text-center">
+              <div className="rounded-lg bg-amber-50 p-1.5">
+                <p className="text-[9px] uppercase text-amber-700">Held with us</p>
+                <p className="text-xs font-black text-amber-800">₹{settlement?.held_inr ?? 0}</p>
+              </div>
+              <div className="rounded-lg bg-emerald-50 p-1.5">
+                <p className="text-[9px] uppercase text-emerald-700">Transferred</p>
+                <p className="text-xs font-black text-emerald-800">₹{settlement?.transferred_inr ?? 0}</p>
+              </div>
+              <div className="rounded-lg bg-slate-50 p-1.5">
+                <p className="text-[9px] uppercase text-slate-500">Refunded</p>
+                <p className="text-xs font-black text-slate-900">₹{settlement?.refunded_inr ?? 0}</p>
+              </div>
+            </div>
+            <div className="mt-2 flex gap-1.5">
+              <input
+                placeholder="acc_ linked account id"
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') linkAccount((event.target as HTMLInputElement).value.trim());
+                }}
+                className="flex-1 rounded-lg border border-slate-200 px-2 py-1.5 text-[11px]"
+              />
+              <button
+                onClick={() => {
+                  const input = document.querySelector<HTMLInputElement>('input[placeholder="acc_ linked account id"]');
+                  if (input) linkAccount(input.value.trim());
+                }}
+                className="rounded-lg bg-slate-900 px-2 py-1.5 text-[10px] font-bold text-white"
+              >
+                Link
+              </button>
+            </div>
+            <p className="mt-1 text-[10px] text-slate-400">
+              With a linked account every captured resident payment can be transferred to the society's own bank. Without
+              one the amount stays in the held column above.
+            </p>
+            {settlement?.held_orders ? (
+              <button
+                onClick={() => {
+                  const paid = orders.find((order) => order.status === 'paid' && order.key_owner === 'platform');
+                  if (paid) transfer(paid.id);
+                  else showToast('No paid platform order to transfer.', 'warning');
+                }}
+                className="mt-2 rounded-lg bg-emerald-600 px-3 py-1.5 text-[11px] font-bold text-white"
+              >
+                Transfer the latest held payment
+              </button>
+            ) : null}
+            <div className="mt-2 space-y-1.5">
+              <select
+                value={refundFor}
+                onChange={(event) => setRefundFor(event.target.value)}
+                className="w-full rounded-lg border border-slate-200 px-2 py-1.5 text-[11px]"
+              >
+                <option value="">Refund a paid order…</option>
+                {orders
+                  .filter((order) => order.status === 'paid')
+                  .slice(0, 20)
+                  .map((order) => (
+                    <option key={order.id} value={order.id}>
+                      {order.label} · {inr(order.amount_paise / 100)} · {order.id}
+                    </option>
+                  ))}
+              </select>
+              <div className="flex gap-1.5">
+                <input
+                  value={refundReason}
+                  onChange={(event) => setRefundReason(event.target.value)}
+                  placeholder="Reason"
+                  className="flex-1 rounded-lg border border-slate-200 px-2 py-1.5 text-[11px]"
+                />
+                <button onClick={refund} disabled={busy} className="rounded-lg bg-rose-600 px-3 py-1.5 text-[11px] font-bold text-white disabled:opacity-50">
+                  Refund
+                </button>
+              </div>
+              <p className="text-[10px] text-slate-400">
+                A full refund puts the bill back to payable, so the ledger never shows money that has gone back.
+              </p>
+            </div>
+          </div>
+        </div>
 
         {/* The colony's own account */}
         <form onSubmit={saveSociety} className="bg-white rounded-3xl border border-slate-200 p-5 space-y-3">

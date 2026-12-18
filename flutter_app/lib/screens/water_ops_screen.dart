@@ -67,15 +67,46 @@ class WaterData {
 }
 
 /// Reused by the committee panel's water tab.
-class WaterOpsBody extends StatelessWidget {
+class WaterOpsBody extends StatefulWidget {
   const WaterOpsBody({super.key, required this.data, required this.onChanged});
 
   final dynamic data;
   final VoidCallback onChanged;
 
   @override
+  State<WaterOpsBody> createState() => _WaterOpsBodyState();
+}
+
+class _WaterOpsBodyState extends State<WaterOpsBody> {
+  List<dynamic> _forecast = const [];
+  List<dynamic> _pumps = const [];
+  List<String> _actions = const [];
+
+  @override
+  void initState() {
+    super.initState();
+    _loadForecast();
+  }
+
+  /// Refill forecast and dry-run detection. No sample history means no forecast, and the card says so
+  /// rather than drawing an invented trend.
+  Future<void> _loadForecast() async {
+    try {
+      final out = await Api.predictBoard();
+      if (!mounted) return;
+      setState(() {
+        _forecast = asList(out['water']);
+        _pumps = asList(out['pumps']);
+        _actions = asList(out['actions']).map((a) => '$a').toList();
+      });
+    } catch (_) {
+      // The water screen keeps working from the live tank rows even if the forecast call fails.
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final d = data as WaterData;
+    final d = widget.data as WaterData;
     final tankList = d.tanks;
     final pumpList = d.pumps;
     final overflow = d.overflowing;
@@ -100,6 +131,58 @@ class WaterOpsBody extends StatelessWidget {
                 onPressed: ColonySession.isAdmin ? () => _stopFeedingPump(context, overflow, pumpList) : null,
               ),
             ],
+          ),
+          const SizedBox(height: 14),
+        ],
+        if (_forecast.isNotEmpty || _actions.isNotEmpty) ...[
+          Glass(
+            accent: _actions.isEmpty ? AppColors.emerald : AppColors.amber,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Expanded(child: Text('Refill forecast', style: AppText.h3.copyWith(fontSize: 14))),
+                    Pill(_actions.isEmpty ? 'stable' : '${_actions.length} action',
+                        color: _actions.isEmpty ? AppColors.emerald : AppColors.amber),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                ..._forecast.take(4).map((tank) {
+                  final verdict = '${tank['verdict']}';
+                  final color = verdict == 'refill_now'
+                      ? AppColors.red
+                      : verdict == 'refill_soon'
+                          ? AppColors.amber
+                          : verdict == 'not_enough_data'
+                              ? AppColors.faint
+                              : AppColors.emerald;
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 6),
+                    child: Row(
+                      children: [
+                        Pill('${tank['level_pct']}%', color: color),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text('${tank['tank']}', style: AppText.bodySmall.copyWith(fontSize: 12)),
+                              Text('${tank['note']}',
+                                  style: AppText.bodySmall.copyWith(fontSize: 10, color: AppColors.faint)),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                }),
+                ..._pumps.where((p) => p['dry_run'] == true).map(
+                      (pump) => Text('${pump['pump']}: dry run, pump band karo.',
+                          style: AppText.bodySmall.copyWith(fontSize: 11, color: AppColors.red)),
+                    ),
+              ],
+            ),
           ),
           const SizedBox(height: 14),
         ],
@@ -172,7 +255,7 @@ class WaterOpsBody extends StatelessWidget {
   Future<void> _toggle(BuildContext context, dynamic pump) async {
     try {
       final result = await Api.togglePump(s(pump, 'id'));
-      onChanged();
+      widget.onChanged();
       if (context.mounted) toastOk(context, s(result, 'message', 'Pump relay switched.'));
     } catch (err) {
       if (context.mounted) toastErr(context, '$err');
@@ -188,7 +271,7 @@ class WaterOpsBody extends StatelessWidget {
     }
     try {
       await Api.togglePump(s(target.first, 'id'));
-      onChanged();
+      widget.onChanged();
       if (context.mounted) toastOk(context, 'Motor stopped. Overflow averted and logged.');
     } catch (err) {
       if (context.mounted) toastErr(context, '$err');

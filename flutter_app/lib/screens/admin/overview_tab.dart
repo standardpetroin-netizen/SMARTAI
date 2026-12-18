@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../../services/api_service.dart';
 import '../../theme.dart';
 import '../../widgets/kit.dart';
+import '../../widgets/copilot_card.dart';
 import '../society_admin_screen.dart';
 
 class OverviewTab extends StatelessWidget {
@@ -46,6 +47,8 @@ class OverviewTab extends StatelessWidget {
               GhostButton(label: 'Open security', icon: Icons.open_in_new_rounded, dense: true, color: AppColors.red, onPressed: () => onOpenTab(5)),
             ],
           ),
+          const SizedBox(height: 16),
+          const CopilotCard(),
           const SizedBox(height: 16),
         ],
         MetricGrid(

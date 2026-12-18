@@ -14,6 +14,7 @@ import 'admin/dues_tab.dart';
 import 'admin/flats_tab.dart';
 import 'admin/helpdesk_tab.dart';
 import 'admin/notices_tab.dart';
+import 'admin/paperwork_tab.dart';
 import 'admin/overview_tab.dart';
 import 'admin/security_tab.dart';
 import 'admin/shifts_tab.dart';
@@ -103,6 +104,7 @@ class _SocietyAdminScreenState extends State<SocietyAdminScreen> {
     'Books',
     'Daily Ops',
     'Compliance',
+    'Paperwork',
   ];
 
   int _tab = 0;
@@ -209,6 +211,8 @@ class _SocietyAdminScreenState extends State<SocietyAdminScreen> {
                   return OpsTab(onChanged: _refreshAsync);
                 case 14:
                   return ComplianceTab(onChanged: _refreshAsync);
+                case 15:
+                  return PaperworkTab(onChanged: _refreshAsync);
                 default:
                   return OverviewTab(data: data, onChanged: _refresh, onOpenTab: (i) => setState(() => _tab = i));
               }

@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 
 import { executeSql, querySql } from './db.js';
+import { deliverNotification } from './notify.js';
 
 /**
  * Colony incidents, the broadcast that follows them, and the per-colony policy
@@ -154,6 +155,17 @@ export async function notifyColony(
       row.created_at,
     ]
   );
+  // The feed row is written; now push it out to the phones and WhatsApp numbers this society has
+  // configured. A delivery failure never blocks the alarm itself.
+  deliverNotification({
+    societyId: row.society_id,
+    notificationId: row.id,
+    title: row.title,
+    body: row.body,
+    severity: row.severity,
+    audience: row.audience,
+    unit: (entry as { unit?: string }).unit,
+  }).catch(() => undefined);
   return row;
 }
 

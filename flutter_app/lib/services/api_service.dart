@@ -516,6 +516,60 @@ class Api {
         'source': 'flutter_app',
       }));
 
+  /// Tenant paperwork for the signed-in flat: agreement, police verification and NOC requests.
+  static Future<Map<String, dynamic>> myTenancy() async => asMap(await get('/api/my/tenancy'));
+
+  /// A resident asks the committee for an NOC (rent, sale, move). The flat comes from the token.
+  static Future<Map<String, dynamic>> requestNoc({String kind = 'rent', String reason = '', int fee = 0}) async =>
+      asMap(await post('/api/tenancy/nocs', {'kind': kind, 'reason': reason, 'fee': fee}));
+
+  /// The committee's paperwork board: every flat with a flag, plus the counts.
+  static Future<Map<String, dynamic>> tenancySummary() async => asMap(await get('/api/tenancy/summary'));
+  static Future<List<dynamic>> tenancyUnits() async => asList(await get('/api/tenancy/units'));
+  static Future<List<dynamic>> tenancyAgreements() async => asList(await get('/api/tenancy/agreements'));
+  static Future<List<dynamic>> tenancyNocs() async => asList(await get('/api/tenancy/nocs'));
+
+  static Future<Map<String, dynamic>> addTenancyAgreement(Map<String, dynamic> body) async =>
+      asMap(await post('/api/tenancy/agreements', body));
+
+  static Future<Map<String, dynamic>> addTenantVerification(Map<String, dynamic> body) async =>
+      asMap(await post('/api/tenancy/verifications', body));
+
+  static Future<Map<String, dynamic>> decideNoc(String id, {bool approve = true, String note = ''}) async =>
+      asMap(await post('/api/tenancy/nocs/${Uri.encodeComponent(id)}/decide', {
+        'decision': approve ? 'approved' : 'rejected',
+        'decided_by': 'committee',
+        'note': note,
+      }));
+
+  /// The gate asks about one flat before letting a tenant's guest in.
+  static Future<Map<String, dynamic>> tenantCheck(String unit) async =>
+      asMap(await get('/api/guard/tenant-check/${Uri.encodeComponent(unit)}'));
+
+  /// The Hinglish committee copilot. Every number comes from the society's own data.
+  static Future<Map<String, dynamic>> askCopilot(String question) async =>
+      asMap(await post('/api/copilot/ask', {'question': question}));
+
+  /// Water forecast, pump dry run and asset health in one call.
+  static Future<Map<String, dynamic>> predictBoard() async => asMap(await get('/api/predict/board'));
+
+  /// Alarm delivery: which channels are live, how many devices, how many attempts.
+  static Future<Map<String, dynamic>> notifyStatus() async => asMap(await get('/api/notify/status'));
+
+  /// Registers this phone for push, so an alarm reaches it even when the app is closed.
+  static Future<Map<String, dynamic>> registerNotifyDevice(String token, {String platform = 'android'}) async =>
+      asMap(await post('/api/notify/devices', {'token': token, 'platform': platform}));
+
+  /// GST settings and the monthly stamp, so a registered society bills with tax.
+  static Future<Map<String, dynamic>> gstSettings() async => asMap(await get('/api/gst/settings'));
+  static Future<Map<String, dynamic>> stampGst(String period) async =>
+      asMap(await post('/api/gst/stamp', {'period': period}));
+  static Future<Map<String, dynamic>> gstr1(String period) async =>
+      asMap(await get('/api/gst/gstr1?period=${Uri.encodeComponent(period)}'));
+
+  /// How this society compares with the rest of the platform.
+  static Future<Map<String, dynamic>> benchmark() async => asMap(await get('/api/benchmark'));
+
   /// The status of one order. This is also what settles a payment when the resident closed the
   /// browser after paying, because the server asks Razorpay directly.
   static Future<Map<String, dynamic>> razorpayOrderStatus(String orderRef) async =>

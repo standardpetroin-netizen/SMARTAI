@@ -44,7 +44,9 @@ import {
   PieChart,
   Layers,
   Activity,
-  MessageSquare
+  MessageSquare,
+  Smartphone,
+  FileCheck2,
 } from 'lucide-react';
 import { Complaint, SocietyNotice, GuardShiftAssignment, GuardDutyProfile } from '../types';
 import { GuardGeofenceMap } from './GuardGeofenceMap';
@@ -53,6 +55,9 @@ import { SectionAuthScreen } from './SectionAuthScreen';
 import { ImageManagementSection } from './ImageManagementSection';
 import { BillingBooks } from './BillingBooks';
 import { RazorpayDesk } from './RazorpayDesk';
+import NotifyDesk from './NotifyDesk';
+import TenancyDesk from './TenancyDesk';
+import CommandDesk from './CommandDesk';
 import { OpsDesk, ComplianceDesk } from './OpsAndCompliance';
 
 export const SocietyPanel: React.FC = () => {
@@ -98,7 +103,7 @@ export const SocietyPanel: React.FC = () => {
     return <SectionAuthScreen role="society_panel" />;
   }
 
-  const [activeTab, setActiveTab] = useState<'overview' | 'residents' | 'billing' | 'books' | 'complaints' | 'notices' | 'security' | 'shifts' | 'water' | 'drone' | 'images' | 'ops' | 'compliance' | 'payments'>(() => {
+  const [activeTab, setActiveTab] = useState<'overview' | 'residents' | 'billing' | 'books' | 'complaints' | 'notices' | 'security' | 'shifts' | 'water' | 'drone' | 'images' | 'ops' | 'compliance' | 'payments' | 'command' | 'tenancy' | 'notify'>(() => {
     return activeSocietyPanelTab || 'overview';
   });
   // The alarm chain: every active alarm carries a 60s acknowledgement clock and escalates if
@@ -577,6 +582,9 @@ export const SocietyPanel: React.FC = () => {
           { id: 'billing', label: 'Dues & Maintenance Ledger', icon: Receipt, count: invoices.length },
           { id: 'books', label: 'Billing Run & Books', icon: FileSpreadsheet, count: undefined },
           { id: 'payments', label: 'Razorpay & Collections', icon: CreditCard, count: undefined },
+          { id: 'command', label: 'Command Centre', icon: Sparkles, count: undefined },
+          { id: 'tenancy', label: 'Tenant Paperwork', icon: FileCheck2, count: undefined },
+          { id: 'notify', label: 'Alarm Delivery', icon: Smartphone, count: undefined },
           { id: 'complaints', label: 'Helpdesk & SLA Tickets', icon: AlertCircle, count: complaints.length },
           { id: 'notices', label: 'Circulars & Notices', icon: Bell, count: notices.length },
           { id: 'security', label: 'Gate Security & Access', icon: ShieldCheck, count: visitors.length },
@@ -1174,6 +1182,12 @@ export const SocietyPanel: React.FC = () => {
           }
         />
       )}
+
+      {activeTab === 'command' && <CommandDesk societyId={societyConfig.id} />}
+
+      {activeTab === 'tenancy' && <TenancyDesk societyId={societyConfig.id} token="" />}
+
+      {activeTab === 'notify' && <NotifyDesk societyId={societyConfig.id} token="" />}
 
       {activeTab === 'complaints' && (
         <div className="bg-white rounded-3xl border border-slate-200/80 p-6 shadow-xs space-y-6">

@@ -19,12 +19,42 @@ export const DemoRequestModal: React.FC<DemoRequestModalProps> = ({
   const [phone, setPhone] = useState<string>('');
   const [city, setCity] = useState<string>('Bengaluru');
   const [submitted, setSubmitted] = useState<boolean>(false);
+  const [sending, setSending] = useState<boolean>(false);
+  const [error, setError] = useState<string>('');
 
   if (!isOpen) return null;
 
-  const handleSubmit = (e: React.FormEvent) => {
+  /**
+   * The form used to close and say "received" without storing anything, so every enquiry was lost.
+   * It now writes a lead the owner console can work, and only claims success when the server said so.
+   */
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setSubmitted(true);
+    setError('');
+    setSending(true);
+    try {
+      const res = await fetch('/api/public/leads', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: contactName,
+          phone,
+          email,
+          society_name: societyName,
+          city,
+          flats: Number(flatCount) || 0,
+          interest: 'site survey',
+          source: 'website-demo-form',
+        }),
+      });
+      const body = await res.json();
+      if (!res.ok || body?.ok === false) throw new Error(body?.error || 'Could not send the request.');
+      setSubmitted(true);
+    } catch (err) {
+      setError(String((err as Error).message));
+    } finally {
+      setSending(false);
+    }
   };
 
   return (
@@ -162,10 +192,12 @@ export const DemoRequestModal: React.FC<DemoRequestModalProps> = ({
 
             <button
               type="submit"
-              className="w-full py-3 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl shadow-md transition-all flex items-center justify-center gap-2 cursor-pointer mt-2"
+              disabled={sending}
+              className="w-full py-3 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-xl shadow-md transition-all flex items-center justify-center gap-2 cursor-pointer mt-2 disabled:opacity-60"
             >
-              <Send className="w-4 h-4" /> Request Pilot Activation
+              <Send className="w-4 h-4" /> {sending ? 'Sending…' : 'Request Pilot Activation'}
             </button>
+            {error ? <p className="text-[11px] font-semibold text-rose-600">{error}</p> : null}
           </form>
         )}
       </div>

@@ -1,0 +1,324 @@
+import { useCallback, useEffect, useState } from 'react';
+import { Bell, CheckCircle2, Loader2, MessageCircle, Radio, Send, Smartphone, XCircle } from 'lucide-react';
+
+/**
+ * Alarm delivery desk.
+ *
+ * The alarm used to exist only inside the app and the panel feed, so a resident whose phone was in a
+ * pocket never saw it. This desk is where a society turns on the three channels that actually reach
+ * people in India, tests them, and reads the delivery log so "did the guard get it" has an answer.
+ */
+
+const HEADERS = (societyId: string, token: string) => ({
+  'Content-Type': 'application/json',
+  'x-colony-id': societyId,
+  'x-colony-token': token,
+});
+
+interface Status {
+  fcm: { ready: boolean; project: string; hint: string };
+  whatsapp: { ready: boolean; phone_id: string; template: string; hint: string };
+  sms: { ready: boolean; sender: string; hint: string };
+  quiet: { from: string; to: string };
+  devices: number;
+  deliveries: { total: number; sent: number; failed: number; last24h: number };
+}
+
+interface Delivery {
+  id: string;
+  channel: string;
+  target: string;
+  audience: string;
+  status: string;
+  error: string;
+  severity: string;
+  created_at: string;
+}
+
+export default function NotifyDesk({ societyId, token }: { societyId: string; token: string }) {
+  const [status, setStatus] = useState<Status | null>(null);
+  const [log, setLog] = useState<Delivery[]>([]);
+  const [busy, setBusy] = useState('');
+  const [note, setNote] = useState('');
+  const [form, setForm] = useState({
+    whatsapp_token: '',
+    whatsapp_phone_id: '',
+    whatsapp_template: '',
+    sms_authkey: '',
+    sms_sender: '',
+    fcm_json: '',
+    quiet_from: '22:00',
+    quiet_to: '07:00',
+  });
+  const [testNumber, setTestNumber] = useState('');
+
+  const load = useCallback(async () => {
+    if (!societyId || !token) return;
+    try {
+      const [statusRes, logRes] = await Promise.all([
+        fetch(`/api/notify/status?society_id=${encodeURIComponent(societyId)}`, { headers: HEADERS(societyId, token) }),
+        fetch(`/api/notify/log?society_id=${encodeURIComponent(societyId)}`, { headers: HEADERS(societyId, token) }),
+      ]);
+      const statusJson = await statusRes.json();
+      setStatus(statusJson);
+      if (statusJson?.quiet) setForm((prev) => ({ ...prev, quiet_from: statusJson.quiet.from, quiet_to: statusJson.quiet.to }));
+      const logJson = await logRes.json();
+      setLog(Array.isArray(logJson?.deliveries) ? logJson.deliveries : []);
+    } catch {
+      /* the panel keeps the last good view */
+    }
+  }, [societyId, token]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const save = async () => {
+    setBusy('save');
+    setNote('');
+    try {
+      const payload: Record<string, string> = { quiet_from: form.quiet_from, quiet_to: form.quiet_to };
+      // Only send a secret when it was typed, so an empty box never wipes a saved credential.
+      for (const key of ['whatsapp_token', 'whatsapp_phone_id', 'whatsapp_template', 'sms_authkey', 'sms_sender', 'fcm_json'] as const) {
+        if (form[key].trim()) payload[key] = form[key].trim();
+      }
+      const res = await fetch('/api/notify/settings', {
+        method: 'POST',
+        headers: HEADERS(societyId, token),
+        body: JSON.stringify(payload),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json?.error || 'Could not save');
+      setStatus(json.status);
+      setForm((prev) => ({ ...prev, whatsapp_token: '', sms_authkey: '', fcm_json: '' }));
+      setNote('Saved. Send a test to confirm the credentials work.');
+    } catch (err) {
+      setNote(String((err as Error).message));
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const sendTest = async () => {
+    setBusy('test');
+    setNote('');
+    try {
+      const res = await fetch('/api/notify/test', {
+        method: 'POST',
+        headers: HEADERS(societyId, token),
+        body: JSON.stringify(testNumber.trim() ? { to: testNumber.trim() } : {}),
+      });
+      const json = await res.json();
+      setNote(String(json?.note || ''));
+      await load();
+    } catch (err) {
+      setNote(String((err as Error).message));
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const channels = [
+    {
+      key: 'whatsapp',
+      label: 'WhatsApp Cloud API',
+      icon: MessageCircle,
+      ready: status?.whatsapp.ready,
+      detail: status?.whatsapp.ready ? `Number id ${status.whatsapp.phone_id}` : 'Not connected',
+    },
+    {
+      key: 'fcm',
+      label: 'Push (Firebase)',
+      icon: Smartphone,
+      ready: status?.fcm.ready,
+      detail: status?.fcm.ready ? `Project ${status.fcm.project}` : 'Not connected',
+    },
+    {
+      key: 'sms',
+      label: 'SMS (MSG91)',
+      icon: Radio,
+      ready: status?.sms.ready,
+      detail: status?.sms.ready ? `Sender ${status.sms.sender}` : 'Not connected',
+    },
+  ];
+
+  return (
+    <div className="space-y-4">
+      <div className="grid gap-3 sm:grid-cols-3">
+        {channels.map((channel) => {
+          const Icon = channel.icon;
+          return (
+            <div key={channel.key} className="rounded-xl border border-slate-200 bg-white p-3">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Icon className="h-4 w-4 text-slate-500" />
+                  <p className="text-xs font-bold text-slate-800">{channel.label}</p>
+                </div>
+                {channel.ready ? (
+                  <CheckCircle2 className="h-4 w-4 text-emerald-500" />
+                ) : (
+                  <XCircle className="h-4 w-4 text-slate-300" />
+                )}
+              </div>
+              <p className="mt-1 text-[10px] text-slate-500">{channel.detail}</p>
+            </div>
+          );
+        })}
+      </div>
+
+      <div className="grid gap-3 lg:grid-cols-2">
+        <div className="space-y-2 rounded-xl border border-slate-200 bg-white p-3">
+          <p className="text-xs font-bold text-slate-800">WhatsApp</p>
+          <input
+            value={form.whatsapp_phone_id}
+            onChange={(event) => setForm({ ...form, whatsapp_phone_id: event.target.value })}
+            placeholder="Phone number id (from Meta)"
+            className="w-full rounded-lg border border-slate-200 px-2 py-1.5 text-xs"
+          />
+          <input
+            value={form.whatsapp_token}
+            onChange={(event) => setForm({ ...form, whatsapp_token: event.target.value })}
+            placeholder="Permanent access token (write only)"
+            type="password"
+            className="w-full rounded-lg border border-slate-200 px-2 py-1.5 text-xs"
+          />
+          <input
+            value={form.whatsapp_template}
+            onChange={(event) => setForm({ ...form, whatsapp_template: event.target.value })}
+            placeholder="Approved template name (optional, for outside the 24h window)"
+            className="w-full rounded-lg border border-slate-200 px-2 py-1.5 text-xs"
+          />
+          <p className="text-[10px] text-slate-400">
+            WhatsApp only allows free text inside a 24 hour window. A business initiated alarm needs an
+            approved template, so put its name above and the alarm uses it.
+          </p>
+        </div>
+
+        <div className="space-y-2 rounded-xl border border-slate-200 bg-white p-3">
+          <p className="text-xs font-bold text-slate-800">SMS and push</p>
+          <input
+            value={form.sms_authkey}
+            onChange={(event) => setForm({ ...form, sms_authkey: event.target.value })}
+            placeholder="MSG91 auth key (write only)"
+            type="password"
+            className="w-full rounded-lg border border-slate-200 px-2 py-1.5 text-xs"
+          />
+          <input
+            value={form.sms_sender}
+            onChange={(event) => setForm({ ...form, sms_sender: event.target.value })}
+            placeholder="Sender id, 6 characters"
+            className="w-full rounded-lg border border-slate-200 px-2 py-1.5 text-xs"
+          />
+          <textarea
+            value={form.fcm_json}
+            onChange={(event) => setForm({ ...form, fcm_json: event.target.value })}
+            placeholder="Firebase service account JSON (write only)"
+            rows={3}
+            className="w-full rounded-lg border border-slate-200 px-2 py-1.5 font-mono text-[10px]"
+          />
+          <div className="flex items-center gap-2">
+            <input
+              value={form.quiet_from}
+              onChange={(event) => setForm({ ...form, quiet_from: event.target.value })}
+              className="w-20 rounded-lg border border-slate-200 px-2 py-1 text-xs"
+            />
+            <span className="text-[10px] text-slate-400">to</span>
+            <input
+              value={form.quiet_to}
+              onChange={(event) => setForm({ ...form, quiet_to: event.target.value })}
+              className="w-20 rounded-lg border border-slate-200 px-2 py-1 text-xs"
+            />
+            <span className="text-[10px] text-slate-400">quiet hours (IST), CRITICAL always goes out</span>
+          </div>
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          onClick={save}
+          disabled={busy === 'save'}
+          className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50"
+        >
+          {busy === 'save' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Bell className="h-3.5 w-3.5" />}
+          Save channels
+        </button>
+        <input
+          value={testNumber}
+          onChange={(event) => setTestNumber(event.target.value)}
+          placeholder="Test number (optional)"
+          className="w-40 rounded-lg border border-slate-200 px-2 py-1.5 text-xs"
+        />
+        <button
+          onClick={sendTest}
+          disabled={busy === 'test'}
+          className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-600 px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50"
+        >
+          {busy === 'test' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
+          Send test
+        </button>
+        {note ? <span className="text-[11px] text-slate-600">{note}</span> : null}
+      </div>
+
+      <div className="grid gap-3 sm:grid-cols-4">
+        {[
+          { label: 'Registered devices', value: status?.devices ?? 0 },
+          { label: 'Deliveries', value: status?.deliveries.total ?? 0 },
+          { label: 'Sent', value: status?.deliveries.sent ?? 0 },
+          { label: 'Failed', value: status?.deliveries.failed ?? 0 },
+        ].map((card) => (
+          <div key={card.label} className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+            <p className="text-[10px] uppercase tracking-wide text-slate-500">{card.label}</p>
+            <p className="text-lg font-black text-slate-900">{card.value}</p>
+          </div>
+        ))}
+      </div>
+
+      <div className="overflow-hidden rounded-xl border border-slate-200">
+        <table className="w-full text-left text-[11px]">
+          <thead className="bg-slate-100 text-slate-600">
+            <tr>
+              <th className="px-2 py-1.5">When</th>
+              <th className="px-2 py-1.5">Channel</th>
+              <th className="px-2 py-1.5">To</th>
+              <th className="px-2 py-1.5">Audience</th>
+              <th className="px-2 py-1.5">Status</th>
+              <th className="px-2 py-1.5">Reason</th>
+            </tr>
+          </thead>
+          <tbody>
+            {log.length === 0 ? (
+              <tr>
+                <td colSpan={6} className="px-2 py-3 text-center text-slate-400">
+                  No delivery attempt yet. Every alarm and notice will be logged here.
+                </td>
+              </tr>
+            ) : (
+              log.map((row) => (
+                <tr key={row.id} className="border-t border-slate-100">
+                  <td className="px-2 py-1.5 text-slate-500">{String(row.created_at).slice(0, 16).replace('T', ' ')}</td>
+                  <td className="px-2 py-1.5 font-semibold text-slate-700">{row.channel}</td>
+                  <td className="px-2 py-1.5 text-slate-500">{row.target || '—'}</td>
+                  <td className="px-2 py-1.5 text-slate-500">{row.audience || '—'}</td>
+                  <td className="px-2 py-1.5">
+                    <span
+                      className={
+                        row.status === 'sent'
+                          ? 'text-emerald-600 font-semibold'
+                          : row.status === 'failed'
+                            ? 'text-rose-600 font-semibold'
+                            : 'text-slate-400'
+                      }
+                    >
+                      {row.status}
+                    </span>
+                  </td>
+                  <td className="px-2 py-1.5 text-slate-400">{row.error || '—'}</td>
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}

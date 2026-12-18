@@ -36,6 +36,65 @@ import {
 } from './src/server/incidents.js';
 import { readColonyToken, roleOf, denyControl, normalizeRole, claimOf, issueColonyToken } from './src/server/authority.js';
 import { colonyRoleGate, surfacesFor } from './src/server/permissions.js';
+import {
+  ensureNotifyLayer,
+  channelStatus,
+  saveChannels,
+  registerDevice,
+  removeDevice,
+  deliveryLog,
+  sendTest,
+} from './src/server/notify.js';
+import {
+  ensureGstLayer,
+  gstSettings,
+  saveGstSettings,
+  stampPeriod,
+  stampInvoiceTax,
+  gstr1,
+  tallyExport,
+  taxBlock,
+  invoiceNumber,
+} from './src/server/gst.js';
+import {
+  ensureTenancyLayer,
+  listAgreements,
+  addAgreement,
+  terminateAgreement,
+  listVerifications,
+  addVerification,
+  listNocs,
+  requestNoc,
+  decideNoc,
+  listMoves,
+  recordMove,
+  unitCompliance,
+  gateCheck,
+  tenancySummary,
+} from './src/server/tenancy.js';
+import {
+  ensureRecurringLayer,
+  startMandate,
+  mandateStatus,
+  cancelMandate,
+  recurringSummary,
+  planQuote,
+} from './src/server/recurring.js';
+import {
+  ensurePayoutsLayer,
+  payoutAccount,
+  setPayoutAccount,
+  transferOrder,
+  listTransfers,
+  refundOrder,
+  listRefunds,
+  settlementPosition,
+} from './src/server/payouts.js';
+import { askAndLog as copilotAsk, history as copilotHistory } from './src/server/copilot.js';
+import { ensurePredictLayer, predictBoard, waterForecast, recordLevel } from './src/server/predict.js';
+import { benchmark, benchmarkFor } from './src/server/benchmark.js';
+import { ensureLeadsLayer, captureLead, listLeads, updateLead, leadSummary } from './src/server/leads.js';
+
 import { invoicePdfForBill, invoicePdf } from './src/server/invoice.js';
 import {
   createOrder as rzpCreateOrder,
@@ -1154,6 +1213,603 @@ app.get('/api/payments/razorpay/status', async (req: Request, res: Response) => 
     const held = await heldForSociety(societyOf(req));
     const webhook = await webhookHealth();
     res.json({ ...status, subscription, held_for_society: held, webhook });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+
+/* =========================== delivery, tax, tenancy, money, copilot =========================== */
+
+const adminOnly = async (req: Request, res: Response): Promise<boolean> => {
+  const role = await roleOf(req);
+  if (role === 'admin') return true;
+  res.status(403).json({ error: 'ADMIN_ONLY', message: 'Only the society admin can do this.' });
+  return false;
+};
+
+const ownerOnly = (req: Request): boolean => {
+  const key = String(req.headers['x-owner-key'] || '');
+  return Boolean(process.env.SMARTAI_OWNER_KEY) && key === String(process.env.SMARTAI_OWNER_KEY);
+};
+
+/* --- notifications: real delivery, not just a feed row --- */
+app.get('/api/notify/status', async (req: Request, res: Response) => {
+  try {
+    await ensureNotifyLayer();
+    res.json(await channelStatus(societyOf(req)));
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/notify/settings', async (req: Request, res: Response) => {
+  try {
+    if (!(await adminOnly(req, res))) return;
+    await ensureNotifyLayer();
+    const body = req.body || {};
+    await saveChannels(societyOf(req), {
+      fcm_json: body.fcm_json,
+      whatsapp_token: body.whatsapp_token,
+      whatsapp_phone_id: body.whatsapp_phone_id,
+      whatsapp_template: body.whatsapp_template,
+      sms_authkey: body.sms_authkey,
+      sms_sender: body.sms_sender,
+      sms_enabled: body.sms_enabled,
+      quiet_from: body.quiet_from,
+      quiet_to: body.quiet_to,
+    });
+    res.json({ ok: true, status: await channelStatus(societyOf(req)) });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+// A resident's phone registers its own push token, so delivery knows where to go.
+app.post('/api/notify/devices', async (req: Request, res: Response) => {
+  try {
+    await ensureNotifyLayer();
+    const claim = await claimOf(req);
+    const body = req.body || {};
+    const out = await registerDevice({
+      societyId: societyOf(req),
+      token: String(body.token || ''),
+      userKind: claim?.role || 'resident',
+      userRef: claim?.unit || '',
+      platform: String(body.platform || 'android'),
+    });
+    if (!out.ok) return res.status(400).json({ error: out.error });
+    res.json({ ok: true, id: out.id });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.delete('/api/notify/devices', async (req: Request, res: Response) => {
+  try {
+    await ensureNotifyLayer();
+    await removeDevice(societyOf(req), String(req.query.token || (req.body || {}).token || ''));
+    res.json({ ok: true });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/notify/test', async (req: Request, res: Response) => {
+  try {
+    if (!(await adminOnly(req, res))) return;
+    await ensureNotifyLayer();
+    const to = String((req.body || {}).to || '');
+    res.json(await sendTest(societyOf(req), to || undefined));
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.get('/api/notify/log', async (req: Request, res: Response) => {
+  try {
+    if (!(await adminOnly(req, res))) return;
+    await ensureNotifyLayer();
+    res.json({ deliveries: await deliveryLog(societyOf(req), Number(req.query.limit || 40)) });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+/* --- GST and the accountant's exports --- */
+app.get('/api/gst/settings', async (req: Request, res: Response) => {
+  try {
+    await ensureGstLayer();
+    res.json({ settings: await gstSettings(societyOf(req)) });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/gst/settings', async (req: Request, res: Response) => {
+  try {
+    if (!(await adminOnly(req, res))) return;
+    await ensureGstLayer();
+    const body = req.body || {};
+    const out = await saveGstSettings(societyOf(req), {
+      rate: body.rate === undefined ? undefined : Number(body.rate),
+      sac: body.sac,
+      place_of_supply: body.place_of_supply,
+      legal_name: body.legal_name,
+      gstin: body.gstin,
+    });
+    res.json(out);
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/gst/stamp', async (req: Request, res: Response) => {
+  try {
+    if (!(await adminOnly(req, res))) return;
+    await ensureGstLayer();
+    const period = String((req.body || {}).period || '');
+    if (!period) return res.status(400).json({ error: 'A billing period like 2026-12 is required.' });
+    res.json(await stampPeriod(societyOf(req), period));
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.get('/api/gst/gstr1', async (req: Request, res: Response) => {
+  try {
+    if (!(await adminOnly(req, res))) return;
+    await ensureGstLayer();
+    res.json(await gstr1(societyOf(req), String(req.query.period || '') || undefined));
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.get('/api/gst/gstr1.csv', async (req: Request, res: Response) => {
+  try {
+    if (!(await adminOnly(req, res))) return;
+    await ensureGstLayer();
+    const out = await gstr1(societyOf(req), String(req.query.period || '') || undefined);
+    res.set('Content-Type', 'text/csv; charset=utf-8');
+    res.set('Content-Disposition', `attachment; filename="gstr1-${out.period}.csv"`);
+    res.send(out.csv);
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.get('/api/gst/tally.csv', async (req: Request, res: Response) => {
+  try {
+    if (!(await adminOnly(req, res))) return;
+    const out = await tallyExport(societyOf(req), String(req.query.from || ''), String(req.query.to || ''));
+    res.set('Content-Type', 'text/csv; charset=utf-8');
+    res.set('Content-Disposition', 'attachment; filename="tally-daybook.csv"');
+    res.send(out.csv);
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.get('/api/gst/invoice/:invoiceId', async (req: Request, res: Response) => {
+  try {
+    await ensureGstLayer();
+    const societyId = societyOf(req);
+    const block = await taxBlock(societyId, String(req.params.invoiceId));
+    res.json({ ...block, invoice_no: invoiceNumber(societyId, String(req.params.invoiceId)) });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+/* --- tenant lifecycle --- */
+app.get('/api/tenancy/summary', async (req: Request, res: Response) => {
+  try {
+    if (!(await adminOnly(req, res))) return;
+    await ensureTenancyLayer();
+    res.json(await tenancySummary(societyOf(req)));
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.get('/api/tenancy/agreements', async (req: Request, res: Response) => {
+  try {
+    if (!(await adminOnly(req, res))) return;
+    await ensureTenancyLayer();
+    res.json({ agreements: await listAgreements(societyOf(req)) });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/tenancy/agreements', async (req: Request, res: Response) => {
+  try {
+    if (!(await adminOnly(req, res))) return;
+    await ensureTenancyLayer();
+    const body = req.body || {};
+    const out = await addAgreement(societyOf(req), {
+      unit: String(body.unit || ''),
+      tenantName: String(body.tenant_name || body.tenantName || ''),
+      tenantPhone: body.tenant_phone,
+      tenantEmail: body.tenant_email,
+      ownerName: body.owner_name,
+      startOn: body.start_on,
+      endOn: body.end_on,
+      rent: Number(body.rent || 0),
+      deposit: Number(body.deposit || 0),
+      docRef: body.doc_ref,
+    });
+    res.status(out.ok ? 200 : 400).json(out);
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/tenancy/agreements/:id/terminate', async (req: Request, res: Response) => {
+  try {
+    if (!(await adminOnly(req, res))) return;
+    await ensureTenancyLayer();
+    const out = await terminateAgreement(societyOf(req), String(req.params.id), String((req.body || {}).note || ''));
+    res.status(out.ok ? 200 : 400).json(out);
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.get('/api/tenancy/verifications', async (req: Request, res: Response) => {
+  try {
+    if (!(await adminOnly(req, res))) return;
+    await ensureTenancyLayer();
+    res.json({ verifications: await listVerifications(societyOf(req)) });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/tenancy/verifications', async (req: Request, res: Response) => {
+  try {
+    if (!(await adminOnly(req, res))) return;
+    await ensureTenancyLayer();
+    const body = req.body || {};
+    const out = await addVerification(societyOf(req), {
+      unit: String(body.unit || ''),
+      tenantName: String(body.tenant_name || body.tenantName || ''),
+      policeStation: body.police_station,
+      refNo: body.ref_no,
+      verifiedOn: body.verified_on,
+      expiresOn: body.expires_on,
+      docRef: body.doc_ref,
+      status: body.status,
+      note: body.note,
+    });
+    res.status(out.ok ? 200 : 400).json(out);
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.get('/api/tenancy/nocs', async (req: Request, res: Response) => {
+  try {
+    if (!(await adminOnly(req, res))) return;
+    await ensureTenancyLayer();
+    res.json({ nocs: await listNocs(societyOf(req)) });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/tenancy/nocs', async (req: Request, res: Response) => {
+  try {
+    await ensureTenancyLayer();
+    const body = req.body || {};
+    const claim = await claimOf(req);
+    const unit = claim?.role === 'admin' ? String(body.unit || '') : String(claim?.unit || body.unit || '');
+    if (!unit) return res.status(400).json({ error: 'Flat number is required.' });
+    const out = await requestNoc(societyOf(req), {
+      unit,
+      kind: body.kind,
+      requestedBy: claim?.role === 'admin' ? String(body.requested_by || 'admin') : `resident ${unit}`,
+      reason: body.reason,
+      fee: Number(body.fee || 0),
+    });
+    res.status(out.ok ? 200 : 400).json(out);
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/tenancy/nocs/:id/decide', async (req: Request, res: Response) => {
+  try {
+    if (!(await adminOnly(req, res))) return;
+    await ensureTenancyLayer();
+    const body = req.body || {};
+    const decision = String(body.decision || '') === 'rejected' ? 'rejected' : 'approved';
+    const out = await decideNoc(societyOf(req), String(req.params.id), decision, {
+      decidedBy: String(body.decided_by || 'committee'),
+      note: String(body.note || ''),
+    });
+    res.status(out.ok ? 200 : 400).json(out);
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.get('/api/tenancy/moves', async (req: Request, res: Response) => {
+  try {
+    if (!(await adminOnly(req, res))) return;
+    await ensureTenancyLayer();
+    res.json({ moves: await listMoves(societyOf(req)) });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/tenancy/moves', async (req: Request, res: Response) => {
+  try {
+    if (!(await adminOnly(req, res))) return;
+    await ensureTenancyLayer();
+    const body = req.body || {};
+    const out = await recordMove(societyOf(req), {
+      unit: String(body.unit || ''),
+      kind: String(body.kind || 'in') === 'out' ? 'out' : 'in',
+      onDate: body.on_date,
+      personName: body.person_name,
+      checklist: Array.isArray(body.checklist) ? body.checklist : undefined,
+      meterElectric: Number(body.meter_electric || 0),
+      meterWater: Number(body.meter_water || 0),
+      duesClear: body.dues_clear === undefined ? undefined : Boolean(body.dues_clear),
+      note: body.note,
+    });
+    res.status(out.ok ? 200 : 400).json(out);
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.get('/api/tenancy/units', async (req: Request, res: Response) => {
+  try {
+    if (!(await adminOnly(req, res))) return;
+    await ensureTenancyLayer();
+    res.json({ units: await unitCompliance(societyOf(req)) });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+// The gate asks about one flat: a tenant whose paperwork lapsed should not look like a normal resident.
+app.get('/api/guard/tenant-check/:unit', async (req: Request, res: Response) => {
+  try {
+    await ensureTenancyLayer();
+    res.json(await gateCheck(societyOf(req), String(req.params.unit)));
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+// A resident sees only their own flat's paperwork, from the signed token, never from the query string.
+app.get('/api/my/tenancy', async (req: Request, res: Response) => {
+  try {
+    await ensureTenancyLayer();
+    const claim = await claimOf(req);
+    if (!claim?.unit) return res.status(400).json({ error: 'This login is not bound to a flat.' });
+    const units = await unitCompliance(societyOf(req), claim.unit);
+    const nocs = (await listNocs(societyOf(req))).filter(
+      (row) => String(row.unit || '').toUpperCase() === claim.unit
+    );
+    res.json({ unit: claim.unit, paperwork: units[0] || null, nocs });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+/* --- recurring mandate, payouts, refunds --- */
+app.get('/api/payments/recurring', async (req: Request, res: Response) => {
+  try {
+    if (!(await adminOnly(req, res))) return;
+    await ensureRecurringLayer();
+    res.json(await recurringSummary(societyOf(req)));
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/payments/recurring/mandate', async (req: Request, res: Response) => {
+  try {
+    if (!(await adminOnly(req, res))) return;
+    await ensureRecurringLayer();
+    const body = req.body || {};
+    const flats = Number(body.flats || 0) || (await querySql(`SELECT COUNT(*) AS n FROM residents WHERE society_id = ?`, [societyOf(req)]))[0]?.n;
+    const out = await startMandate(societyOf(req), Number(flats || 1));
+    res.status(out.ok ? 200 : 400).json({ ...out, quote: planQuote(Number(flats || 1)) });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/payments/recurring/cancel', async (req: Request, res: Response) => {
+  try {
+    if (!(await adminOnly(req, res))) return;
+    await ensureRecurringLayer();
+    const out = await cancelMandate(societyOf(req));
+    res.status(out.ok ? 200 : 400).json(out);
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.get('/api/payments/settlement', async (req: Request, res: Response) => {
+  try {
+    if (!(await adminOnly(req, res))) return;
+    await ensurePayoutsLayer();
+    res.json({
+      ...(await settlementPosition(societyOf(req))),
+      transfers: await listTransfers(societyOf(req), 20),
+      refunds: await listRefunds(societyOf(req), 20),
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/payments/payouts/account', async (req: Request, res: Response) => {
+  try {
+    if (!(await adminOnly(req, res))) return;
+    await ensurePayoutsLayer();
+    const body = req.body || {};
+    const out = await setPayoutAccount(societyOf(req), {
+      rzpAccountId: String(body.rzp_account_id || ''),
+      accountName: String(body.account_name || ''),
+      note: String(body.note || ''),
+    });
+    res.status(out.ok ? 200 : 400).json(out);
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/payments/payouts/transfer', async (req: Request, res: Response) => {
+  try {
+    if (!(await adminOnly(req, res))) return;
+    await ensurePayoutsLayer();
+    const out = await transferOrder(societyOf(req), String((req.body || {}).order_ref || ''));
+    res.status(out.ok ? 200 : 400).json(out);
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.post('/api/payments/refunds', async (req: Request, res: Response) => {
+  try {
+    if (!(await adminOnly(req, res))) return;
+    await ensurePayoutsLayer();
+    const body = req.body || {};
+    const out = await refundOrder(societyOf(req), String(body.order_ref || ''), {
+      amountInr: body.amount_inr === undefined ? undefined : Number(body.amount_inr),
+      reason: String(body.reason || ''),
+      speed: String(body.speed || 'normal') === 'optimum' ? 'optimum' : 'normal',
+    });
+    res.status(out.ok ? 200 : 400).json(out);
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.get('/api/payments/refunds', async (req: Request, res: Response) => {
+  try {
+    if (!(await adminOnly(req, res))) return;
+    await ensurePayoutsLayer();
+    res.json({ refunds: await listRefunds(societyOf(req), Number(req.query.limit || 40)) });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+/* --- copilot, prediction, benchmarking --- */
+app.post('/api/copilot/ask', async (req: Request, res: Response) => {
+  try {
+    if (!(await adminOnly(req, res))) return;
+    const question = String((req.body || {}).question || '');
+    res.json(await copilotAsk(societyOf(req), question));
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.get('/api/copilot/history', async (req: Request, res: Response) => {
+  try {
+    if (!(await adminOnly(req, res))) return;
+    res.json({ history: await copilotHistory(societyOf(req), Number(req.query.limit || 20)) });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.get('/api/predict/board', async (req: Request, res: Response) => {
+  try {
+    if (!(await adminOnly(req, res))) return;
+    await ensurePredictLayer();
+    res.json(await predictBoard(societyOf(req)));
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.get('/api/predict/water', async (req: Request, res: Response) => {
+  try {
+    await ensurePredictLayer();
+    res.json({ forecast: await waterForecast(societyOf(req), Number(req.query.hours || 12)) });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.get('/api/benchmark', async (req: Request, res: Response) => {
+  try {
+    if (!(await adminOnly(req, res))) return;
+    res.json(await benchmarkFor(societyOf(req)));
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+// The full cross society table is the platform owner's, never a colony's.
+app.get('/api/site/benchmark', async (req: Request, res: Response) => {
+  try {
+    const role = await roleOf(req);
+    const ownerKey = ownerOnly(req);
+    const isSiteAdmin = String(req.headers['x-site-admin'] || '') === '1';
+    if (!ownerKey && !isSiteAdmin && role !== 'admin') {
+      return res.status(403).json({ error: 'OWNER_ONLY', message: 'The cross society table belongs to the platform owner.' });
+    }
+    res.json(await benchmark());
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+/* --- website leads --- */
+app.post('/api/public/leads', async (req: Request, res: Response) => {
+  try {
+    const body = req.body || {};
+    const out = await captureLead({
+      name: String(body.name || ''),
+      phone: String(body.phone || ''),
+      email: body.email,
+      societyName: body.society_name || body.society,
+      city: body.city,
+      flats: Number(body.flats || 0),
+      interest: body.interest,
+      message: body.message,
+      source: body.source,
+    });
+    res.status(out.ok ? 200 : 400).json(out);
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.get('/api/leads', async (req: Request, res: Response) => {
+  try {
+    const isSiteAdmin = String(req.headers['x-site-admin'] || '') === '1';
+    if (!ownerOnly(req) && !isSiteAdmin) {
+      return res.status(403).json({ error: 'OWNER_ONLY', message: 'Website leads belong to the platform owner.' });
+    }
+    res.json({ leads: await listLeads(String(req.query.status || '')), summary: await leadSummary() });
+  } catch (err: unknown) {
+    res.status(500).json({ error: String(err) });
+  }
+});
+
+app.patch('/api/leads/:id', async (req: Request, res: Response) => {
+  try {
+    const isSiteAdmin = String(req.headers['x-site-admin'] || '') === '1';
+    if (!ownerOnly(req) && !isSiteAdmin) {
+      return res.status(403).json({ error: 'OWNER_ONLY', message: 'Website leads belong to the platform owner.' });
+    }
+    const body = req.body || {};
+    const out = await updateLead(String(req.params.id), { status: body.status, note: body.note });
+    res.status(out.ok ? 200 : 400).json(out);
   } catch (err: unknown) {
     res.status(500).json({ error: String(err) });
   }
@@ -5068,6 +5724,53 @@ if (fs.existsSync(distIndex)) {
     });
     console.log('[smartaisociety] Serving Flutter all-in-one app from ' + flutterAppDir);
   }
+
+
+// Search engines need real files. Without these the site is invisible in Google regardless of how
+// good the product is, so they are served from the server rather than left to the SPA.
+app.get('/sitemap.xml', (req: Request, res: Response) => {
+  const today = new Date().toISOString().slice(0, 10);
+  const pages = [
+    { loc: '/', priority: '1.0', freq: 'weekly' },
+    { loc: '/#services', priority: '0.9', freq: 'monthly' },
+    { loc: '/#pricing', priority: '0.9', freq: 'monthly' },
+    { loc: '/#apps', priority: '0.8', freq: 'monthly' },
+    { loc: '/#security', priority: '0.8', freq: 'monthly' },
+    { loc: '/#water', priority: '0.7', freq: 'monthly' },
+    { loc: '/#contact', priority: '0.7', freq: 'monthly' },
+    { loc: '/download/android', priority: '0.6', freq: 'weekly' },
+  ];
+  const xml = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
+    ...pages.map(
+      (page) =>
+        `  <url><loc>https://smartaisociety.com${page.loc}</loc><lastmod>${today}</lastmod>` +
+        `<changefreq>${page.freq}</changefreq><priority>${page.priority}</priority></url>`
+    ),
+    '</urlset>',
+  ].join('\n');
+  res.set('Content-Type', 'application/xml; charset=utf-8');
+  res.send(xml);
+});
+
+app.get('/robots.txt', (req: Request, res: Response) => {
+  res.set('Content-Type', 'text/plain; charset=utf-8');
+  res.send(
+    [
+      'User-agent: *',
+      'Allow: /',
+      // The panel, the app shell and the API hold colony data and are not pages to index.
+      'Disallow: /api/',
+      'Disallow: /app',
+      'Disallow: /pay/',
+      'Disallow: /download/',
+      '',
+      'Sitemap: https://smartaisociety.com/sitemap.xml',
+      '',
+    ].join('\n')
+  );
+});
 
   app.use(express.static(distDir));
   app.get('*', (req: Request, res: Response) => {

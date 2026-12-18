@@ -219,7 +219,7 @@ export async function societyKeysConfigured(societyId: string): Promise<{ key_id
 }
 
 /** Which account should take this payment. */
-async function keysFor(societyId: string, purpose: OrderPurpose): Promise<RazorpayKeys> {
+export async function keysFor(societyId: string, purpose: OrderPurpose): Promise<RazorpayKeys> {
   if (purpose !== 'platform_plan') {
     const rows = await querySql(`SELECT key_id, key_secret, enabled FROM society_razorpay WHERE society_id = ? LIMIT 1`, [
       societyId,
@@ -238,7 +238,7 @@ async function keysFor(societyId: string, purpose: OrderPurpose): Promise<Razorp
   return { keyId: platform.keyId, keySecret: platform.keySecret, owner: 'platform', mode: modeOf(platform.keyId) };
 }
 
-async function call(method: string, path: string, keys: { keyId: string; keySecret: string }, body?: unknown): Promise<any> {
+export async function call(method: string, path: string, keys: { keyId: string; keySecret: string }, body?: unknown): Promise<any> {
   const auth = Buffer.from(`${keys.keyId}:${keys.keySecret}`).toString('base64');
   const res = await fetch(`${API}${path}`, {
     method,
@@ -646,6 +646,23 @@ export async function handleWebhook(
   }
 
   const eventName = String(event?.event || '');
+
+  // Subscription (UPI Autopay) events carry a subscription entity, not an order. They are handed to
+  // the recurring module, and the same "ask Razorpay, never trust the body" rule applies there.
+  if (eventName.startsWith('subscription.') && event?.payload?.subscription?.entity) {
+    const { handleSubscriptionEvent } = await import('./recurring.js');
+    const out = await handleSubscriptionEvent(eventName, event.payload.subscription.entity, signatureOk);
+    await logWebhookEvent({
+      event: eventName,
+      orderId: String(event.payload.subscription.entity.id || ''),
+      paymentId: String(event?.payload?.payment?.entity?.id || ''),
+      signatureOk,
+      handled: out.handled,
+      note: out.note || '',
+    });
+    return { ok: out.ok, error: out.error, handled: out.handled };
+  }
+
   const entity = event?.payload?.payment?.entity;
   if (!entity) {
     // The dashboard is subscribed to 69 events; anything without a payment is simply noted.

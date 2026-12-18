@@ -1068,7 +1068,6 @@ class _RadarPainter extends CustomPainter {
     }
 
     // posts
-    var index = 0;
     for (final entry in _posts.entries) {
       final pos = Offset(entry.value.dx * size.width, entry.value.dy * size.height);
       final isGate = entry.key.startsWith('Gate');
@@ -1090,7 +1089,6 @@ class _RadarPainter extends CustomPainter {
         textDirection: TextDirection.ltr,
       )..layout();
       label.paint(canvas, pos + Offset(-label.width / 2, 11));
-      index++;
     }
 
     // guard position
@@ -1228,9 +1226,12 @@ class _GateDeskCardState extends State<_GateDeskCard> {
   final _ph = TextEditingController(text: '7.2');
   final _bill = TextEditingController();
 
+  final _tenantUnit = TextEditingController();
   bool _busy = false;
   List<dynamic> _parcels = const [];
   String _lastVerdict = '';
+  String _tenantVerdict = '';
+  bool _tenantAllowed = true;
 
   @override
   void initState() {
@@ -1240,7 +1241,7 @@ class _GateDeskCardState extends State<_GateDeskCard> {
 
   @override
   void dispose() {
-    for (final c in [_passToken, _parcelId, _parcelOtp, _tankerNo, _litres, _tds, _ph, _bill]) {
+    for (final c in [_passToken, _parcelId, _parcelOtp, _tankerNo, _litres, _tds, _ph, _bill, _tenantUnit]) {
       c.dispose();
     }
     super.dispose();
@@ -1286,6 +1287,65 @@ class _GateDeskCardState extends State<_GateDeskCard> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          // A tenant whose agreement or police verification lapsed is the one thing the gate must not
+          // wave through, so the check sits at the top of the desk.
+          Text('Tenant paperwork check', style: AppText.h3.copyWith(fontSize: 13)),
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _tenantUnit,
+                  style: AppText.bodySmall.copyWith(fontSize: 12),
+                  textCapitalization: TextCapitalization.characters,
+                  decoration: InputDecoration(
+                    hintText: 'Flat, e.g. A-201',
+                    isDense: true,
+                    hintStyle: AppText.bodySmall.copyWith(fontSize: 11, color: AppColors.faint),
+                    filled: true,
+                    fillColor: AppColors.surfaceHi,
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(10), borderSide: BorderSide.none),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              GhostButton(
+                label: 'Check',
+                dense: true,
+                color: AppColors.cyan,
+                onPressed: _busy
+                    ? null
+                    : () => _act(() async {
+                          final unit = _tenantUnit.text.trim();
+                          if (unit.isEmpty) {
+                            _toast('Flat number daaliye.');
+                            return;
+                          }
+                          final out = await Api.tenantCheck(unit);
+                          setState(() {
+                            _tenantAllowed = out['allowed'] == true;
+                            _tenantVerdict = '${out['reason'] ?? ''}';
+                          });
+                        }),
+              ),
+            ],
+          ),
+          if (_tenantVerdict.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Row(
+              children: [
+                Icon(_tenantAllowed ? Icons.verified_rounded : Icons.gpp_bad_rounded,
+                    size: 15, color: _tenantAllowed ? AppColors.emerald : AppColors.red),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(_tenantVerdict,
+                      style: AppText.bodySmall.copyWith(
+                          fontSize: 11, color: _tenantAllowed ? AppColors.emerald : AppColors.red)),
+                ),
+              ],
+            ),
+          ],
+          const SizedBox(height: 12),
           Text('Staff pass', style: AppText.h3.copyWith(fontSize: 13)),
           const SizedBox(height: 6),
           AppField(label: 'Pass token', controller: _passToken, hint: '6A47C0AAF68B', mono: true),

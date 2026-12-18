@@ -38,6 +38,8 @@ class _ResidentOpsTabState extends State<ResidentOpsTab> {
   List<dynamic> _bookings = const [];
   List<dynamic> _consents = const [];
   List<dynamic> _meetings = const [];
+  Map<String, dynamic> _paperwork = const {};
+  List<dynamic> _myNocs = const [];
   Map<String, dynamic>? _result;
 
   final _otp = TextEditingController();
@@ -81,6 +83,7 @@ class _ResidentOpsTabState extends State<ResidentOpsTab> {
         Api.get('/api/amenity-bookings'),
         Api.get('/api/compliance/consent'),
         Api.get('/api/compliance/agm'),
+        Api.myTenancy(),
       ]);
       final unit = widget.unit.toUpperCase();
       setState(() {
@@ -90,6 +93,8 @@ class _ResidentOpsTabState extends State<ResidentOpsTab> {
         _bookings = asList(results[3]['bookings']);
         _consents = asList(results[4]['records']).where((c) => '${c['subject']}'.toUpperCase() == unit).toList();
         _meetings = asList(results[5]['meetings']);
+        _paperwork = asMap(results[6]['paperwork'] ?? const {});
+        _myNocs = asList(results[6]['nocs']);
         if (_amenityId.isEmpty && _amenities.isNotEmpty) _amenityId = '${_amenities.first['id']}';
         if (_meetingId.isEmpty && _meetings.isNotEmpty) _meetingId = '${_meetings.first['id']}';
         _error = null;
@@ -148,6 +153,8 @@ class _ResidentOpsTabState extends State<ResidentOpsTab> {
         _amenityCard(),
         const SizedBox(height: 12),
         _vehicleCard(),
+        const SizedBox(height: 12),
+        _paperworkCard(),
         const SizedBox(height: 12),
         _consentCard(),
         const SizedBox(height: 12),
@@ -431,6 +438,62 @@ class _ResidentOpsTabState extends State<ResidentOpsTab> {
                       _vehicleReg.clear();
                       _vehicleSlot.clear();
                     }),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// The flat's own paperwork: is the agreement current, is the police verification valid, and can I
+  /// ask the committee for an NOC without walking to the office.
+  Widget _paperworkCard() {
+    final flags = asList(_paperwork['flags']);
+    final clear = _paperwork['clear'] == true;
+    final agreement = _paperwork['agreement'] as Map<String, dynamic>?;
+    final verification = _paperwork['verification'] as Map<String, dynamic>?;
+    return Glass(
+      accent: clear ? AppColors.emerald : flags.isEmpty ? AppColors.faint : AppColors.amber,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(child: Text('Your flat paperwork', style: AppText.h3.copyWith(fontSize: 14))),
+              Pill(clear ? 'current' : '${flags.length} to fix',
+                  color: clear ? AppColors.emerald : flags.isEmpty ? AppColors.faint : AppColors.amber),
+            ],
+          ),
+          const SizedBox(height: 2),
+          Text('Agreement aur police verification ki validity society ke register se aati hai.',
+              style: AppText.bodySmall.copyWith(fontSize: 11)),
+          const SizedBox(height: 8),
+          KeyValue(label: 'Agreement', value: agreement == null ? 'not on file' : '${agreement['start_on']} → ${agreement['end_on']}'),
+          KeyValue(label: 'Police verification', value: verification == null ? 'not on file' : '${verification['state']} · till ${verification['expires_on']}'),
+          if (flags.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Text(flags.map((f) => '$f'.replaceAll('_', ' ').toLowerCase()).join(', '),
+                style: AppText.bodySmall.copyWith(fontSize: 11, color: AppColors.amber)),
+          ],
+          if (_myNocs.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            ..._myNocs.take(3).map((noc) => Text('NOC ${noc['kind']} · ${noc['status']}',
+                style: AppText.bodySmall.copyWith(fontSize: 11))),
+          ],
+          const SizedBox(height: 8),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: GhostButton(
+              label: 'Request an NOC',
+              icon: Icons.request_quote_rounded,
+              dense: true,
+              color: AppColors.cyan,
+              onPressed: _busy
+                  ? null
+                  : () => _run(() async {
+                        await Api.requestNoc(kind: 'rent', reason: 'requested from the resident app');
+                        _toast('NOC request committee ke paas chali gayi.');
+                      }),
+            ),
           ),
         ],
       ),
